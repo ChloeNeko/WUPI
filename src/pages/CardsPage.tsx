@@ -1,0 +1,133 @@
+import { Search, SearchX } from "lucide-react";
+import { useMemo, useState } from "react";
+import { ArtCard } from "@/components/cards/ArtCard";
+import { CardEditor } from "@/components/cards/CardEditor";
+import { PlayButton } from "@/components/chat/PlayButton";
+import { NewCardMenu } from "@/components/cards/NewCardMenu";
+import { Input } from "@/components/common/Field";
+import { EmptyState, Page, PageHeader } from "@/components/common/Page";
+import { Segmented } from "@/components/common/Segmented";
+import { blankCard, CARD_KINDS, KIND_BY_ID, type Card, type CardKind } from "@/lib/cards";
+import { useLibrary } from "@/lib/library";
+import { NAV_BY_ID } from "@/lib/nav";
+
+export type CardsFilter = "all" | CardKind;
+type CastFilter = "all" | "solo" | "group";
+
+/** What the Cards page should open straight into, if anything. */
+export type CardsIntent = { filter: CardsFilter; create?: CardKind; editId?: string };
+
+export function CardsPage({ intent, onPlay }: { intent: CardsIntent; onPlay: (chatId: string) => void }) {
+  const nav = NAV_BY_ID.cards;
+  const { ready, cards } = useLibrary();
+  const [filter, setFilter] = useState<CardsFilter>(intent.filter);
+  const [cast, setCast] = useState<CastFilter>("all");
+  const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<{ card: Card; isNew: boolean } | null>(() =>
+    intent.create ? { card: blankCard(intent.create), isNew: true } : null,
+  );
+
+  // Opening an existing card from elsewhere waits for the library to load.
+  const [pendingEdit, setPendingEdit] = useState(intent.editId);
+  if (pendingEdit && ready) {
+    const found = cards.find((c) => c.id === pendingEdit);
+    setPendingEdit(undefined);
+    if (found) setEditing({ card: found, isNew: false });
+  }
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return cards.filter((c) => {
+      if (filter !== "all" && c.kind !== filter) return false;
+      if (filter === "character" && cast !== "all" && (c.cast ?? "solo") !== cast) return false;
+      if (!q) return true;
+      return c.name.toLowerCase().includes(q);
+    });
+  }, [cards, filter, cast, query]);
+
+  if (editing) {
+    return <CardEditor initial={editing.card} isNew={editing.isNew} onClose={() => setEditing(null)} />;
+  }
+
+  const kindMeta = filter === "all" ? null : KIND_BY_ID[filter];
+  const create = (kind: CardKind) => setEditing({ card: blankCard(kind), isNew: true });
+  const searching = query.trim().length > 0;
+  // The plus lives under the empty message when there's nothing here, otherwise in the header.
+  const showHeaderPlus = ready && (visible.length > 0 || searching);
+  const emptyTitle = query.trim()
+    ? "No Matches"
+    : filter === "character" && cast === "group"
+      ? "No Groups Yet"
+      : `No ${kindMeta?.plural ?? "Cards"} Yet`;
+
+  return (
+    <Page>
+      <PageHeader
+        title={nav.label}
+        icon={nav.icon}
+        color={nav.color}
+        actions={showHeaderPlus ? <NewCardMenu onPick={create} /> : undefined}
+      />
+
+      <div className="mb-8 flex flex-wrap items-center gap-3">
+        <Segmented
+          value={filter}
+          onChange={setFilter}
+          options={[
+            { id: "all", label: "All", color: nav.color },
+            ...CARD_KINDS.map((k) => ({ id: k.id, label: k.plural, color: k.color })),
+          ]}
+        />
+        {filter === "character" && (
+          <Segmented
+            size="sm"
+            value={cast}
+            onChange={setCast}
+            options={[
+              { id: "all", label: "All", color: KIND_BY_ID.character.color },
+              { id: "solo", label: "Solo", color: KIND_BY_ID.character.color },
+              { id: "group", label: "Group", color: KIND_BY_ID.character.color },
+            ]}
+          />
+        )}
+        <div className="relative ml-auto w-72">
+          <Search className="pointer-events-none absolute top-1/2 left-4 size-4 -translate-y-1/2 text-faint" />
+          <Input placeholder="Search Cards" value={query} onChange={(e) => setQuery(e.target.value)} className="h-10 pl-11 text-sm" />
+        </div>
+      </div>
+
+      {!ready ? null : visible.length === 0 ? (
+        <>
+          <EmptyState
+            icon={searching ? SearchX : (kindMeta?.icon ?? nav.icon)}
+            title={emptyTitle}
+            color={kindMeta?.color ?? nav.color}
+          />
+          {!searching && (
+            <div className="mt-7 flex justify-center">
+              <NewCardMenu onPick={create} kind={filter === "all" ? undefined : filter} align="center" size={56} />
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="grid grid-cols-4 gap-5 2xl:grid-cols-5">
+          {visible.map((c) => {
+            const k = KIND_BY_ID[c.kind];
+            return (
+              <ArtCard
+                key={c.id}
+                name={c.name}
+                image={c.image}
+                icon={k.icon}
+                color={k.color}
+                badge={c.kind === "character" && c.cast === "group" ? "Group" : k.label}
+                onClick={() => setEditing({ card: c, isNew: false })}
+                action={<PlayButton card={c} onStart={onPlay} />}
+              />
+            );
+          })}
+        </div>
+      )}
+    </Page>
+  );
+}

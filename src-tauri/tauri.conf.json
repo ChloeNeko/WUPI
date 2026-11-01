@@ -16,7 +16,11 @@
         "width": 1400,
         "height": 900,
         "minWidth": 1100,
-        "minHeight": 650
+        "minHeight": 650,
+        "decorations": false,
+        "shadow": true,
+        "fullscreen": true,
+        "dragDropEnabled": false
       }
     ],
     "security": {
