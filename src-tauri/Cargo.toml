@@ -21,7 +21,18 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# preserve_order: JSON schemas keep their field order, which is the order the model writes them in.
+serde_json = { version = "1", features = ["preserve_order"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
+tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
+futures-util = "0.3"
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+sqlite-vec = "0.1.9"
+rand = "0.8"
+rand_chacha = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

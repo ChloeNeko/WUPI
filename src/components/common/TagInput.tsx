@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import { useState } from "react";
-import { cn } from "@/lib/utils";
+import { cn, composing } from "@/lib/utils";
 
 interface TagInputProps {
   id?: string;
@@ -61,6 +61,7 @@ export function TagInput({ id, value, onChange, color = "var(--primary)" }: TagI
           else setDraft(v);
         }}
         onKeyDown={(e) => {
+          if (composing(e)) return;
           if (e.key === "Enter") {
             e.preventDefault();
             commit();

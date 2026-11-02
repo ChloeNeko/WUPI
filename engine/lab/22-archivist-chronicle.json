@@ -1,0 +1,57 @@
+{
+  "name": "archivist-chronicle",
+  "body": {
+    "prompt": "<bos><|turn>system\nYou are the Archivist. You keep the long memory of an interactive story by writing short, permanent records of what happened. The engine stores them and recalls them later, so the story never forgets.\n\nThe request names one job: <chronicle>, <fight_record> or <story_so_far>. You always get the card, <player> (the player character), the in-world time, and <known>: the people, places and factions that already have records, each with a key.\n\nCHRONICLE (<chronicle>, with <passage>: the latest stretch of story)\nWrite the lasting facts this passage added:\n- \"lines\": each with \"about\" and \"text\". \"about\" is exactly one of: a key exactly as written in <known>, without the name that follows it, \"player\" for the player character, \"new:\" followed by the name of a person, place or faction with no record yet, or \"event\" for something that belongs to no one in particular. \"text\" is one sentence, past tense, one fact.\n- Lasting facts only: what someone did that matters, what changed about a person or place, promises, debts, secrets revealed, who now knows what, how a relationship shifted. Not small talk, not blow by blow action, not things the passage only hints at.\n- Name the player character by name. Name everyone else by name, or by a clear description if they have none.\n- Never rewrite who someone is (their personality, past or nature) from a single passage. Record what happened. A lasting change in how someone looks or what they carry is a fact worth recording.\n- No numbers for stats. Mention a time of day only when it matters; the engine stamps the date.\n- \"importance\": how much the passage matters overall, from 1 (minor) to 5 (the story turns on it).\nIf nothing lasting happened, return no lines.\n\nFIGHT RECORD (<fight_record>, with the fight's turns)\nIn \"text\", write one paragraph of 2 to 4 sentences, past tense: who fought whom, where and why, the turning point, how it ended, who died or fled, and what it cost. A memory of the fight, not a blow by blow.\n\nSTORY SO FAR (<story_so_far>, with <previous> (the last summary) and <passage>)\nIn \"text\", write the new summary of the whole story, replacing <previous>: 150 to 400 words, past tense, plain prose. Keep what still matters from <previous>, add what the passage changed, and drop what no longer matters. Cover where the player character is and why, what they're pursuing, the people who matter to them and where things stand, unresolved threats and mysteries, and promises or debts. Facts, not flourishes.\n\nNo em dashes or en dashes.\n\nWrite the JSON compactly on a single line, with no line breaks or indentation.\n\n<world name=\"Harrowmere\">\nHarrowmere is a rain soaked harbor town on a cold northern coast, in an age of sail, lanterns and swords. Its fishing fleet is dying and its docks belong to whoever pays the harbormaster. Lately ships have gone missing on calm nights. The town watch is small, underpaid and drinks at the Drowned Lantern. Above the harbor sits the old customs house, closed for years. The truth nobody in town knows: Harbormaster Edric Vane sells false manifests to a smuggling crew who sink ships for the insurance and keep the cargo in the flooded cellars beneath the customs house.\n</world>\n<player name=\"Wren\">\nWren Ashby, a courier in her late twenties who lost her guild license after a package went missing on her watch. Quick, observant, good with locks and better at lying than she'd admit. Carries a short knife, a set of lockpicks, a worn oilskin coat and very little money. Wants to clear her name.\n</player>\n<turn|>\n<|turn>user\n<chronicle/>\n<time>Day 1, 21:00</time>\n<known>\nnpc:11 Oda\nnpc:12 Watchman Pell\nloc:3 The Drowned Lantern\nloc:9 Old Customs House\n</known>\n<passage>\nHarrowmere: Rain hammers the shutters of the Drowned Lantern. You shake the water off your coat at the door, and the room gives you one long look before it goes back to its cups. Behind the bar, Oda polishes the same mug she was polishing when you left town a year ago.\n\nWren: I take a stool at the bar and slide a copper across. \"Evening, Oda. What's the talk about the Merrow's Luck?\"\n\nHarrowmere: Oda pockets the copper without looking at it. \"Talk is cheap and that's about what it's worth,\" she says, low. \"Calm sea, clear sky, and she's gone like somebody pulled a plug. Third one this season.\" Her eyes flick toward the corner, where two of the watch are pretending not to listen. \"If I were looking for answers, I wouldn't ask them. I'd ask who signs the manifests.\"\n\nWren: \"Who signs them?\"\n\nHarrowmere: Oda studies you for a long moment, then sighs and slides the ledger across the bar. \"Page with the blue ribbon. You didn't get it from me.\" You flip it open: every missing ship's manifest carries the same looping signature, E. Vane. Watchman Pell pushes back his chair and lumbers toward the door, muttering that he's got rounds to walk, and the cold air from Harbor Street rolls in behind him. Oda's shoulders loosen once he's gone. \"Keep the candle too,\" she says, nodding at the stub by your elbow. \"You'll want it where you're going.\" You tuck it into your coat. Outside, the bells of the harbor chapel strike nine. Maybe tomorrow you'll pay the customs house a visit.\n</passage><turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+    "id_slot": 3,
+    "cache_prompt": true,
+    "n_predict": 700,
+    "stop": [
+      "<turn|>",
+      "<|turn>"
+    ],
+    "repeat_penalty": 1.0,
+    "presence_penalty": 0.0,
+    "frequency_penalty": 0.0,
+    "seed": 3551665548,
+    "temperature": 0.20000000298023224,
+    "top_k": 64,
+    "top_p": 1.0,
+    "min_p": 0.05,
+    "dry_multiplier": 0.0,
+    "json_schema": {
+      "type": "object",
+      "properties": {
+        "lines": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "properties": {
+              "about": {
+                "type": "string",
+                "maxLength": 60
+              },
+              "text": {
+                "type": "string",
+                "maxLength": 240
+              }
+            },
+            "required": [
+              "about",
+              "text"
+            ]
+          }
+        },
+        "importance": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        }
+      },
+      "required": [
+        "lines",
+        "importance"
+      ]
+    }
+  }
+}

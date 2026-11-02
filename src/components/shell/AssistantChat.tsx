@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { CatBubble } from "@/components/brand/CatBubble";
 import { askAssistant, type AssistantMessage } from "@/lib/assistant";
 import { usePrefs } from "@/lib/prefs";
-import { cn } from "@/lib/utils";
+import { cn, composing } from "@/lib/utils";
 
 const PEEK_ZONE_X = 200;
 const PEEK_ZONE_Y = 150;
@@ -132,6 +132,7 @@ export function AssistantChat() {
               placeholder="Message WUPI"
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
+                if (composing(e)) return;
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   void send();

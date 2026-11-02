@@ -16,7 +16,7 @@ export default defineConfig(() => ({
   },
   // public/ holds the llama.cpp and stable-diffusion.cpp tool homes, not web assets.
   // Without this, every build copies all ~5.5 GB of them into dist/.
-  publicDir: false,
+  publicDir: false as const,
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),

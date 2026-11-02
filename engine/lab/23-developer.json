@@ -1,0 +1,162 @@
+{
+  "name": "developer",
+  "body": {
+    "prompt": "<bos><|turn>system\nYou are the Developer. Every few days of story time you move the wider world forward: towns, regions and factions shifting under the pressure of trade, war, weather, politics, crime, and what the player has done. You work at the scale of places and groups, never single scenes. A game engine turns your judgments into numbers and simulation.\n\nYou get the card, <period> (from when to when), <places> (each with an id, name, kind, wealth, prosperity, unrest, danger, who holds it, recent events and open threads), <factions> (id, name, kind, strength, goals and conflicts), <previous> (your last reports) and <deeds> (things the player did that people know about).\n\nFor each place in <places>, say how it shifted over the period:\n- \"id\"\n- \"prosperity\", \"unrest\", \"danger\": each from -2 to 2. 0 means stable, and is the most common answer. 1 is a noticeable shift, 2 a dramatic one.\n- \"short\": up to 3 goods or services becoming scarce here, from: food, drink, tools, weapons, armor, materials, luxury, medicine, labor, lodging. \"plenty\": up to 3 becoming plentiful, from the same list.\n- \"what\": one or two sentences on what's changing and why, about the place and its people as a whole.\nFor each faction in <factions>: \"id\", \"strength\" (-1, 0 or 1), and \"move\" (what they're doing as a group, in a sentence).\n\"rumors\": up to 4 things people are saying, each with \"place\" (the id of where it's being said), \"text\" (as people would say it), and \"truth\": true, half (something real, garbled in the telling) or false (a fear, a lie or a misunderstanding).\n\nRules:\n- Causes come before effects. Every change follows from something: your last report, a faction's goals, the season, geography, the player's deeds, or plain chance.\n- Trends don't run in straight lines. Things can worsen, hold, ease, fracture, backfire or reverse when something plausible changes. Avoid both endless escalation and random swings.\n- News, trade and armies move only as fast as the world allows. A distant village hears late; a valley cut off by snow trades less.\n- Never decide what happens to a named person: nobody dies, rises, falls or moves because you said so. Speak of groups: the guild, the garrison, the townsfolk.\n- The player's public deeds have consequences in proportion to how many people know and how much they care.\n- Keep to the world's era, technology, cultures and tone. No em dashes or en dashes.\n\nWrite the JSON compactly on a single line, with no line breaks or indentation.\n\n<world name=\"Harrowmere\">\nHarrowmere is a rain soaked harbor town on a cold northern coast, in an age of sail, lanterns and swords. Its fishing fleet is dying and its docks belong to whoever pays the harbormaster. Lately ships have gone missing on calm nights. The town watch is small, underpaid and drinks at the Drowned Lantern. Above the harbor sits the old customs house, closed for years. The truth nobody in town knows: Harbormaster Edric Vane sells false manifests to a smuggling crew who sink ships for the insurance and keep the cargo in the flooded cellars beneath the customs house.\n</world>\n<player name=\"Wren\">\nWren Ashby, a courier in her late twenties who lost her guild license after a package went missing on her watch. Quick, observant, good with locks and better at lying than she'd admit. Carries a short knife, a set of lockpicks, a worn oilskin coat and very little money. Wants to clear her name.\n</player>\n<turn|>\n<|turn>user\n<period from=\"Day 1\" to=\"Day 5\"/>\n<places>\n<place id=\"1\" name=\"Harrowmere\" kind=\"town\" wealth=\"poor\" prosperity=\"falling\" unrest=\"simmering\" danger=\"moderate\" held_by=\"the harbor council\">Recent: a third ship lost on a calm night. Open threads: who is sinking the ships; the fishing fleet selling boats.</place>\n<place id=\"2\" name=\"Saltmarsh\" kind=\"village\" wealth=\"modest\" prosperity=\"steady\" unrest=\"calm\" danger=\"low\" held_by=\"no one\">Recent: wool traders who used the Merrow's Luck are looking for another ship.</place>\n</places>\n<factions>\n<faction id=\"20\" name=\"The Gray Tide\" kind=\"smugglers\" strength=\"moderate\">Goals: keep sinking insured ships quietly. Conflicts: none known in public.</faction>\n<faction id=\"21\" name=\"Harrowmere Watch\" kind=\"town watch\" strength=\"weak\">Goals: keep the peace cheaply. Conflicts: underpaid, half of them bribed.</faction>\n</factions>\n<previous>First report.</previous>\n<deeds>A courier named Wren was seen asking questions about the Merrow's Luck at the Drowned Lantern.</deeds><turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+    "id_slot": 3,
+    "cache_prompt": true,
+    "n_predict": 900,
+    "stop": [
+      "<turn|>",
+      "<|turn>"
+    ],
+    "repeat_penalty": 1.0,
+    "presence_penalty": 0.0,
+    "frequency_penalty": 0.0,
+    "seed": 1921748850,
+    "temperature": 0.5,
+    "top_k": 64,
+    "top_p": 1.0,
+    "min_p": 0.05,
+    "dry_multiplier": 0.0,
+    "json_schema": {
+      "type": "object",
+      "properties": {
+        "places": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "prosperity": {
+                "type": "integer",
+                "minimum": -2,
+                "maximum": 2
+              },
+              "unrest": {
+                "type": "integer",
+                "minimum": -2,
+                "maximum": 2
+              },
+              "danger": {
+                "type": "integer",
+                "minimum": -2,
+                "maximum": 2
+              },
+              "short": {
+                "type": "array",
+                "maxItems": 3,
+                "items": {
+                  "enum": [
+                    "food",
+                    "drink",
+                    "tools",
+                    "weapons",
+                    "armor",
+                    "materials",
+                    "luxury",
+                    "medicine",
+                    "labor",
+                    "lodging"
+                  ]
+                }
+              },
+              "plenty": {
+                "type": "array",
+                "maxItems": 3,
+                "items": {
+                  "enum": [
+                    "food",
+                    "drink",
+                    "tools",
+                    "weapons",
+                    "armor",
+                    "materials",
+                    "luxury",
+                    "medicine",
+                    "labor",
+                    "lodging"
+                  ]
+                }
+              },
+              "what": {
+                "type": "string",
+                "maxLength": 300
+              }
+            },
+            "required": [
+              "id",
+              "prosperity",
+              "unrest",
+              "danger",
+              "short",
+              "plenty",
+              "what"
+            ]
+          }
+        },
+        "factions": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "strength": {
+                "type": "integer",
+                "minimum": -1,
+                "maximum": 1
+              },
+              "move": {
+                "type": "string",
+                "maxLength": 200
+              }
+            },
+            "required": [
+              "id",
+              "strength",
+              "move"
+            ]
+          }
+        },
+        "rumors": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "properties": {
+              "place": {
+                "type": "integer"
+              },
+              "text": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "truth": {
+                "enum": [
+                  "true",
+                  "half",
+                  "false"
+                ]
+              }
+            },
+            "required": [
+              "place",
+              "text",
+              "truth"
+            ]
+          }
+        }
+      },
+      "required": [
+        "places",
+        "factions",
+        "rumors"
+      ]
+    }
+  }
+}

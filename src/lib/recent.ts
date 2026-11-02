@@ -10,3 +10,9 @@ export function chatsWithCards(chats: Chat[], cards: Card[]): { chat: Chat; card
     })
     .sort((a, b) => b.chat.updatedAt - a.chat.updatedAt);
 }
+
+/** Chats whose card was deleted. They can't be played anymore, only deleted. */
+export function orphanedChats(chats: Chat[], cards: Card[]): Chat[] {
+  const ids = new Set(cards.map((c) => c.id));
+  return chats.filter((c) => !ids.has(c.cardId)).sort((a, b) => b.updatedAt - a.updatedAt);
+}

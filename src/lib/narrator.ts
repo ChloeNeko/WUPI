@@ -1,20 +1,28 @@
-import type { Card } from "@/lib/cards";
-import type { ChatRole } from "@/lib/chats";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import type { Card, CodexEntry } from "@/lib/cards";
+import type { ChatRole, Legacy } from "@/lib/chats";
+import type { Profile } from "@/lib/prefs";
 
 /**
- * The narrator AI and its helpers for the play screen.
- *
- * TODO: route these through the Rust backend to llama.cpp once it's wired up. The backend builds the real
- * prompt (card, Codex hits, tracker state, referee outcomes) as JSON; the frontend only sends the story so far.
- *
- * Until then, dev builds use a placeholder narrator so the screen can be tried out. Release builds stay silent.
+ * The narrator AI and its helpers for the play screen. Everything runs in the Rust backend
+ * (src-tauri/src/ai), which builds the real prompts, talks to llama.cpp and keeps the world in
+ * sync with the messages on screen. The frontend only sends the story so far.
  */
-const PLACEHOLDER = import.meta.env.DEV;
 
 export interface NarratorContext {
+  chatId: string;
   card: Card;
+  /** Group characters: the solo characters in the group. */
+  members: { name: string; description: string }[];
   player: { name: string; description: string };
-  history: { role: ChatRole; text: string }[];
+  /** Entries from every Codex attached to the card. */
+  codex: CodexEntry[];
+  profile: Pick<Profile, "pronouns" | "tone" | "perspective" | "length">;
+  history: { id: string; role: ChatRole; text: string; afterword?: boolean; epilogue?: boolean; opening?: boolean }[];
+  /** The life before this one, for a New Life story. */
+  legacy?: Legacy;
+  /** The narrator message being rerolled (left out of history), so its world changes are kept aside. */
+  rerollOf?: string;
 }
 
 export interface Passage {
@@ -23,78 +31,155 @@ export interface Passage {
   after: string;
 }
 
-const wait = (ms: number, signal?: AbortSignal) =>
-  new Promise<void>((resolve, reject) => {
-    const t = window.setTimeout(resolve, ms);
-    signal?.addEventListener("abort", () => {
-      window.clearTimeout(t);
-      reject(new DOMException("Aborted", "AbortError"));
+/** Whether the player is dead, and where Try Again should rewind to. */
+export interface Fate {
+  dead: boolean;
+  deathTurn: string | null;
+  /** The message of the latest major moment (entering the boss chamber, a fight starting). */
+  checkpoint: string | null;
+}
+
+/** The shape the backend expects. */
+function story(ctx: NarratorContext) {
+  return {
+    chatId: ctx.chatId,
+    card: { kind: ctx.card.kind, name: ctx.card.name, description: ctx.card.description, cast: ctx.card.cast ?? null },
+    members: ctx.members,
+    player: ctx.player,
+    codex: ctx.codex.map((e) => ({ id: e.id, keywords: e.keywords, description: e.description })),
+    profile: ctx.profile,
+    history: ctx.history.map((h) => ({ id: h.id, role: h.role, text: h.text, afterword: !!h.afterword, epilogue: !!h.epilogue, opening: !!h.opening })),
+    legacy: ctx.legacy ? { previousName: ctx.legacy.previousName, epilogue: ctx.legacy.epilogue, elapsed: ctx.legacy.elapsed } : null,
+    rerollOf: ctx.rerollOf ?? null,
+  };
+}
+
+const jobId = () => crypto.randomUUID();
+
+function onAbort(signal: AbortSignal | undefined, job: string) {
+  const cancel = () => void invoke("ai_cancel", { job }).catch(() => {});
+  signal?.addEventListener("abort", cancel, { once: true });
+  return () => signal?.removeEventListener("abort", cancel);
+}
+
+/** Streams a narrator slot job, yielding text as it's written. `done` gets what the command returns. */
+async function* streamJob<T>(command: string, ctx: NarratorContext, signal: AbortSignal | undefined, done?: (result: T) => void): AsyncGenerator<string> {
+  if (!isTauri() || signal?.aborted) return;
+  const job = jobId();
+  const queue: string[] = [];
+  let wake: (() => void) | null = null;
+  let finished = false;
+  let failure: unknown = null;
+
+  const channel = new Channel<string>();
+  channel.onmessage = (text) => {
+    queue.push(text);
+    wake?.();
+  };
+  const unlisten = onAbort(signal, job);
+  invoke<T>(command, { story: story(ctx), job, onText: channel })
+    .then((r) => done?.(r))
+    .catch((e) => (failure = e))
+    .finally(() => {
+      finished = true;
+      wake?.();
     });
-  });
 
-const pickFrom = <T,>(list: T[]) => list[Math.floor(Math.random() * list.length)];
-
-/** Streams the narrator's next message, a few characters at a time. */
-export async function* narrate(ctx: NarratorContext, signal?: AbortSignal): AsyncGenerator<string> {
-  if (!PLACEHOLDER) return;
-  const name = ctx.card.name.trim() || "The stranger";
-  const text = pickFrom(PLACEHOLDER_REPLIES).replaceAll("{name}", name);
-  await wait(1100, signal);
-  for (let i = 0; i < text.length; ) {
-    const n = 2 + Math.floor(Math.random() * 3);
-    yield text.slice(i, i + n);
-    i += n;
-    await wait(22, signal);
+  try {
+    while (true) {
+      if (queue.length) {
+        yield queue.shift()!;
+        continue;
+      }
+      if (finished) break;
+      await new Promise<void>((r) => (wake = r));
+      wake = null;
+    }
+    if (failure) throw failure;
+  } finally {
+    unlisten();
   }
 }
 
+/** Streams the narrator's next message. `onFate` hears whether the player is now dead. */
+export function narrate(ctx: NarratorContext, signal?: AbortSignal, onFate?: (f: Fate) => void): AsyncGenerator<string> {
+  return streamJob<Fate>("ai_narrate", ctx, signal, onFate);
+}
+
+/** The player gave up after dying: streams the epilogue. */
+export function epilogue(ctx: NarratorContext, signal?: AbortSignal): AsyncGenerator<string> {
+  return streamJob<void>("ai_epilogue", ctx, signal);
+}
+
+/**
+ * Call whenever the story on screen changes without the narrator writing: a reply finished,
+ * messages deleted, a version cycled, the story opened. The backend brings the world in line
+ * (undoing deleted turns, swapping reroll versions), gets the next turn ready, and says whether
+ * the player is dead. Rapid calls are fine: only the newest one does the work.
+ */
+export async function prewarm(ctx: NarratorContext): Promise<Fate | null> {
+  if (!isTauri()) return null;
+  return invoke<Fate>("ai_prewarm", { story: story(ctx) });
+}
+
+/** The first message of a New Life story. */
+export function opening(ctx: NarratorContext, signal?: AbortSignal): AsyncGenerator<string> {
+  return streamJob<void>("ai_opening", ctx, signal);
+}
+
+/**
+ * New Life, once the epilogue is written: the backend works out how much time the epilogue
+ * covers, copies the world to the new story's save, and moves it on that far.
+ */
+export async function newLife(ctx: NarratorContext, newChatId: string, playerName: string): Promise<{ elapsed: string; minutes: number }> {
+  return invoke("ai_new_life", { story: story(ctx), newChatId, playerName });
+}
+
+/** Tries a job up to three times before giving up with the last error. Aborts aren't retried. */
+export async function withRetries<T>(job: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  let last: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    try {
+      return await job();
+    } catch (e) {
+      last = e;
+      if (attempt < 3) await new Promise((r) => setTimeout(r, 400 * attempt));
+    }
+  }
+  throw last;
+}
+
+/** Dev builds only: pretend the player just died, to try the death popup. */
+export async function devKill(ctx: NarratorContext): Promise<Fate | null> {
+  if (!isTauri() || !import.meta.env.DEV) return null;
+  return invoke<Fate>("ai_dev_kill", { story: story(ctx) }).catch(() => null);
+}
+
 /** Three short Choose Your Own Adventure moves, written as the player. */
-export async function suggestChoices(_ctx: NarratorContext, signal?: AbortSignal): Promise<string[]> {
-  if (!PLACEHOLDER) return [];
-  await wait(900, signal);
-  return PLACEHOLDER_CHOICES.slice()
-    .sort(() => Math.random() - 0.5)
-    .slice(0, 3);
+export async function suggestChoices(ctx: NarratorContext, signal?: AbortSignal): Promise<string[]> {
+  if (!isTauri() || signal?.aborted) return [];
+  const job = jobId();
+  const unlisten = onAbort(signal, job);
+  try {
+    return await invoke<string[]>("ai_director", { story: story(ctx), job });
+  } finally {
+    unlisten();
+  }
 }
 
 /** Rewrites only the highlighted part of a message, following the optional instructions. */
-export async function rewritePassage(_ctx: NarratorContext, passage: Passage, _instructions: string): Promise<string> {
-  if (!PLACEHOLDER) return passage.selected;
-  await wait(1000);
-  return passage.selected.replace(/[A-Za-z']+/g, (w) => {
-    const r = PLACEHOLDER_SWAPS[w.toLowerCase()];
-    if (!r) return w;
-    return w[0] === w[0].toUpperCase() ? r[0].toUpperCase() + r.slice(1) : r;
-  });
+export async function rewritePassage(ctx: NarratorContext, passage: Passage, instructions: string): Promise<string> {
+  if (!isTauri()) return passage.selected;
+  return invoke<string>("ai_author", { story: story(ctx), passage, instructions });
 }
 
-/* Placeholder content, dev only. Delete once the model is connected. */
+/** A story closed on the play screen: the backend stops its jobs and saves its cache. */
+export function storyClosed(chatId: string) {
+  if (isTauri()) void invoke("ai_story_close", { chatId }).catch(() => {});
+}
 
-const PLACEHOLDER_REPLIES = [
-  `{name} goes quiet for a moment, weighing what you said. Somewhere outside, the wind shifts, and the air in the room seems to change with it.
-
-"That's not what I expected you to say," {name} admits, a slow smile breaking through. "But I think I like it. Go on, then. Show me what you mean."`,
-  `The moment stretches, and for a heartbeat nothing moves at all. Then {name} lets out a long breath, the kind that has been held for far too long.
-
-"Alright," comes the answer at last, soft but certain. "We do this together. Whatever waits on the other side, we face it side by side."`,
-  `A small sound breaks the silence, close enough to make you both turn. {name} steps nearer, eyes bright with sudden curiosity.
-
-"Did you hear that?" The words come out in a whisper. "Stay close. I have a feeling this is about to get interesting."`,
-];
-
-const PLACEHOLDER_CHOICES = [
-  `I hold my ground and keep my voice steady. "Tell me everything. No more secrets, not tonight."`,
-  `I glance around, looking for anything out of place. Something about this feels wrong, and I want to know why before I take another step.`,
-  `I let out a soft laugh to break the tension. "Well, this is not how I pictured my evening going," I say, trying to lighten the mood.`,
-  `I step closer and lower my voice. "Whatever happens next, I'm with you. Just tell me what you need."`,
-  `I take a slow breath and decide to trust my instincts. Without a word, I move toward the unknown, ready for whatever comes.`,
-  `I pause and think it through. "Before we do anything, let's make a plan. Rushing in never ends well."`,
-];
-
-const PLACEHOLDER_SWAPS: Record<string, string> = {
-  quiet: "silent", moment: "breath", slow: "gentle", smile: "grin", soft: "gentle", certain: "sure", small: "tiny",
-  close: "near", bright: "shining", sudden: "quick", whisper: "murmur", stay: "keep", long: "deep", wind: "breeze",
-  room: "space", silence: "hush", steps: "moves", eyes: "gaze", says: "breathes", dark: "black", cold: "chill",
-  storm: "tempest", rain: "downpour", old: "ancient", great: "towering", heavy: "weighty", sad: "sorrowful",
-  slowly: "carefully", softly: "quietly", quietly: "softly", walks: "wanders", looks: "glances", light: "glow",
-};
+/** A story was deleted: removes its world save, cache and notes from disk. */
+export function storyDeleted(chatId: string) {
+  if (isTauri()) void invoke("ai_story_delete", { chatId }).catch(() => {});
+}

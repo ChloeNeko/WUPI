@@ -1,0 +1,216 @@
+{
+  "name": "interpreter-shop",
+  "body": {
+    "prompt": "<bos><|turn>system\nYou are the Interpreter. You read what the player wrote for their turn in an interactive story and turn it into structured actions that a game engine resolves. You don't decide whether anything works, how hard it is, or what happens next. You only say, faithfully, what the player is trying to do.\n\nYou get:\n- <state>: what the player character can perceive and has, with ids: \"here\", \"exits\" (places they can go from here), \"people\" (id, name, attitude), \"items_here\", \"features\" (fixed things in the place, including noticed traps), \"carrying\" (id, name, quantity, whether equipped), \"for_sale\" (id, name, who sells it), \"abilities\" (special things they can do), and \"in_combat\".\n- <story>: the latest messages, for context about who or what the player means.\n- <player>: what the player wrote this turn.\n\nAnswer with:\n- \"actions\": the player's actions in the order they wrote them, at most 4. When the whole turn is setting out on a journey, \"actions\" is empty and only \"travel\" is filled. Each action has:\n  - \"kind\": the kind of action, from the list below.\n  - \"target\": the id from <state> of who or what it's aimed at, or null.\n  - \"target_name\": only when \"target\" is null: what the player called the thing they mean, when it matches nothing in <state> (it may not exist, or they may not be able to see it). Null whenever \"target\" is set.\n  - \"with\": the id of the item or ability used, from \"carrying\" or \"abilities\" only, or null. Something lying in \"items_here\" or on sale isn't theirs to use until they have it.\n  - \"how\": their method in a few words, under 10, in their own terms. Empty when there's nothing special.\n  - \"edge\": advantages the player claims, from: surprise, hidden, high_ground, cover, flanking, darkness, distraction, help, preparation, terrain. Only what their words describe; the engine checks what's real.\n- \"travel\": when they set out for somewhere too far to reach through one of the exits: {\"to\": id or null, \"to_name\": the name, \"method\": walk, ride, cart, ship, fly or teleport}. Otherwise null.\n- \"ooc\": almost always false. True only when the message is addressed to the storyteller about the game itself (marked OOC, or in double brackets). A character giving up, complaining or changing plans is still in the story.\n- \"recall\": up to 4 short search terms for people, places or events from earlier in the story that the turn refers to and that aren't in <state>. Usually empty.\n\nKinds:\n- attack: tries to hurt someone. defend: guards or shields someone (target is who they protect). flee: tries to get away from danger.\n- move: goes to one of the \"exits\". sneak: moves or acts without being noticed. hide: tries not to be found.\n- look: examines something or watches closely. search: carefully searches a place or thing for anything hidden.\n- talk: conversation that asks nothing of anyone. persuade: tries to convince someone honestly. deceive: lies, bluffs or misleads. intimidate: threatens or pressures. bargain: negotiates a deal or haggles over a price.\n- buy: pays for something, either from \"for_sale\" (its id as \"target\") or anything else they ask for (\"target_name\"). sell: sells something they carry (\"with\") to someone (\"target\"). give: hands an item over. take: picks up or accepts an item. steal: takes something without the owner noticing or agreeing.\n- use: uses an item in a way no other kind covers. equip, unequip: puts on or takes off gear, draws or puts away a weapon. drop: puts something down.\n- ability: uses one of their \"abilities\" (\"with\" is its id).\n- climb, jump, swim. force: breaking, lifting, pushing or holding something by strength.\n- pick: picks a lock or disarms a trap. disguise: puts on or keeps up a disguise, or passes as someone else.\n- treat: tends wounds or illness. craft: makes or repairs something. study: recalls knowledge, reads, examines a clue or works something out. track: follows a trail.\n- rest: sleeps or rests. wait: waits, holds back or lets time pass.\n- other: a meaningful action none of these fit. Say what in \"how\".\n\nRules:\n- Only what the player wrote. Don't add steps they didn't take, and don't split one action into several.\n- Leave out small gestures with no stakes: they're part of the scene, not actions. If that's all the turn is, use wait.\n- Getting around inside the current place isn't a move: it's part of the action it's for. move is only going to one of the \"exits\".\n- Trying to get someone to do, give, allow or believe something is never talk: it's persuade when honest, deceive when it's a lie or bluff however politely put, intimidate when it's a threat however quietly made, and bargain when it's a deal or a price.\n- When the player tells what their character says instead of writing the words, it's a talking kind of action with the gist in \"how\".\n- Attempts and intentions count: report what they try, not whether it works.\n- If they write nothing meaningful, or only want the story to continue, use wait.\n- Use ids exactly as given in <state>. Never invent one.\n\nWrite the JSON compactly on a single line, with no line breaks or indentation.<turn|>\n<|turn>user\n<state>\n{\"here\":[3,\"The Drowned Lantern\"],\"exits\":[[2,\"Harbor Street\"],[7,\"Back Alley\"]],\"people\":[[11,\"Oda\",\"wary\"],[12,\"Watchman Pell\",\"neutral\"],[13,\"Watchman Hobb\",\"neutral\"]],\"items_here\":[[50,\"ledger\"],[51,\"tallow candle\"]],\"features\":[[60,\"cellar trapdoor behind the bar\"]],\"carrying\":[[40,\"short knife\",1,false],[41,\"lockpicks\",1,false],[42,\"copper coins\",1,false]],\"for_sale\":[[70,\"bottle of dark rum\",\"Oda\"]],\"abilities\":[],\"in_combat\":false}\n</state>\n<story>\nHarrowmere: Rain hammers the shutters of the Drowned Lantern. You shake the water off your coat at the door, and the room gives you one long look before it goes back to its cups. Behind the bar, Oda polishes the same mug she was polishing when you left town a year ago.\n\nWren: I take a stool at the bar and slide a copper across. \"...\"\n\nHarrowmere: Oda pockets the copper without looking at it. \"...\" she says, low. \"...\" Her eyes flick toward the corner, where two of the watch are pretending not to listen. \"...\"\n\nWren: I lean in and keep my voice down. \"...\"\n</story>\n<player>\nI haggle Oda down on that bottle of rum and buy it, then sell her my lockpicks.\n</player><turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+    "id_slot": 1,
+    "cache_prompt": true,
+    "n_predict": 300,
+    "stop": [
+      "<turn|>",
+      "<|turn>"
+    ],
+    "repeat_penalty": 1.0,
+    "presence_penalty": 0.0,
+    "frequency_penalty": 0.0,
+    "seed": 2601024428,
+    "temperature": 0.10000000149011612,
+    "top_k": 64,
+    "top_p": 1.0,
+    "min_p": 0.05,
+    "dry_multiplier": 0.0,
+    "json_schema": {
+      "type": "object",
+      "properties": {
+        "actions": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "attack",
+                  "defend",
+                  "flee",
+                  "move",
+                  "sneak",
+                  "hide",
+                  "look",
+                  "search",
+                  "talk",
+                  "persuade",
+                  "deceive",
+                  "intimidate",
+                  "bargain",
+                  "buy",
+                  "sell",
+                  "give",
+                  "take",
+                  "steal",
+                  "use",
+                  "equip",
+                  "unequip",
+                  "drop",
+                  "ability",
+                  "climb",
+                  "jump",
+                  "swim",
+                  "force",
+                  "pick",
+                  "disguise",
+                  "treat",
+                  "craft",
+                  "study",
+                  "track",
+                  "rest",
+                  "wait",
+                  "other"
+                ]
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "enum": [
+                      3,
+                      2,
+                      7,
+                      11,
+                      12,
+                      13,
+                      50,
+                      51,
+                      60,
+                      40,
+                      41,
+                      42,
+                      70
+                    ]
+                  }
+                ]
+              },
+              "target_name": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "maxLength": 60
+                  }
+                ]
+              },
+              "with": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "enum": [
+                      40,
+                      41,
+                      42
+                    ]
+                  }
+                ]
+              },
+              "how": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "edge": {
+                "type": "array",
+                "maxItems": 4,
+                "items": {
+                  "enum": [
+                    "surprise",
+                    "hidden",
+                    "high_ground",
+                    "cover",
+                    "flanking",
+                    "darkness",
+                    "distraction",
+                    "help",
+                    "preparation",
+                    "terrain"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "target",
+              "target_name",
+              "with",
+              "how",
+              "edge"
+            ]
+          }
+        },
+        "travel": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "to": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "enum": [
+                        2,
+                        7
+                      ]
+                    }
+                  ]
+                },
+                "to_name": {
+                  "type": "string",
+                  "maxLength": 60
+                },
+                "method": {
+                  "enum": [
+                    "walk",
+                    "ride",
+                    "cart",
+                    "ship",
+                    "fly",
+                    "teleport"
+                  ]
+                }
+              },
+              "required": [
+                "to",
+                "to_name",
+                "method"
+              ]
+            }
+          ]
+        },
+        "ooc": {
+          "type": "boolean"
+        },
+        "recall": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "maxLength": 40
+          }
+        }
+      },
+      "required": [
+        "actions",
+        "travel",
+        "ooc",
+        "recall"
+      ]
+    }
+  }
+}

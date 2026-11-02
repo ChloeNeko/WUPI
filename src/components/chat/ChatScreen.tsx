@@ -1,4 +1,21 @@
-import { ChevronLeft, ChevronRight, ChevronUp, Pencil, RefreshCw, Save, Trash2, WandSparkles, X, type LucideIcon } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  CircleUser,
+  Flag,
+  Pencil,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Skull,
+  Sprout,
+  Trash2,
+  TriangleAlert,
+  WandSparkles,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -11,12 +28,27 @@ import {
   type ReactNode,
 } from "react";
 import { SendIcon } from "@/components/chat/SendIcon";
-import { KIND_BY_ID, type Card } from "@/lib/cards";
-import { messageText, useChats, withText, type Chat, type ChatMessage } from "@/lib/chats";
+import { MenuItem, PopMenu } from "@/components/common/Menu";
+import { KIND_BY_ID, PLAYER_META, type Card, type PlayerCard } from "@/lib/cards";
+import { messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/chats";
 import { smartQuotes, snapToWords, toParagraphs, type Mark } from "@/lib/chatText";
-import { narrate, rewritePassage, suggestChoices, type NarratorContext } from "@/lib/narrator";
+import { useLibrary } from "@/lib/library";
+import {
+  devKill,
+  epilogue,
+  narrate,
+  newLife,
+  opening,
+  prewarm,
+  rewritePassage,
+  storyClosed,
+  suggestChoices,
+  type Fate,
+  type NarratorContext,
+  withRetries,
+} from "@/lib/narrator";
 import { usePrefs } from "@/lib/prefs";
-import { cn } from "@/lib/utils";
+import { cn, composing } from "@/lib/utils";
 
 export interface ChatPlayer {
   name: string;
@@ -28,6 +60,8 @@ interface ChatScreenProps {
   initial: Chat;
   card: Card;
   player: ChatPlayer;
+  /** Opens another story (a New Life). */
+  onPlay?: (chatId: string) => void;
 }
 
 type Choices = { key: string | null; status: "none" | "loading" | "ready"; list: string[] };
@@ -84,9 +118,10 @@ function ToolButton({ label, onClick, className, children }: { label: string; on
 }
 
 /** The play screen: the story so far, the choices drawer and the message box. */
-export function ChatScreen({ initial, card, player }: ChatScreenProps) {
+export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const { prefs, setPrefs } = usePrefs();
   const { saveChat } = useChats();
+  const { cards, codex, players } = useLibrary();
   const kind = KIND_BY_ID[card.kind];
   const narratorName = card.name.trim() || "Untitled";
 
@@ -102,6 +137,12 @@ export function ChatScreen({ initial, card, player }: ChatScreenProps) {
   const [fresh, setFresh] = useState<{ id: string; start: number; end: number } | null>(null);
   const [trashAsk, setTrashAsk] = useState<number | null>(null);
   const [armed, setArmed] = useState<string | null>(null);
+  const [fate, setFate] = useState<Fate | null>(null);
+  /* Something failed three times in a row: an error card with a retry. */
+  const [failure, setFailure] = useState<{ title: string; retry: () => void } | null>(null);
+  const [choicesNonce, setChoicesNonce] = useState(0);
+  const [lifeMenu, setLifeMenu] = useState(false);
+  const [starting, setStarting] = useState(false);
 
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -116,10 +157,14 @@ export function ChatScreen({ initial, card, player }: ChatScreenProps) {
 
   const drawerOpen = prefs.choicesOpen;
   const story = prefs.chatStyle !== "bubbles";
-  const busy = thinking || stream !== null;
+  const busy = thinking || stream !== null || starting;
   const messages = chat.messages;
   const last = messages[messages.length - 1];
   const lastNarrator = lastIndexWhere(messages, (m) => m.role === "narrator");
+  /* Death: the story stops until the player tries again or gives up. Giving up writes the
+     epilogue; after it the player can keep talking, outside the story. */
+  const ended = messages.some((m) => m.epilogue);
+  const dead = !!fate?.dead && !ended;
 
   /* Saving: quietly after changes settle, and once more when leaving. */
   useEffect(() => {
@@ -141,33 +186,100 @@ export function ChatScreen({ initial, card, player }: ChatScreenProps) {
     [saveChat],
   );
 
+  const chatId = chat.id;
+  const { pronouns, tone, perspective, length } = prefs;
+  const legacy = chat.legacy;
   const ctxFor = useCallback(
-    (history: ChatMessage[]): NarratorContext => ({
+    (history: ChatMessage[], rerollOf?: string): NarratorContext => ({
+      rerollOf,
+      legacy,
+      chatId,
       card,
+      members: (card.members ?? [])
+        .map((id) => cards.find((c) => c.id === id))
+        .filter((c): c is Card => !!c)
+        .map((c) => ({ name: c.name, description: c.description })),
       player: { name: player.name, description: player.description },
-      history: history.map((m) => ({ role: m.role, text: messageText(m) })).filter((h) => h.text.trim()),
+      codex: codex.filter((x) => card.codex.includes(x.id)).flatMap((x) => x.entries),
+      profile: { pronouns, tone, perspective, length },
+      history: history
+        .map((m) => ({ id: m.id, role: m.role, text: messageText(m), afterword: m.afterword, epilogue: m.epilogue, opening: m.opening }))
+        .filter((h) => h.text.trim()),
     }),
-    [card, player.name, player.description],
+    [chatId, legacy, card, cards, codex, player.name, player.description, pronouns, tone, perspective, length],
   );
 
-  /* Choices: made fresh for every narrator message, only while the drawer is open. */
-  const lastKey = last && last.role === "narrator" ? `${last.id}:${last.current}:${messageText(last).length}` : null;
+  /* Whenever the story changes without the narrator writing, the backend brings the world in line
+     (undoing deleted turns, swapping reroll versions), readies the next turn, and reports fate. */
+  const resync = useCallback(
+    (history: ChatMessage[]) => {
+      prewarm(ctxFor(history))
+        .then((f) => f && setFate(f))
+        .catch(() => setFailure({ title: "Couldn't Update the World", retry: () => actions.current.resync() }));
+    },
+    [ctxFor],
+  );
+
+  /* Retry buttons always act on the story as it is now, not as it was when something failed. */
+  const actions = useRef({ resync: () => {}, send: () => {}, reroll: () => {}, rewrite: () => {}, newLife: () => {}, opening: () => {} });
+
+  /* Opening the story warms its cache; closing it stops its jobs and saves the cache. */
   useEffect(() => {
-    if (!drawerOpen || busy || !lastKey || choices.key === lastKey) return;
+    // A New Life story starts by having the narrator open it.
+    if (latest.current.legacy && latest.current.messages.length === 0) actions.current.opening();
+    else resync(latest.current.messages);
+    return () => storyClosed(chatId);
+    // Only when the story itself changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatId]);
+
+  /* Dev builds: window.__wupiDevKill() pretends the player died, to try the death flow. */
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const w = window as unknown as { __wupiDevKill?: () => void };
+    w.__wupiDevKill = () => void devKill(ctxFor(latest.current.messages)).then((f) => f && setFate(f));
+    return () => {
+      delete w.__wupiDevKill;
+    };
+  }, [ctxFor]);
+
+  /* Choices: made fresh for every narrator message, only while the drawer is open. Each version
+     keeps its own, so cycling back to an older reroll shows its choices without regenerating. */
+  const lastVersion = last && last.role === "narrator" ? versionKey(messageText(last)) : null;
+  const lastKey = last && lastVersion ? `${last.id}:${lastVersion}` : null;
+  useEffect(() => {
+    if (!drawerOpen || busy || ended || dead || !lastKey || !lastVersion || choices.key === lastKey) return;
+    const target = latest.current.messages[latest.current.messages.length - 1];
+    const saved = target?.choices?.[lastVersion];
+    setPicked(-1);
+    if (saved?.length) {
+      setChoices({ key: lastKey, status: "ready", list: saved });
+      return;
+    }
     const ctrl = new AbortController();
     setChoices({ key: lastKey, status: "loading", list: [] });
-    setPicked(-1);
-    suggestChoices(ctxFor(latest.current.messages), ctrl.signal)
-      .then((list) =>
-        setChoices((c) => (c.key === lastKey ? { key: lastKey, status: list.length ? "ready" : "none", list: list.map(smartQuotes) } : c)),
-      )
-      .catch(() => {});
+    withRetries(() => suggestChoices(ctxFor(latest.current.messages), ctrl.signal), ctrl.signal)
+      .then((raw) => {
+        const list = raw.map(smartQuotes);
+        setChoices((c) => (c.key === lastKey ? { key: lastKey, status: list.length ? "ready" : "none", list } : c));
+        if (list.length && target) {
+          setChat((c) => ({
+            ...c,
+            messages: c.messages.map((m) => (m.id === target.id ? { ...m, choices: { ...m.choices, [lastVersion]: list } } : m)),
+          }));
+        }
+      })
+      .catch(() => {
+        if (ctrl.signal.aborted) return;
+        setChoices((c) => (c.key === lastKey ? { key: null, status: "none", list: [] } : c));
+        setFailure({ title: "Couldn't Make Choices", retry: () => setChoicesNonce((n) => n + 1) });
+      });
     return () => {
       ctrl.abort();
       setChoices((c) => (c.key === lastKey && c.status === "loading" ? { key: null, status: "none", list: [] } : c));
     };
     // choices.key is read, not tracked: new choices are only needed when the story changes.
-  }, [drawerOpen, busy, lastKey, ctxFor]);
+  }, [drawerOpen, busy, ended, dead, lastKey, lastVersion, ctxFor, choicesNonce]);
 
   /* Keep the newest message in view. */
   useLayoutEffect(() => {
@@ -247,57 +359,83 @@ export function ChatScreen({ initial, card, player }: ChatScreenProps) {
     mimicRef.current = window.setTimeout(step, 200);
   };
 
-  /* The narrator writes into a new message, or into a new version of an existing one. */
-  const runNarrator = async (history: ChatMessage[], target: { id: string; fresh: boolean }) => {
+  /* The narrator writes into a new message, or into a new version of an existing one.
+     job "epilogue" writes the epilogue after the player gives up. Returns the finished text
+     with the message list it belongs to, so callers needn't wait for a render to see it. */
+  const runNarrator = async (
+    history: ChatMessage[],
+    target: { id: string; fresh: boolean },
+    opts: { job?: "reply" | "epilogue" | "opening"; rerollOf?: string; flags?: Partial<ChatMessage>; onFail?: () => void } = {},
+  ): Promise<{ text: string; list: ChatMessage[] } | null> => {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     stick.current = true;
+    setFailure(null);
     setPending(target);
-    setThinking(true);
     let text = "";
-    let started = false;
-    try {
-      for await (const chunk of narrate(ctxFor(history), ctrl.signal)) {
-        text += chunk;
-        if (!started) {
-          started = true;
-          setThinking(false);
-          if (target.fresh) {
-            setChat((c) => ({ ...c, messages: [...c.messages, { id: target.id, role: "narrator", versions: [""], current: 0 }] }));
+    let created = !target.fresh;
+    const ctx = ctxFor(history, opts.rerollOf);
+    // Up to three tries. A try that errors or writes nothing counts as a failure.
+    for (let attempt = 1; attempt <= 3 && !ctrl.signal.aborted; attempt++) {
+      text = "";
+      setThinking(true);
+      setStream(null);
+      const gen =
+        opts.job === "epilogue" ? epilogue(ctx, ctrl.signal) : opts.job === "opening" ? opening(ctx, ctrl.signal) : narrate(ctx, ctrl.signal, (f) => setFate(f));
+      try {
+        for await (const chunk of gen) {
+          text += chunk;
+          if (text.trim()) {
+            setThinking(false);
+            if (!created) {
+              created = true;
+              setChat((c) => ({ ...c, messages: [...c.messages, { id: target.id, role: "narrator", versions: [""], current: 0, ...opts.flags }] }));
+            }
           }
+          setStream({ id: target.id, text });
         }
-        setStream({ id: target.id, text });
+      } catch {
+        text = "";
       }
-    } catch {
-      /* stopped early */
+      if (text.trim()) break;
+      if (attempt < 3 && !ctrl.signal.aborted) await new Promise((r) => setTimeout(r, 400 * attempt));
     }
-    if (ctrl.signal.aborted) return;
+    if (ctrl.signal.aborted) return null;
     const final = smartQuotes(text.trim());
     setThinking(false);
     setStream(null);
     setPending(null);
-    setChat((c) => {
-      const i = c.messages.findIndex((m) => m.id === target.id);
-      if (i < 0) return c;
-      const m = c.messages[i];
-      const list = c.messages.slice();
+    // Work out the finished list now, so the backend hears exactly what ends up on screen.
+    const cur = latest.current.messages;
+    let next = cur;
+    const i = cur.findIndex((m) => m.id === target.id);
+    if (i >= 0) {
+      const m = cur[i];
       if (!final) {
-        if (target.fresh) return { ...c, messages: c.messages.filter((x) => x.id !== target.id) };
-        const versions = m.versions.filter((_, j) => j !== m.current);
-        list[i] = { ...m, versions, current: Math.max(0, versions.length - 1) };
+        if (target.fresh) next = cur.filter((x) => x.id !== target.id);
+        else {
+          const versions = m.versions.filter((_, j) => j !== m.current);
+          next = cur.slice();
+          next[i] = { ...m, versions, current: Math.max(0, versions.length - 1) };
+        }
       } else {
-        list[i] = withText(m, final);
+        next = cur.slice();
+        next[i] = withText(m, final);
       }
-      return { ...c, messages: list };
-    });
+    }
+    setChat((c) => ({ ...c, messages: next }));
+    resync(next);
+    if (!final) setFailure({ title: "The Narrator Couldn't Answer", retry: opts.onFail ?? (() => {}) });
+    return final ? { text: final, list: next } : null;
   };
 
   const send = () => {
-    if (busy) return;
+    if (busy || dead) return;
     const text = smartQuotes(draft.trim());
+    const flags = ended ? { afterword: true } : {};
     let history = messages;
     if (text) {
-      history = [...messages, { id: crypto.randomUUID(), role: "player", versions: [text], current: 0 }];
+      history = [...messages, { id: crypto.randomUUID(), role: "player", versions: [text], current: 0, ...flags }];
       setChat((c) => ({ ...c, messages: history }));
       setDraft("");
     } else if (!last || last.role !== "player") {
@@ -306,7 +444,7 @@ export function ChatScreen({ initial, card, player }: ChatScreenProps) {
     stopMimic();
     setPicked(-1);
     clearTransient();
-    void runNarrator(history, { id: crypto.randomUUID(), fresh: true });
+    void runNarrator(history, { id: crypto.randomUUID(), fresh: true }, { flags, onFail: () => actions.current.send() });
   };
 
   const reroll = () => {
@@ -319,14 +457,94 @@ export function ChatScreen({ initial, card, player }: ChatScreenProps) {
     stopMimic();
     setPicked(-1);
     clearTransient();
-    void runNarrator(history, { id: last.id, fresh: false });
+    const job = last.epilogue ? "epilogue" : last.opening ? "opening" : "reply";
+    void runNarrator(history, { id: last.id, fresh: false }, { job, rerollOf: last.id, onFail: () => actions.current.reroll() });
   };
 
+  /* Cycling versions of the newest message swaps the world to that version's state too. */
   const setVersion = (id: string, j: number) => {
     if (busy) return;
-    setChat((c) => ({ ...c, messages: c.messages.map((m) => (m.id === id ? { ...m, current: j } : m)) }));
+    const next = messages.map((m) => (m.id === id ? { ...m, current: j } : m));
+    setChat((c) => ({ ...c, messages: next }));
     clearTransient();
+    if (next[next.length - 1]?.id === id) resync(next);
   };
+
+  /* Try Again: rewind to just before the latest major moment (entering the boss chamber, the
+     fight starting), with that move back in the message box to change. */
+  const tryAgain = () => {
+    if (busy || !fate) return;
+    let i = -1;
+    for (const id of [fate.checkpoint, fate.deathTurn]) {
+      if (!id) continue;
+      i = messages.findIndex((m) => m.id === id);
+      if (i >= 0) break;
+    }
+    if (i < 0) i = lastIndexWhere(messages, (m) => m.role === "player");
+    while (i > 0 && messages[i].role !== "player") i--;
+    if (i < 0 || messages[i].intro || messages[i].role !== "player") return;
+    const text = messageText(messages[i]);
+    setFate(null);
+    cutFrom(i);
+    setDraft(text);
+  };
+
+  /* Give Up: the narrator writes what happens after the player's death. */
+  const giveUp = () => {
+    if (busy) return;
+    stopMimic();
+    clearTransient();
+    void runNarrator(messages, { id: crypto.randomUUID(), fresh: true }, { job: "epilogue", flags: { epilogue: true }, onFail: giveUp });
+  };
+
+  /* New Life: the epilogue is written (covering however much time the story calls for), then
+     a new character starts in the same world that much later, as a new save. */
+  const newLifeName = (p: PlayerCard | null) => p?.name.trim() || prefs.callName.trim() || "Traveler";
+  const startNewLife = async (p: PlayerCard | null) => {
+    if (busy) return;
+    setLifeMenu(false);
+    stopMimic();
+    clearTransient();
+    const written = await runNarrator(messages, { id: crypto.randomUUID(), fresh: true }, { job: "epilogue", flags: { epilogue: true }, onFail: () => void startNewLife(p) });
+    if (written) await continueNewLife(p, written.text, written.list);
+  };
+  const continueNewLife = async (p: PlayerCard | null, epilogueText: string, list?: ChatMessage[]) => {
+    setStarting(true);
+    setFailure(null);
+    const newId = crypto.randomUUID();
+    try {
+      // The list comes straight from the finished epilogue: the state behind `latest` hasn't
+      // rendered yet, and the retry below runs after it has.
+      const { elapsed } = await withRetries(() => newLife(ctxFor(list ?? latest.current.messages), newId, newLifeName(p)));
+      const now = Date.now();
+      saveChat({
+        id: newId,
+        cardId: card.id,
+        playerId: p?.id ?? null,
+        messages: [],
+        legacy: { fromChat: chatId, previousName: player.name, epilogue: epilogueText, elapsed },
+        createdAt: now,
+        updatedAt: now,
+      });
+      onPlay?.(newId);
+    } catch {
+      setFailure({ title: "Couldn't Start a New Life", retry: () => void continueNewLife(p, epilogueText) });
+    } finally {
+      setStarting(false);
+    }
+  };
+  const openNewLife = () => {
+    if (busy) return;
+    if (players.length) setLifeMenu((o) => !o);
+    else void startNewLife(null);
+  };
+
+  /* The opening of a New Life story. */
+  const startOpening = () => {
+    if (busy) return;
+    void runNarrator([], { id: crypto.randomUUID(), fresh: true }, { job: "opening", flags: { opening: true }, onFail: () => actions.current.opening() });
+  };
+
   const stepVersion = (m: ChatMessage, d: number) => setVersion(m.id, (m.current + d + m.versions.length) % m.versions.length);
 
   const startEdit = (m: ChatMessage) => {
@@ -341,6 +559,7 @@ export function ChatScreen({ initial, card, player }: ChatScreenProps) {
     setEditing(null);
   };
   const onEditKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (composing(e)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       setEditing(null);
@@ -353,7 +572,9 @@ export function ChatScreen({ initial, card, player }: ChatScreenProps) {
   /* Deleting the newest message takes a second click. Anything older asks first, then takes everything below too. */
   const cutFrom = (i: number) => {
     stopMimic();
-    setChat((c) => ({ ...c, messages: c.messages.slice(0, i) }));
+    const next = messages.slice(0, i);
+    setChat((c) => ({ ...c, messages: next }));
+    resync(next);
     setTrashAsk(null);
     setPicked(-1);
     clearTransient();
@@ -413,10 +634,15 @@ export function ChatScreen({ initial, card, player }: ChatScreenProps) {
     let rep = selected;
     try {
       rep = smartQuotes(
-        (await rewritePassage(ctxFor(messages.slice(0, idx)), { before: full.slice(0, s.start), selected, after: full.slice(s.end) }, s.note.trim())) || selected,
+        (await withRetries(() =>
+          rewritePassage(ctxFor(messages.slice(0, idx)), { before: full.slice(0, s.start), selected, after: full.slice(s.end) }, s.note.trim()),
+        )) || selected,
       );
     } catch {
-      /* keep the original */
+      // Keep the highlight so the retry button can run it again.
+      setSel({ ...s, busy: false });
+      setFailure({ title: "Couldn't Rewrite That", retry: () => actions.current.rewrite() });
+      return;
     }
     const out = full.slice(0, s.start) + rep + full.slice(s.end);
     setChat((c) => ({ ...c, messages: c.messages.map((x) => (x.id === s.id ? withText(x, out) : x)) }));
@@ -441,10 +667,22 @@ export function ChatScreen({ initial, card, player }: ChatScreenProps) {
     mimic(choices.list[i]);
   };
 
+  actions.current = {
+    resync: () => resync(latest.current.messages),
+    send: () => {
+      const l = latest.current.messages[latest.current.messages.length - 1];
+      if (l?.role === "player") void runNarrator(latest.current.messages, { id: crypto.randomUUID(), fresh: true }, { flags: l.afterword ? { afterword: true } : {}, onFail: () => actions.current.send() });
+    },
+    reroll,
+    rewrite: () => void rewrite(),
+    newLife: () => {},
+    opening: startOpening,
+  };
+
   const lastIsNarrator = last?.role === "narrator";
   const showShimmer = busy || choices.status === "loading";
   const showChoices = !showShimmer && lastIsNarrator && choices.status === "ready" && choices.key === lastKey;
-  const canSend = !busy && (draft.trim().length > 0 || last?.role === "player");
+  const canSend = !busy && !dead && (draft.trim().length > 0 || last?.role === "player");
   const mode = story ? "is-story" : "is-bubbles";
 
   const tools = (m: ChatMessage, i: number) => {
@@ -612,6 +850,61 @@ export function ChatScreen({ initial, card, player }: ChatScreenProps) {
       >
         <div className="chat-thread">
           {messages.map((m, i) => (m.role === "narrator" ? renderNarrator(m, i) : renderPlayer(m, i)))}
+          {dead && !busy && (
+            <div className="chat-fate" role="group" aria-label="You Have Fallen">
+              <Skull className="chat-fate-icon" strokeWidth={2} aria-hidden />
+              <div className="chat-fate-title">You Have Fallen</div>
+              <div className="chat-fate-row">
+                <div className="relative">
+                  <button type="button" className="chat-fate-btn is-life" aria-expanded={players.length ? lifeMenu : undefined} onClick={openNewLife}>
+                    <Sprout strokeWidth={2.4} />
+                    New Life
+                  </button>
+                  {players.length > 0 && (
+                    <div className="chat-life-menu">
+                      <PopMenu open={lifeMenu} origin="left" className="relative w-full">
+                        <MenuItem icon={CircleUser} label={prefs.callName.trim() || "Traveler"} color="var(--primary)" onClick={() => void startNewLife(null)} />
+                        {players.map((p) => (
+                          <MenuItem key={p.id} icon={PLAYER_META.icon} label={p.name.trim() || "Untitled"} color={PLAYER_META.color} onClick={() => void startNewLife(p)} />
+                        ))}
+                      </PopMenu>
+                    </div>
+                  )}
+                </div>
+                <button type="button" className="chat-fate-btn is-again" onClick={tryAgain}>
+                  <RotateCcw strokeWidth={2.4} />
+                  Try Again
+                </button>
+                <button type="button" className="chat-fate-btn is-end" onClick={giveUp}>
+                  <Flag strokeWidth={2.4} />
+                  Give Up
+                </button>
+              </div>
+            </div>
+          )}
+          {failure && !busy && (
+            <div className="chat-fate is-error" role="alert">
+              <TriangleAlert className="chat-fate-icon" strokeWidth={2} aria-hidden />
+              <div className="chat-fate-title">{failure.title}</div>
+              <div className="chat-dialog-row">
+                <button
+                  type="button"
+                  className="chat-db"
+                  aria-label="Retry"
+                  onClick={() => {
+                    const f = failure;
+                    setFailure(null);
+                    f.retry();
+                  }}
+                >
+                  <RefreshCw />
+                </button>
+                <button type="button" className="chat-db" aria-label="Dismiss" onClick={() => setFailure(null)}>
+                  <X strokeWidth={2.4} />
+                </button>
+              </div>
+            </div>
+          )}
           {thinking && pending?.fresh && (
             <article className={cn("chat-msg chat-ai", mode)} aria-label={`${narratorName} Is Writing`}>
               <Portrait image={card.image} icon={kind.icon} className="is-narrator" />
@@ -668,6 +961,7 @@ export function ChatScreen({ initial, card, player }: ChatScreenProps) {
                 setDraft(e.target.value);
               }}
               onKeyDown={(e) => {
+                if (composing(e)) return;
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   send();

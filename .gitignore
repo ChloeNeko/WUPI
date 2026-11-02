@@ -26,3 +26,22 @@ dist-ssr
 public
 models
 blueprint.md
+
+# llama.cpp builds (downloaded, hundreds of MB)
+engine/cuda/
+engine/vulkan/
+engine/cpu/
+engine/*.log
+# Test and lab output. Ignored so the dev server's file scanner doesn't reload the app whenever they're written.
+engine/results-*.txt
+engine/lab/*.txt
+engine/lab/*.log
+engine/shots/
+
+# tsc artifacts. vite.config.js would shadow vite.config.ts (Vite loads .js first).
+vite.config.js
+vite.config.d.ts
+*.tsbuildinfo
+
+# SillyTavern plugin kept as a feature reference
+example/

@@ -17,12 +17,30 @@ import { PlayerPage } from "@/pages/PlayerPage";
 import { SavesPage } from "@/pages/SavesPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 
+/** Where the open story is remembered, so a reload of the page lands back in it. */
+const PLAYING_KEY = "wupi.playing";
+
 function Shell() {
   const [page, setPage] = useState<PageId>("home");
   const [cardsIntent, setCardsIntent] = useState<CardsIntent>({ filter: "all" });
   const [visit, setVisit] = useState(0);
   /** The story being played, shown instead of the pages. */
-  const [playing, setPlaying] = useState<string | null>(null);
+  const [playing, setPlaying] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem(PLAYING_KEY);
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      if (playing) sessionStorage.setItem(PLAYING_KEY, playing);
+      else sessionStorage.removeItem(PLAYING_KEY);
+    } catch {
+      // Without session storage a reload simply starts at Home.
+    }
+  }, [playing]);
 
   const go = useCallback((id: PageId) => {
     if (id === "cards") setCardsIntent({ filter: "all" });
@@ -47,7 +65,7 @@ function Shell() {
 
       {playing ? (
         <main className="h-full" key={`play-${playing}-${visit}`}>
-          <PlayPage chatId={playing} />
+          <PlayPage chatId={playing} onPlay={play} />
         </main>
       ) : (
         <main className="scroll-area h-full" key={`${page}-${visit}`}>

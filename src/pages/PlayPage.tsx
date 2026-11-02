@@ -6,7 +6,7 @@ import { useLibrary } from "@/lib/library";
 import { usePrefs } from "@/lib/prefs";
 
 /** The roleplay itself. Opened from a card, Continue on Home, or Saves. */
-export function PlayPage({ chatId }: { chatId: string }) {
+export function PlayPage({ chatId, onPlay }: { chatId: string; onPlay: (chatId: string) => void }) {
   const { ready: chatsReady, chats } = useChats();
   const { ready: libraryReady, cards, players } = useLibrary();
   const { prefs } = usePrefs();
@@ -30,5 +30,5 @@ export function PlayPage({ chatId }: { chatId: string }) {
     image: pc?.image ?? null,
   };
 
-  return <ChatScreen key={chat.id} initial={chat} card={card} player={player} />;
+  return <ChatScreen key={chat.id} initial={chat} card={card} player={player} onPlay={onPlay} />;
 }

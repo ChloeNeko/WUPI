@@ -1152,3 +1152,82 @@ html.reduce-motion *::after {
   box-shadow: 0 0 22px -8px var(--destructive);
 }
 .chat-db svg { width: 20px; height: 20px; }
+
+/* Death: the fate card inside the story */
+.chat-fate {
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  margin: 10px auto 4px;
+  padding: 24px 30px 22px;
+  border-radius: 26px;
+  background: linear-gradient(180deg, color-mix(in oklch, var(--destructive) 10%, oklch(0.22 0.02 295 / 70%)), oklch(0.19 0.016 295 / 70%));
+  border: 1px solid color-mix(in oklch, var(--destructive) 26%, var(--border));
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 6%), 0 24px 60px -24px oklch(0 0 0 / 70%), 0 0 40px -18px var(--destructive);
+  animation: chat-dialog-in 520ms var(--ease-spring) backwards;
+}
+.chat-fate-icon {
+  width: 34px;
+  height: 34px;
+  color: var(--destructive);
+  filter: drop-shadow(0 0 12px color-mix(in oklch, var(--destructive) 50%, transparent));
+}
+.chat-fate-title {
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, sans-serif;
+  font-weight: 600;
+  font-size: 21px;
+  letter-spacing: 0.01em;
+}
+.chat-fate-row { display: flex; gap: 12px; }
+.chat-fate-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 18px;
+  border-radius: 15px;
+  border: 1px solid var(--border);
+  background: oklch(1 0 0 / 4%);
+  color: var(--foreground);
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, sans-serif;
+  font-weight: 600;
+  font-size: 15px;
+  outline: none;
+  transition: background-color 160ms, border-color 200ms, transform 320ms var(--ease-spring), box-shadow 220ms;
+}
+.chat-fate-btn svg { width: 18px; height: 18px; }
+.chat-fate-btn:hover,
+.chat-fate-btn:focus-visible { transform: scale(1.05); background: oklch(1 0 0 / 8%); }
+.chat-fate-btn.is-again { color: var(--primary); border-color: color-mix(in oklch, var(--primary) 32%, transparent); }
+.chat-fate-btn.is-again:hover,
+.chat-fate-btn.is-again:focus-visible { box-shadow: 0 0 22px -8px var(--primary); }
+.chat-fate-btn.is-end { color: var(--destructive); border-color: color-mix(in oklch, var(--destructive) 30%, transparent); }
+.chat-fate-btn.is-end:hover,
+.chat-fate-btn.is-end:focus-visible { box-shadow: 0 0 22px -8px var(--destructive); }
+@media (prefers-reduced-motion: reduce) {
+  .chat-fate { animation: none; }
+}
+.reduce-motion .chat-fate { animation: none; }
+
+/* New Life button, its player menu, and the error card */
+.chat-fate-btn.is-life { color: var(--pastel-mint); border-color: color-mix(in oklch, var(--pastel-mint) 32%, transparent); }
+.chat-fate-btn.is-life:hover,
+.chat-fate-btn.is-life:focus-visible { box-shadow: 0 0 22px -8px var(--pastel-mint); }
+.chat-life-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 50;
+  width: 14rem;
+}
+.chat-fate.is-error {
+  background: linear-gradient(180deg, color-mix(in oklch, var(--pastel-peach) 8%, oklch(0.22 0.02 295 / 70%)), oklch(0.19 0.016 295 / 70%));
+  border-color: color-mix(in oklch, var(--pastel-peach) 26%, var(--border));
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 6%), 0 24px 60px -24px oklch(0 0 0 / 70%), 0 0 40px -20px var(--pastel-peach);
+}
+.chat-fate.is-error .chat-fate-icon {
+  color: var(--pastel-peach);
+  filter: drop-shadow(0 0 12px color-mix(in oklch, var(--pastel-peach) 50%, transparent));
+}

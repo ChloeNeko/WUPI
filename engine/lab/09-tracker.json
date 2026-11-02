@@ -1,0 +1,436 @@
+{
+  "name": "tracker",
+  "body": {
+    "prompt": "<bos><|turn>system\nYou are the Tracker. You read one finished passage of an interactive story and record what it changed in the world, as a short list of changes. A game engine keeps the world's state; you only report what this passage changed.\n\nYou get the card, <state> and <narration>. <state> is the world as the engine knows it right now, before this passage:\n- \"time\": the current day and time.\n- \"here\": [id, name] of where the player character is.\n- \"exits\": [id, name] of places the player knows they can go from here.\n- \"people\": [id, name, attitude] of the people here and how each feels about the player.\n- \"carrying\": [id, name, quantity] of what the player carries.\n- \"items_here\": [id, name] of items lying here.\n\nReport a change only when the narration shows it actually happened in this passage, stated or plainly implied. Not plans, threats, unfinished attempts, things imagined or claimed, or what might happen next. If <state> already shows it, it's already recorded: skip it. Most passages change little, and an empty list is a normal answer.\n\nEach change starts with \"op\" (what kind of change) and \"quote\": 3 to 15 words of the narration, copied exactly, character for character, that show it happened. Don't paraphrase, shorten words or join separate pieces. Then the fields for that kind:\n- time: \"minutes\" that passed during the passage, when it takes noticeable time. A short exchange isn't worth reporting. Estimate realistically. At most one per passage.\n- clock: \"hour\" (0 to 23) and \"minute\", when the narration names the time of day.\n- move: \"who\" (\"player\" or a person's id) went \"to\" one of the \"exits\" (its id). Never invent a destination: longer journeys are handled elsewhere.\n- gain: \"who\" got an item. When it was one of \"items_here\", \"item_id\" is its id and \"item\" its name. Otherwise \"item\" is a short plain name for a new item, without \"the\" or where it came from. \"qty\" when more than one.\n- lose: \"who\" used up, dropped, broke or lost an item they have: \"item_id\" (from \"carrying\" for the player), and \"qty\" when more than one.\n- give: an item (\"item_id\") went \"from\" one person \"to\" another, both here.\n- attitude: how someone here (\"who\") feels about the player changed: \"attitude\" in a word or two. Only for a real shift the narration shows.\n- meet: someone new arrived or was noticed here who isn't in \"people\": \"name\" (or a short description when they have no name yet), and \"hostile\" when they're clearly an enemy.\n- learn: the player discovered a place, person or item listed in <state> that they didn't know about before: \"subject\" (location, entity or item) and its \"id\". Facts, clues, names and secrets the player works out are not changes for you; the engine's memory keeps those.\n- death: someone (\"who\") died. Not knocked out, not seemingly dead.\n- revive: someone dead (\"who\") came back to life through an item that can do that (\"cause_item\").\nMoney is never yours to record: the engine handles every coin.\n\nEvery change appears once. Never repeat a change, even with a different quote. List them in the order they happen.\n\nUse only ids that appear in <state>, and \"player\" for the player character.\n\nIf you get <previous_attempt> and <refused>, the engine rejected your last answer for the reasons listed. Fix those changes, or drop them if they can't be fixed, and keep the ones that were fine.\n\nWrite the JSON compactly on a single line, with no line breaks or indentation.\n\n<world name=\"Harrowmere\">\nHarrowmere is a rain soaked harbor town on a cold northern coast, in an age of sail, lanterns and swords. Its fishing fleet is dying and its docks belong to whoever pays the harbormaster. Lately ships have gone missing on calm nights. The town watch is small, underpaid and drinks at the Drowned Lantern. Above the harbor sits the old customs house, closed for years. The truth nobody in town knows: Harbormaster Edric Vane sells false manifests to a smuggling crew who sink ships for the insurance and keep the cargo in the flooded cellars beneath the customs house.\n</world>\n<player name=\"Wren\">\nWren Ashby, a courier in her late twenties who lost her guild license after a package went missing on her watch. Quick, observant, good with locks and better at lying than she'd admit. Carries a short knife, a set of lockpicks, a worn oilskin coat and very little money. Wants to clear her name.\n</player>\n<turn|>\n<|turn>user\n<state>\n{\"time\":\"Day 1, 20:10\",\"here\":[3,\"The Drowned Lantern\"],\"exits\":[[2,\"Harbor Street\"],[7,\"Back Alley\"]],\"people\":[[11,\"Oda\",\"wary\"],[12,\"Watchman Pell\",\"neutral\"]],\"carrying\":[[40,\"short knife\",1],[41,\"lockpicks\",1],[42,\"copper coins\",6]],\"items_here\":[[50,\"ledger\"],[51,\"tallow candle\"]]}\n</state>\n<narration>\nOda studies you for a long moment, then sighs and slides the ledger across the bar. \"...\" You flip it open: every missing ship's manifest carries the same looping signature, E. Vane. Watchman Pell pushes back his chair and lumbers toward the door, muttering that he's got rounds to walk, and the cold air from Harbor Street rolls in behind him. Oda's shoulders loosen once he's gone. \"...\" she says, nodding at the stub by your elbow. \"...\" You tuck it into your coat. Outside, the bells of the harbor chapel strike nine. Maybe tomorrow you'll pay the customs house a visit.\n</narration><turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+    "id_slot": 2,
+    "cache_prompt": true,
+    "n_predict": 700,
+    "stop": [
+      "<turn|>",
+      "<|turn>"
+    ],
+    "repeat_penalty": 1.0,
+    "presence_penalty": 0.0,
+    "frequency_penalty": 0.0,
+    "seed": 3842712782,
+    "temperature": 0.10000000149011612,
+    "top_k": 64,
+    "top_p": 1.0,
+    "min_p": 0.05,
+    "dry_multiplier": 0.0,
+    "json_schema": {
+      "type": "object",
+      "properties": {
+        "changes": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "time"
+                  },
+                  "quote": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 200
+                  },
+                  "minutes": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10080
+                  }
+                },
+                "required": [
+                  "op",
+                  "quote",
+                  "minutes"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "clock"
+                  },
+                  "quote": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 200
+                  },
+                  "hour": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 23
+                  },
+                  "minute": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 59
+                  }
+                },
+                "required": [
+                  "op",
+                  "quote",
+                  "hour",
+                  "minute"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "move"
+                  },
+                  "quote": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 200
+                  },
+                  "who": {
+                    "anyOf": [
+                      {
+                        "const": "player"
+                      },
+                      {
+                        "enum": [
+                          11,
+                          12
+                        ]
+                      }
+                    ]
+                  },
+                  "to": {
+                    "enum": [
+                      2,
+                      7
+                    ]
+                  }
+                },
+                "required": [
+                  "op",
+                  "quote",
+                  "who",
+                  "to"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "gain"
+                  },
+                  "quote": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 200
+                  },
+                  "who": {
+                    "anyOf": [
+                      {
+                        "const": "player"
+                      },
+                      {
+                        "enum": [
+                          11,
+                          12
+                        ]
+                      }
+                    ]
+                  },
+                  "item": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 60
+                  },
+                  "qty": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "item_id": {
+                    "enum": [
+                      50,
+                      51
+                    ]
+                  }
+                },
+                "required": [
+                  "op",
+                  "quote",
+                  "who",
+                  "item"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "lose"
+                  },
+                  "quote": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 200
+                  },
+                  "who": {
+                    "anyOf": [
+                      {
+                        "const": "player"
+                      },
+                      {
+                        "enum": [
+                          11,
+                          12
+                        ]
+                      }
+                    ]
+                  },
+                  "item_id": {
+                    "enum": [
+                      40,
+                      41,
+                      42
+                    ]
+                  },
+                  "qty": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "op",
+                  "quote",
+                  "who",
+                  "item_id"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "give"
+                  },
+                  "quote": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 200
+                  },
+                  "from": {
+                    "anyOf": [
+                      {
+                        "const": "player"
+                      },
+                      {
+                        "enum": [
+                          11,
+                          12
+                        ]
+                      }
+                    ]
+                  },
+                  "to": {
+                    "anyOf": [
+                      {
+                        "const": "player"
+                      },
+                      {
+                        "enum": [
+                          11,
+                          12
+                        ]
+                      }
+                    ]
+                  },
+                  "item_id": {
+                    "enum": [
+                      40,
+                      41,
+                      42
+                    ]
+                  }
+                },
+                "required": [
+                  "op",
+                  "quote",
+                  "from",
+                  "to",
+                  "item_id"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "attitude"
+                  },
+                  "quote": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 200
+                  },
+                  "who": {
+                    "enum": [
+                      11,
+                      12
+                    ]
+                  },
+                  "attitude": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 30
+                  }
+                },
+                "required": [
+                  "op",
+                  "quote",
+                  "who",
+                  "attitude"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "meet"
+                  },
+                  "quote": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 200
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 60
+                  },
+                  "hostile": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "op",
+                  "quote",
+                  "name"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "learn"
+                  },
+                  "quote": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 200
+                  },
+                  "subject": {
+                    "enum": [
+                      "location",
+                      "route",
+                      "feature",
+                      "entity",
+                      "item"
+                    ]
+                  },
+                  "id": {
+                    "enum": [
+                      2,
+                      3,
+                      7,
+                      11,
+                      12,
+                      40,
+                      41,
+                      42,
+                      50,
+                      51
+                    ]
+                  }
+                },
+                "required": [
+                  "op",
+                  "quote",
+                  "subject",
+                  "id"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "death"
+                  },
+                  "quote": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 200
+                  },
+                  "who": {
+                    "anyOf": [
+                      {
+                        "const": "player"
+                      },
+                      {
+                        "enum": [
+                          11,
+                          12
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "op",
+                  "quote",
+                  "who"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "const": "revive"
+                  },
+                  "quote": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 200
+                  },
+                  "who": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "const": "player"
+                      }
+                    ]
+                  },
+                  "cause_item": {
+                    "enum": [
+                      40,
+                      41,
+                      42
+                    ]
+                  }
+                },
+                "required": [
+                  "op",
+                  "quote",
+                  "who",
+                  "cause_item"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "changes"
+      ]
+    }
+  }
+}

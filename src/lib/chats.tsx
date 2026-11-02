@@ -2,6 +2,7 @@ import { get, set } from "idb-keyval";
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import type { Card, PlayerCard } from "@/lib/cards";
 import { smartQuotes } from "@/lib/chatText";
+import { storyDeleted } from "@/lib/narrator";
 
 /**
  * Stories in progress. Every chat is a save: it updates as you play.
@@ -21,6 +22,34 @@ export interface ChatMessage {
   current: number;
   /** The card's introduction that opened the story. Its versions are the card's introductions. */
   intro?: boolean;
+  /** Choices made for each version, keyed by versionKey(text), so cycling back doesn't regenerate them. */
+  choices?: Record<string, string[]>;
+  /** The epilogue written after the player died and gave up. The story is over from here. */
+  epilogue?: boolean;
+  /** Sent after the epilogue, outside the story. */
+  afterword?: boolean;
+  /** The first message of a New Life. */
+  opening?: boolean;
+}
+
+/** The life before this one, for a story started with New Life. */
+export interface Legacy {
+  /** The story the last hero died in. */
+  fromChat: string;
+  previousName: string;
+  epilogue: string;
+  /** How long ago they died, in words: "3 years". */
+  elapsed: string;
+}
+
+/** Short stable key for one version of a message. */
+export function versionKey(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
 }
 
 export interface Chat {
@@ -29,6 +58,8 @@ export interface Chat {
   /** The Player Card played as, or null to play as the profile name. */
   playerId: string | null;
   messages: ChatMessage[];
+  /** Set when this story is a New Life after a previous hero died. */
+  legacy?: Legacy;
   createdAt: number;
   updatedAt: number;
 }
@@ -104,7 +135,10 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
     const next = { ...tidy(chat), updatedAt: Date.now() };
     setChats((list) => [next, ...list.filter((c) => c.id !== chat.id)]);
   }, []);
-  const deleteChat = useCallback((id: string) => setChats((list) => list.filter((c) => c.id !== id)), []);
+  const deleteChat = useCallback((id: string) => {
+    setChats((list) => list.filter((c) => c.id !== id));
+    storyDeleted(id);
+  }, []);
 
   return <Ctx.Provider value={{ ready, chats, saveChat, deleteChat }}>{children}</Ctx.Provider>;
 }
