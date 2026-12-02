@@ -14,6 +14,8 @@ const out = []
 for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.json') && f.includes(filter)).sort()) {
   const { name, body } = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'))
   if (Array.isArray(body.logit_bias) && body.logit_bias.length === 0) body.logit_bias = bans.map((id) => [id, false])
+  // The app gives JSON jobs the same bans (profiles::data), so the lab does too.
+  if (body.json_schema && !body.logit_bias) body.logit_bias = bans.map((id) => [id, false])
   const t0 = Date.now()
   const r = await fetch(`http://127.0.0.1:${port}/completion`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
   const j = await r.json()

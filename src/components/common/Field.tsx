@@ -30,18 +30,20 @@ interface ToggleProps {
   checked: boolean;
   onChange: (v: boolean) => void;
   label: string;
+  disabled?: boolean;
 }
 
-export function Toggle({ checked, onChange, label }: ToggleProps) {
+export function Toggle({ checked, onChange, label, disabled }: ToggleProps) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
       aria-label={label}
+      disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "relative h-7 w-12 shrink-0 rounded-full border outline-none transition-colors duration-300",
+        "relative h-7 w-12 shrink-0 rounded-full border outline-none transition-[background-color,border-color,opacity] duration-300 disabled:pointer-events-none disabled:opacity-35",
         checked
           ? "border-[color-mix(in_oklch,var(--primary)_50%,transparent)] bg-[color-mix(in_oklch,var(--primary)_30%,transparent)]"
           : "border-[var(--input)] bg-white/[0.05]",

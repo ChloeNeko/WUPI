@@ -1,0 +1,135 @@
+-- clock
+  {"minutes":"1898"}
+-- locations
+  {"id":1,"parent":null,"kind":"settlement","name":"Brimford","built":1,"danger":2}
+  {"id":2,"parent":1,"kind":"landmark","name":"Brimford Bridge","built":1,"danger":2}
+  {"id":3,"parent":1,"kind":"building","name":"The Sooth Candle","built":1,"danger":2}
+  {"id":4,"parent":1,"kind":"square","name":"Market Square","built":0,"danger":2}
+  {"id":5,"parent":1,"kind":"road","name":"The King's Road","built":0,"danger":4}
+  {"id":6,"parent":null,"kind":"landmark","name":"Ferry Landing","built":1,"danger":2}
+-- routes
+  {"id":1,"a":2,"b":3,"terrain":"road","km":0.2,"concealment":0}
+  {"id":2,"a":2,"b":4,"terrain":"road","km":1,"concealment":0}
+  {"id":3,"a":2,"b":5,"terrain":"road","km":0.2,"concealment":0}
+  {"id":4,"a":1,"b":4,"terrain":"road","km":1,"concealment":0}
+  {"id":5,"a":4,"b":2,"terrain":"road","km":0.5,"concealment":0}
+  {"id":6,"a":2,"b":6,"terrain":"trail","km":0.5,"concealment":0}
+-- entities
+  {"id":1,"kind":"player","name":"Bram Otlee","loc":2,"tier":3,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":2,"kind":"npc","name":"Wagon Driver","loc":2,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":3,"kind":"npc","name":"Marta Vane","loc":3,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":4,"kind":"npc","name":"Weary traveler","loc":3,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":5,"kind":"npc","name":"Thistle","loc":3,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":6,"kind":"npc","name":"Marlen","loc":6,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":7,"kind":"npc","name":"Old Elsbeth","loc":6,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":8,"kind":"npc","name":"Toby","loc":6,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":9,"kind":"npc","name":"the collector","loc":6,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+-- vendors
+  {"entity_id":3,"trades":"[\"food\",\"drink\",\"lodging\"]"}
+  {"entity_id":6,"trades":"[\"service\"]"}
+  {"entity_id":7,"trades":"[\"materials\"]"}
+-- skills
+  {"entity_id":1,"skill":"athletics","level":0}
+  {"entity_id":1,"skill":"perception","level":0}
+  {"entity_id":1,"skill":"insight","level":0}
+  {"entity_id":1,"skill":"persuasion","level":0}
+  {"entity_id":1,"skill":"deception","level":0}
+  {"entity_id":1,"skill":"survival","level":0}
+  {"entity_id":1,"skill":"sleight of hand","level":0}
+-- abilities
+-- items
+  {"id":1,"name":"belt knife","owner":1,"loc":null,"equipped":1,"for_sale":0,"category":"weapons","value":1500,"tier":2}
+  {"id":2,"name":"waxed leather satchel","owner":1,"loc":null,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":3,"name":"flint striker","owner":1,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":4,"name":"waterskin","owner":1,"loc":null,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":5,"name":"hemp cord","owner":1,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":6,"name":"Letter of Introduction","owner":2,"loc":null,"equipped":0,"for_sale":0,"category":"other","value":200,"tier":0}
+  {"id":7,"name":"Copper Coins","owner":2,"loc":null,"equipped":0,"for_sale":0,"category":"other","value":15,"tier":0}
+  {"id":8,"name":"Short Belt Knife","owner":2,"loc":null,"equipped":0,"for_sale":0,"category":"weapons","value":1500,"tier":0}
+  {"id":9,"name":"Waxed Leather Satchel","owner":2,"loc":null,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":10,"name":"Flint Striker","owner":2,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":36,"tier":0}
+  {"id":11,"name":"Waterskin","owner":2,"loc":null,"equipped":0,"for_sale":0,"category":"other","value":15,"tier":0}
+  {"id":12,"name":"Hemp Cord","owner":2,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":36,"tier":0}
+  {"id":13,"name":"stew","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":14,"name":"ale","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"drink","value":1,"tier":0}
+  {"id":15,"name":"mutton stew bowl","owner":3,"loc":null,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":16,"name":"iron key","owner":3,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":17,"name":"traveler's cloak","owner":4,"loc":null,"equipped":0,"for_sale":0,"category":"clothing","value":150,"tier":0}
+  {"id":18,"name":"River Eel","owner":null,"loc":6,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":19,"name":"Worn Oar","owner":6,"loc":null,"equipped":0,"for_sale":1,"category":"tools","value":36,"tier":0}
+  {"id":20,"name":"Wet Hemp Rope","owner":null,"loc":6,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+-- money
+  {"id":0,"owner_kind":"world","owner_id":null,"name":"World","balance":-5689}
+  {"id":1,"owner_kind":"entity","owner_id":1,"name":"Purse","balance":722}
+  {"id":2,"owner_kind":"entity","owner_id":3,"name":"Purse","balance":3417}
+  {"id":3,"owner_kind":"entity","owner_id":6,"name":"Purse","balance":772}
+  {"id":4,"owner_kind":"entity","owner_id":7,"name":"Purse","balance":778}
+-- ledger
+  {"turn":"","from_acct":0,"to_acct":1,"amount":722,"memo":"starting money"}
+  {"turn":"","from_acct":0,"to_acct":2,"amount":3417,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":3,"amount":772,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":4,"amount":778,"memo":"till"}
+-- rolls
+  {"turn":"d2763f9c-8739-40de-8a10-e92a21941343","key":"ev:pickpocket","chance":0.004,"roll":0.885,"degree":"failure"}
+  {"turn":"3501725b-4202-44d4-b201-396d3677b7eb","key":"ev:pickpocket","chance":0.004,"roll":0.216,"degree":"failure"}
+  {"turn":"391272d2-85ee-4991-8a80-918bb0c59496","key":"ev:pickpocket","chance":0.004,"roll":0.625,"degree":"failure"}
+  {"turn":"2a39539a-0f15-45fd-9c5b-d3b6b161f7ad","key":"ev:pickpocket","chance":0.004,"roll":0.427,"degree":"failure"}
+  {"turn":"7bb36bbd-078b-4be0-be7d-7c3b865d4c00","key":"ev:pickpocket","chance":0.004,"roll":0.136,"degree":"failure"}
+  {"turn":"92766c58-2b24-4610-9924-aa0902111ebb","key":"ev:pickpocket","chance":0.004,"roll":0.647,"degree":"failure"}
+  {"turn":"2f47524c-b672-41c4-ba33-70a0e3e2e38a","key":"ev:pickpocket","chance":0.004,"roll":0.234,"degree":"failure"}
+  {"turn":"3d0766d1-ad9a-4c1e-926d-27d417d9c1a3","key":"ev:pickpocket","chance":0.004,"roll":0.983,"degree":"failure"}
+  {"turn":"f9978acb-8641-4429-8a78-c41ff62c88ab","key":"ev:pickpocket","chance":0.004,"roll":0.144,"degree":"failure"}
+  {"turn":"7a905c85-ba3a-4600-8eea-eef38e8691ad","key":"ev:pickpocket","chance":0.004,"roll":0.884,"degree":"failure"}
+  {"turn":"f610ba17-3b7e-4869-a730-89974abb215b","key":"a0","chance":0.583,"roll":0.16,"degree":"success"}
+  {"turn":"08ebb60d-b230-42da-b659-a96d378df7a9","key":"ev:pickpocket","chance":0.004,"roll":0.035,"degree":"failure"}
+-- checkpoints
+-- journal by turn
+  {"turn":"c23f5794-7743-49ab-b15a-8f4d1a5c4b79","variant":"5be1abc9cb118046","changes":1}
+  {"turn":"d2763f9c-8739-40de-8a10-e92a21941343","variant":"","changes":23}
+  {"turn":"77c612a1-0397-4421-8e57-1e47fcccb94e","variant":"965401d2691aae95","changes":8}
+  {"turn":"3501725b-4202-44d4-b201-396d3677b7eb","variant":"","changes":5}
+  {"turn":"eec8bb16-9149-48a0-a7be-0aae41eb4bbd","variant":"1465e9495c97b4b9","changes":6}
+  {"turn":"391272d2-85ee-4991-8a80-918bb0c59496","variant":"","changes":4}
+  {"turn":"5b1f0081-671b-494b-b6e4-1c6030269b79","variant":"7f3d7bef6c7b9216","changes":5}
+  {"turn":"2a39539a-0f15-45fd-9c5b-d3b6b161f7ad","variant":"","changes":4}
+  {"turn":"4343fc36-d748-4ced-8aab-3cd5375fefe8","variant":"9e05866ebb735271","changes":6}
+  {"turn":"7bb36bbd-078b-4be0-be7d-7c3b865d4c00","variant":"","changes":4}
+  {"turn":"286b93e5-f6ce-441e-aac2-7e8e3cab40bd","variant":"cd94dec61c26bbd6","changes":2}
+  {"turn":"92766c58-2b24-4610-9924-aa0902111ebb","variant":"","changes":3}
+  {"turn":"2f47524c-b672-41c4-ba33-70a0e3e2e38a","variant":"","changes":3}
+  {"turn":"3d0766d1-ad9a-4c1e-926d-27d417d9c1a3","variant":"","changes":3}
+  {"turn":"ea73cf74-a9a0-4e95-9d3a-43043d8ab0d3","variant":"f97a5261306d94cd","changes":9}
+  {"turn":"f9978acb-8641-4429-8a78-c41ff62c88ab","variant":"","changes":4}
+  {"turn":"0933c434-3ed7-433a-bbb7-fbf82217e807","variant":"50028993368ae6d4","changes":6}
+  {"turn":"7a905c85-ba3a-4600-8eea-eef38e8691ad","variant":"","changes":4}
+  {"turn":"aeda522c-702e-4b4f-84e2-d000d59d3184","variant":"910767bbb8ec037e","changes":5}
+  {"turn":"1cb5419e-8430-4c78-85c1-471e63c08c14","variant":"","changes":30}
+  {"turn":"a693e62a-704a-4fb2-8ed0-4e1899070088","variant":"acacc7be6bc476d0","changes":9}
+  {"turn":"545d0b7b-35d7-4066-a69b-c8945be689a9","variant":"","changes":10}
+  {"turn":"0c474226-2ae3-4fc4-a287-b81995639ec1","variant":"","changes":9}
+  {"turn":"2c95f051-a750-4fe5-95c1-5e6ae41ba1c0","variant":"4b56008a0446a2ef","changes":1}
+  {"turn":"bcff383c-f0c9-45b3-9abe-528d1c85c2bd","variant":"","changes":4}
+  {"turn":"adf48e30-357d-4188-8bcf-43f0045385a6","variant":"","changes":2}
+  {"turn":"7ce54789-3b6f-43b3-b8e8-b201e62af67e","variant":"dff17b2e61733030","changes":1}
+  {"turn":"f86e87da-01e9-4b81-9301-111dd2a585e7","variant":"","changes":5}
+  {"turn":"0d7018c2-4367-445e-9c12-11d5a5a2450a","variant":"11db2607957a9fb0","changes":1}
+  {"turn":"6be7d6bb-f49f-4085-8038-b0801a2edf3a","variant":"","changes":2}
+  {"turn":"03b9bc20-b1ef-42bc-a4ab-30f5e305629e","variant":"","changes":2}
+  {"turn":"3c0fb8c7-726c-4e0b-9836-5453348de224","variant":"230f49e3b5aab777","changes":1}
+  {"turn":"09265cb8-d29e-4b35-a9c7-a03ebd56d7f6","variant":"","changes":2}
+  {"turn":"f3459f51-9989-4e67-8204-6f4d751dc1de","variant":"e36b72b5a88df852","changes":1}
+  {"turn":"de805835-1ded-4d49-a039-cf85b21808b7","variant":"","changes":2}
+  {"turn":"4d0f1630-0ac9-4fb9-9393-9c2ecad3a232","variant":"","changes":2}
+  {"turn":"afc02746-5638-44ca-9173-5dec4ea549c5","variant":"","changes":2}
+  {"turn":"e037785b-6b39-47b5-956d-d0efebab5651","variant":"4ead857bf7f0216a","changes":4}
+  {"turn":"f610ba17-3b7e-4869-a730-89974abb215b","variant":"","changes":5}
+  {"turn":"01f2d693-13a6-4b47-814a-d1481f6c9896","variant":"","changes":10}
+  {"turn":"a0a25c97-d7d3-4ccb-bb56-5e2130ea2ec9","variant":"b16610a9d4e370fc","changes":1}
+  {"turn":"08ebb60d-b230-42da-b659-a96d378df7a9","variant":"","changes":12}
+  {"turn":"d57f3231-c715-4521-9ecc-69c893796517","variant":"41f9d9de6bb74221","changes":6}
+  {"turn":"77ad9677-2102-420a-92b4-322e0913bdef","variant":"","changes":17}
+  {"turn":"1d62f44e-99ea-48fc-88e6-2d8749b91c5b","variant":"4af2a7c1418244c7","changes":1}
+  {"turn":"431b554a-c727-4831-82ae-5e2acd8125a3","variant":"","changes":2}
+  {"turn":"f7b7681a-5808-4bf0-b985-bc2e90550b47","variant":"95b0e23300b7915a","changes":1}
+
+--stderr--

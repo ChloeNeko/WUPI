@@ -39,6 +39,11 @@ pub enum Delta {
     Clock { hour: i64, minute: i64, quote: String },
     /// Someone moved to a place next to where they are.
     Move { who: Who, to: i64, quote: String },
+    /// The player character's own steps took them somewhere else in this town: `to`, one of
+    /// the exits or nearby spots, or `place`, a spot in town the passage names that the world
+    /// doesn't have yet. Rust checks it like any other move (same town, never a road, never
+    /// while cornered), so the world follows the story for short hops.
+    Go { #[serde(default)] to: Option<i64>, #[serde(default)] place: Option<String>, quote: String },
     /// Someone got an item. `item_id` when it was lying here already, otherwise a new item.
     Gain { who: Who, item: String, #[serde(default)] item_id: Option<i64>, #[serde(default = "one")] qty: i64, quote: String },
     /// Someone lost, used up or dropped an item they have.
@@ -47,16 +52,34 @@ pub enum Delta {
     Give { from: Who, to: Who, item_id: i64, quote: String },
     /// How an NPC feels about the player now, in a word or two.
     Attitude { who: Who, attitude: String, quote: String },
-    /// Someone new shows up here.
-    Meet { name: String, #[serde(default)] hostile: bool, quote: String },
+    /// Someone new shows up here, or a band of them (count above 1).
+    Meet { name: String, #[serde(default)] hostile: bool, #[serde(default)] count: Option<i64>, quote: String },
     /// The player now knows about something that already exists in the world.
     Learn { subject: String, id: i64, quote: String },
     /// Someone died.
     Death { who: Who, quote: String },
     /// Someone came back from death, through an item that can do that.
     Revive { who: Who, cause_item: i64, quote: String },
-    /// Money changed hands. Always refused: money moves through Rust's ledger only.
-    Money { #[serde(default)] amount: i64, quote: String },
+    /// Coins changed hands between two people here (a reward paid, a bribe taken, a debt
+    /// settled). Moves through the ledger, so nobody pays what they don't have.
+    Money { #[serde(default)] from: Option<Who>, #[serde(default)] to: Option<Who>, #[serde(default)] amount: i64, #[serde(default)] coin: String, quote: String },
+    /// Something now affects someone: poison, sickness, drink, a curse (effects.rs). `hours` 0
+    /// for the usual span.
+    Effect { who: Who, name: String, kind: String, #[serde(default)] hours: i64, quote: String },
+    /// Something affecting someone ended.
+    Cure { who: Who, name: String, quote: String },
+    /// The player character ate or drank.
+    Eat { #[serde(default = "yes")] food: bool, #[serde(default)] drink: bool, quote: String },
+    /// The passage reveals what something the player character carries really is (the
+    /// oilskin-wrapped parchment is the Pale Queen's manifest): its name now.
+    Identify { item_id: i64, item: String, quote: String },
+    /// The player character slept, and the passage carries them through it. Rust sets how long
+    /// (body::rest_minutes) and heals for it, as for a rest action.
+    Sleep { quote: String },
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn one() -> i64 {
@@ -74,6 +97,7 @@ impl Delta {
             Delta::Time { minutes, .. } => format!("time +{minutes}m"),
             Delta::Clock { hour, minute, .. } => format!("clock {hour:02}:{minute:02}"),
             Delta::Move { who: w, to, .. } => format!("move {} to #{to}", who(w)),
+            Delta::Go { to, place, .. } => format!("go {}", to.map(|t| format!("#{t}")).or_else(|| place.clone()).unwrap_or_default()),
             Delta::Gain { who: w, item, .. } => format!("gain {} {item}", who(w)),
             Delta::Lose { who: w, item_id, .. } => format!("lose {} #{item_id}", who(w)),
             Delta::Give { from, to, item_id, .. } => format!("give #{item_id} {} to {}", who(from), who(to)),
@@ -83,6 +107,11 @@ impl Delta {
             Delta::Death { who: w, .. } => format!("death {}", who(w)),
             Delta::Revive { who: w, .. } => format!("revive {}", who(w)),
             Delta::Money { .. } => "money".into(),
+            Delta::Effect { who: w, name, .. } => format!("effect {} {name}", who(w)),
+            Delta::Cure { who: w, name, .. } => format!("cure {} {name}", who(w)),
+            Delta::Eat { .. } => "eat".into(),
+            Delta::Sleep { .. } => "sleep".into(),
+            Delta::Identify { item_id, item, .. } => format!("identify #{item_id} as {item}"),
         }
     }
 
@@ -91,6 +120,7 @@ impl Delta {
             Delta::Time { quote, .. }
             | Delta::Clock { quote, .. }
             | Delta::Move { quote, .. }
+            | Delta::Go { quote, .. }
             | Delta::Gain { quote, .. }
             | Delta::Lose { quote, .. }
             | Delta::Give { quote, .. }
@@ -99,7 +129,12 @@ impl Delta {
             | Delta::Learn { quote, .. }
             | Delta::Death { quote, .. }
             | Delta::Revive { quote, .. }
-            | Delta::Money { quote, .. } => quote,
+            | Delta::Money { quote, .. }
+            | Delta::Effect { quote, .. }
+            | Delta::Cure { quote, .. }
+            | Delta::Eat { quote, .. }
+            | Delta::Identify { quote, .. }
+            | Delta::Sleep { quote } => quote,
         }
     }
 }
@@ -120,14 +155,6 @@ pub fn schema_for(view: &TrackerView) -> Value {
     let exits = ids(view.exits.iter().map(|e| e.0).collect());
     let carried = ids(view.carrying.iter().map(|c| c.0).collect());
     let here_items = ids(view.items_here.iter().map(|i| i.0).collect());
-    let mut all: Vec<i64> = view.here.iter().map(|h| h.0).collect();
-    all.extend(view.exits.iter().map(|e| e.0));
-    all.extend(view.people.iter().map(|p| p.0));
-    all.extend(view.carrying.iter().map(|c| c.0));
-    all.extend(view.items_here.iter().map(|i| i.0));
-    all.sort_unstable();
-    all.dedup();
-    let anything = ids(all);
 
     let player = json!({ "const": "player" });
     let who = match &people {
@@ -148,30 +175,69 @@ pub fn schema_for(view: &TrackerView) -> Value {
         op("time", json!({ "minutes": { "type": "integer", "minimum": 0, "maximum": 7 * 24 * 60 } }), &["minutes"]),
         op("clock", json!({ "hour": { "type": "integer", "minimum": 0, "maximum": 23 }, "minute": { "type": "integer", "minimum": 0, "maximum": 59 } }), &["hour", "minute"]),
     ];
-    // Other people's comings and goings. The player only moves through their own actions.
+    // Other people's comings and goings.
     if let (Some(to), Some(p)) = (&exits, &people) {
         ops.push(op("move", json!({ "who": p, "to": to }), &["who", "to"]));
+    }
+    // The player character's own short walks in town: somewhere in view, or a spot by name.
+    if view.in_town {
+        let spots = ids(view.exits.iter().map(|e| e.0).chain(view.nearby.iter().map(|n| n.0)).collect());
+        if let Some(to) = &spots {
+            ops.push(op("go", json!({ "to": to }), &["to"]));
+        }
+        ops.push(op("go", json!({ "place": { "type": "string", "minLength": 3, "maxLength": 60 } }), &["place"]));
     }
     let mut gain = json!({ "who": who, "item": { "type": "string", "minLength": 1, "maxLength": 60 }, "qty": { "type": "integer", "minimum": 1 } });
     if let Some(items) = &here_items {
         gain["item_id"] = items.clone();
     }
     ops.push(op("gain", gain, &["who", "item"]));
+    // "carrying" is only what the player character carries, so only they can lose or hand over
+    // one of those ids. Anyone else's things aren't in view, and an item lying here that someone
+    // hands over is a gain.
     if let Some(items) = &carried {
-        ops.push(op("lose", json!({ "who": who, "item_id": items, "qty": { "type": "integer", "minimum": 1 } }), &["who", "item_id"]));
-        ops.push(op("give", json!({ "from": who, "to": who, "item_id": items }), &["from", "to", "item_id"]));
+        ops.push(op("lose", json!({ "who": player, "item_id": items, "qty": { "type": "integer", "minimum": 1 } }), &["who", "item_id"]));
+        ops.push(op("identify", json!({ "item_id": items, "item": { "type": "string", "minLength": 3, "maxLength": 60 } }), &["item_id", "item"]));
+        if let Some(p) = &people {
+            ops.push(op("give", json!({ "from": player, "to": p, "item_id": items }), &["from", "to", "item_id"]));
+        }
     }
     if let Some(p) = &people {
         ops.push(op("attitude", json!({ "who": p, "attitude": { "type": "string", "minLength": 1, "maxLength": 30 } }), &["who", "attitude"]));
     }
-    ops.push(op("meet", json!({ "name": { "type": "string", "minLength": 1, "maxLength": 60 }, "hostile": { "type": "boolean" } }), &["name"]));
-    if let Some(any) = &anything {
-        ops.push(op("learn", json!({ "subject": { "enum": ["location", "route", "feature", "entity", "item"] }, "id": any }), &["subject", "id"]));
+    ops.push(op(
+        "meet",
+        json!({ "name": { "type": "string", "minLength": 1, "maxLength": 60 }, "hostile": { "type": "boolean" }, "count": { "type": "integer", "minimum": 1, "maximum": 50 } }),
+        &["name", "count"],
+    ));
+    // Each subject only with ids of its own kind, so a person can't be learned as a place.
+    let places = ids(view.here.iter().map(|h| h.0).chain(view.exits.iter().map(|e| e.0)).collect());
+    let things = ids(view.carrying.iter().map(|c| c.0).chain(view.items_here.iter().map(|i| i.0)).collect());
+    for (subject, idset) in [("location", &places), ("entity", &people), ("item", &things)] {
+        if let Some(i) = idset {
+            ops.push(op("learn", json!({ "subject": { "const": subject }, "id": i }), &["subject", "id"]));
+        }
     }
     ops.push(op("death", json!({ "who": who }), &["who"]));
     if let Some(items) = &carried {
         // The dead aren't in view, so who comes back is any id; Rust checks it's someone dead.
         ops.push(op("revive", json!({ "who": { "anyOf": [{ "type": "integer" }, { "const": "player" }] }, "cause_item": items }), &["who", "cause_item"]));
+    }
+    ops.push(op(
+        "effect",
+        json!({ "who": who, "name": { "type": "string", "minLength": 2, "maxLength": 40 }, "kind": { "enum": super::effects::KINDS }, "hours": { "type": "integer", "minimum": 0, "maximum": 720 } }),
+        &["who", "name", "kind"],
+    ));
+    ops.push(op("cure", json!({ "who": who, "name": { "type": "string", "minLength": 2, "maxLength": 40 } }), &["who", "name"]));
+    ops.push(op("eat", json!({ "food": { "type": "boolean" }, "drink": { "type": "boolean" } }), &["food", "drink"]));
+    ops.push(op("sleep", json!({}), &[]));
+    // Never from the player character: what they pay goes through their own actions.
+    if let Some(p) = &people {
+        ops.push(op(
+            "money",
+            json!({ "from": p, "to": who, "amount": { "type": "integer", "minimum": 1, "maximum": 100000 }, "coin": { "enum": view.coins } }),
+            &["from", "to", "amount", "coin"],
+        ));
     }
     json!({
         "type": "object",
@@ -242,13 +308,21 @@ pub struct TrackerView {
     pub time: String,
     pub here: Option<(i64, String)>,
     pub exits: Vec<(i64, String)>,
+    /// Other spots in the same town the player character could walk to (for "go").
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub nearby: Vec<(i64, String)>,
+    /// Whether the player character is in a town at all: only then can the passage walk them.
+    #[serde(skip)]
+    pub in_town: bool,
     pub people: Vec<(i64, String, String)>,
     pub carrying: Vec<(i64, String, i64)>,
     pub items_here: Vec<(i64, String)>,
+    /// The story's coins, by name (for money changing hands).
+    pub coins: Vec<String>,
 }
 
 /// A "new item" that's really just money: coins, a pouch of silver. A silver dagger is an item.
-fn is_money(name: &str) -> bool {
+pub(crate) fn is_money(name: &str) -> bool {
     const MONEY: [&str; 10] = ["coin", "coins", "copper", "coppers", "silver", "silvers", "gold", "golds", "money", "cash"];
     const FILLER: [&str; 14] = ["a", "an", "the", "some", "few", "handful", "of", "pouch", "purse", "bag", "piece", "pieces", "small", "stack"];
     let words: Vec<String> = name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
@@ -278,12 +352,19 @@ impl World {
         }
     }
 
+    /// What one of the story's coins is worth in base units.
+    fn coin_value(&self, coin: &str) -> Result<Option<i64>> {
+        let coins: Vec<(String, i64)> = self.meta("currency")?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]);
+        let want = coin.trim().to_lowercase();
+        Ok(coins.into_iter().find(|(n, _)| n.to_lowercase().trim_end_matches('s') == want.trim_end_matches('s')).map(|c| c.1))
+    }
+
     fn alive(&self, id: i64) -> Result<bool> {
         self.db.query_row("SELECT alive FROM entities WHERE id = ?1", params![id], |r| r.get(0)).map_err(err)
     }
 
     /// The one living person (not the player) the world knows by this name, if exactly one.
-    fn person_named(&self, name: &str) -> Result<Option<i64>> {
+    pub(crate) fn person_named(&self, name: &str) -> Result<Option<i64>> {
         let want = super::build::simplify(name);
         let mut stmt = self.db.prepare("SELECT id, name FROM entities WHERE alive = 1 AND kind IN ('npc', 'creature', 'group')").map_err(err)?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(err)?;
@@ -325,11 +406,27 @@ impl World {
             Some(p) => self.entity_location(p)?,
             None => None,
         };
-        let mut view = TrackerView { time: clock::describe(self.now()?), here: None, exits: vec![], people: vec![], carrying: vec![], items_here: vec![] };
+        let coins: Vec<(String, i64)> = self.meta("currency")?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]);
+        let mut view = TrackerView {
+            time: clock::describe(self.now()?),
+            here: None,
+            exits: vec![],
+            nearby: vec![],
+            in_town: false,
+            people: vec![],
+            carrying: vec![],
+            items_here: vec![],
+            coins: coins.into_iter().map(|c| c.0).collect(),
+        };
         if let Some(loc) = here {
             view.here = Some((loc, self.location_name(loc)?));
             let v = self.view(loc)?;
             view.exits = v.exits.iter().filter(|e| e.state != "sensed").map(|e| (e.to, e.to_name.clone())).collect();
+            view.in_town = self.town_of(loc)?.is_some();
+            if view.in_town {
+                let exits: Vec<i64> = view.exits.iter().map(|e| e.0).collect();
+                view.nearby = self.hop_spots(loc)?.into_iter().filter(|(id, _)| !exits.contains(id)).take(16).collect();
+            }
             view.people = v
                 .entities
                 .iter()
@@ -352,6 +449,43 @@ impl World {
         Ok(view)
     }
 
+    /// Whether the engine already sold the player character something like this item while
+    /// resolving the turn this narration answers. A bought billet came twice once: the engine's
+    /// and the tracker's (playtest 3).
+    pub(crate) fn bought_this_turn(&self, item: &str) -> Result<bool> {
+        let Some(turn) = self.meta("resolved_turn")?.filter(|t| !t.is_empty()) else { return Ok(false) };
+        let mut stmt = self.db.prepare("SELECT memo FROM ledger WHERE turn = ?1 AND memo LIKE 'bought %'").map_err(err)?;
+        let mut memos: Vec<String> = stmt.query_map(params![turn], |r| r.get(0)).map_err(err)?.filter_map(|r| r.ok()).collect();
+        // And what they made (crafting.rs).
+        if self.meta("made_turn")?.as_deref() == Some(turn.as_str()) {
+            memos.extend(self.meta("made")?.unwrap_or_default().split('|').map(|m| format!("bought {m}")));
+        }
+        let words = |t: &str| -> Vec<String> {
+            super::build::simplify(t).split(' ').filter(|w| w.len() >= 4 && !["some", "with", "from", "good", "small", "large", "fine", "pair", "handful"].contains(w)).map(|w| w.trim_end_matches('s').to_string()).collect()
+        };
+        let want = words(item);
+        Ok(memos.iter().any(|m| {
+            let got = words(m.trim_start_matches("bought "));
+            want.iter().any(|w| got.contains(w))
+        }))
+    }
+
+    /// Whether the engine moved the player character's money while resolving the turn this
+    /// narration answers (resolve_turn records which turn that was). Their purse then already
+    /// says what changed hands.
+    pub(crate) fn player_paid_this_turn(&self) -> Result<bool> {
+        let (Some(p), Some(turn)) = (self.player()?, self.meta("resolved_turn")?) else { return Ok(false) };
+        if turn.is_empty() {
+            return Ok(false);
+        }
+        let purse = self.purse(p)?;
+        let n: i64 = self
+            .db
+            .query_row("SELECT COUNT(*) FROM ledger WHERE turn = ?1 AND (from_account = ?2 OR to_account = ?2)", params![turn, purse], |r| r.get(0))
+            .map_err(err)?;
+        Ok(n > 0)
+    }
+
     /// Checks every delta against the current state. Empty means all of them are fine.
     pub fn validate(&self, deltas: &[Delta], narration: &str) -> Result<Vec<Rejection>> {
         // Padded so a quote only matches whole words ("he left" isn't found in "she left").
@@ -368,6 +502,7 @@ impl World {
         };
         let mut out = Vec::new();
         let mut no = |i: usize, reason: String| out.push(Rejection { index: i, reason });
+        let mut goes = 0;
 
         for (i, d) in deltas.iter().enumerate() {
             let q = normalize(d.quote());
@@ -405,9 +540,23 @@ impl World {
                         no(i, format!("place {to} doesn't exist"));
                         continue;
                     }
-                    // Where the player goes is settled by their own actions, never by the prose.
                     if Some(id) == player {
-                        no(i, "the player character only moves through their own actions; leave their movement out".into());
+                        no(i, "the player character's own walks are \"go\", not \"move\"".into());
+                    }
+                }
+                Delta::Go { to, place, .. } => {
+                    let Some(here) = player_loc else { no(i, "the player isn't anywhere yet".into()); continue };
+                    if goes > 0 {
+                        no(i, "one go per passage: where they ended up".into());
+                        continue;
+                    }
+                    goes += 1;
+                    if player.is_some_and(|p| !self.alive(p).unwrap_or(false)) {
+                        no(i, "the dead don't walk".into());
+                    } else if locked {
+                        no(i, "with enemies on them, getting away is the player character's own action, not the passage's".into());
+                    } else if let Err(why) = self.hop_target(here, *to, place.as_deref(), narration)? {
+                        no(i, why);
                     }
                 }
                 Delta::Gain { who, item, item_id, qty, .. } => {
@@ -436,6 +585,9 @@ impl World {
                             }
                         }
                         None if locked && Some(id) == player => no(i, "nothing new can appear while enemies have the player cornered".into()),
+                        None if Some(id) == player && self.bought_this_turn(item)? => {
+                            no(i, "the engine already handed over what the player character bought or made this turn; leave it out".into())
+                        }
                         None => {}
                     }
                 }
@@ -500,6 +652,12 @@ impl World {
                         if health > 20 && !lethal {
                             no(i, "the referee didn't rule this lethal; the player can't die from narration alone".into());
                         }
+                    } else if self.alive(id)? && self.meta("fought")?.as_deref() == Some("1") {
+                        // The player fought this turn: who falls is the referee's call.
+                        let health: i64 = self.db.query_row("SELECT health FROM entities WHERE id = ?1", params![id], |r| r.get(0)).map_err(err)?;
+                        if health > 20 {
+                            no(i, "the player's fight is the referee's to settle, and it left them standing".into());
+                        }
                     }
                 }
                 Delta::Revive { who, cause_item, .. } => {
@@ -527,7 +685,85 @@ impl World {
                         _ => no(i, "the dead stay dead unless something in the world can bring them back".into()),
                     }
                 }
-                Delta::Money { .. } => no(i, "money only moves through the ledger, not through narration".into()),
+                Delta::Money { from, to, amount, coin, .. } => {
+                    let (Some(Some(a)), Some(Some(b))) = (from.as_ref().map(|w| self.resolve(w)).transpose()?, to.as_ref().map(|w| self.resolve(w)).transpose()?) else {
+                        no(i, "money needs who paid and who was paid".into());
+                        continue;
+                    };
+                    let value = self.coin_value(coin)?.map(|v| v * amount);
+                    // The amount has to be in the words quoted ("hands her three coppers"), and it
+                    // has to be the amount claimed: coins counted out without a sum, or a sum
+                    // read in the wrong coin, are not a payment the world can record.
+                    let coins: Vec<(String, i64)> = self.meta("currency")?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]);
+                    let stated = super::holdings::parse_money(d.quote(), &coins);
+                    match value {
+                        None => no(i, format!("unknown coin: {coin}")),
+                        Some(v) if v <= 0 => no(i, "nothing was paid".into()),
+                        Some(_) if a == b => no(i, "nobody pays themselves".into()),
+                        Some(_) if Some(a) == player => no(i, "what the player character pays goes through their own actions (give, buy, hire)".into()),
+                        Some(v) if stated != Some(v) => no(i, "the quote must say how much was paid, as the amount and the coin".into()),
+                        Some(_) if Some(b) == player && self.player_paid_this_turn()? => {
+                            no(i, "the engine already settled the player character's money this turn (a purchase, a wage, a gift); that is the only payment".into())
+                        }
+                        Some(_) if !self.alive(a)? || !self.alive(b)? => no(i, "the dead don't pay or get paid".into()),
+                        Some(_) if self.entity_location(a)? != self.entity_location(b)? => no(i, "they aren't in the same place".into()),
+                        Some(v) if self.balance(self.purse(a)?)? < v => no(i, format!("the payer only has {}", self.money(self.balance(self.purse(a)?)?)?)),
+                        _ => {}
+                    }
+                }
+                Delta::Effect { who, name, kind, hours, .. } => {
+                    let Some(id) = self.resolve(who)? else { no(i, "no such person".into()); continue };
+                    if !super::effects::KINDS.contains(&kind.as_str()) {
+                        no(i, format!("unknown kind of effect: {kind}"));
+                    } else if name.trim().len() < 2 {
+                        no(i, "an effect needs a name".into());
+                    } else if *hours < 0 || *hours > 720 {
+                        no(i, "hours must be 0 to 720".into());
+                    } else if Some(id) == player && super::effects::GRANTED.contains(&kind.as_str()) {
+                        no(i, "blessings and wards on the player come from abilities and items, not narration".into());
+                    } else if kind == "injury" {
+                        no(i, "lasting injuries come from the referee's blows, not narration".into());
+                    }
+                }
+                Delta::Cure { who, name, .. } => {
+                    let Some(id) = self.resolve(who)? else { no(i, "no such person".into()); continue };
+                    let want = super::build::simplify(name);
+                    let found: Vec<String> = {
+                        let mut stmt = self.db.prepare("SELECT kind || ' ' || name FROM effects WHERE entity_id = ?1").map_err(err)?;
+                        let rows = stmt.query_map(params![id], |r| r.get::<_, String>(0)).map_err(err)?;
+                        rows.filter_map(|r| r.ok()).collect()
+                    };
+                    let hit = found.iter().find(|f| super::build::simplify(f).contains(&want) || want.split(' ').any(|w| w.len() >= 4 && f.contains(w)));
+                    match hit {
+                        None => no(i, format!("nothing called {name} affects them")),
+                        Some(f) if Some(id) == player && !f.starts_with("drunk") && self.meta("cured_ok")?.as_deref() != Some("1") => {
+                            no(i, "the player is only cured through treatment or a remedy the referee resolved".into())
+                        }
+                        _ => {}
+                    }
+                }
+                Delta::Eat { .. } => {
+                    if player.is_none() {
+                        no(i, "nobody to eat".into());
+                    }
+                }
+                Delta::Identify { item_id, item, .. } => {
+                    let Some(p) = player else { no(i, "nobody carries it".into()); continue };
+                    if self.owns(p, *item_id)?.is_none() {
+                        no(i, "the player character doesn't carry that item".into());
+                    } else if item.trim().len() < 3 {
+                        no(i, "give the item's name".into());
+                    }
+                }
+                Delta::Sleep { .. } => {
+                    if player.is_none() {
+                        no(i, "nobody to sleep".into());
+                    } else if locked {
+                        no(i, "nobody sleeps while enemies have them cornered".into());
+                    } else if self.meta("rested")?.as_deref() == Some("1") {
+                        no(i, "the engine already passed this turn's rest or work; drop the sleep".into());
+                    }
+                }
             }
         }
         Ok(out)
@@ -540,14 +776,18 @@ impl World {
         if !bad.is_empty() {
             return Ok(Err(bad));
         }
-        let tx = self.db.unchecked_transaction().map_err(err)?;
+        let tx = self.tx()?;
         let player = self.player()?;
         let player_loc = match player {
             Some(p) => self.entity_location(p)?,
             None => None,
         };
+        let rested = self.meta("rested")?.as_deref() == Some("1");
         for d in deltas {
             match d {
+                // A rest or sleep this turn already moved the clock (and healed for it): the
+                // narration describing it isn't more time on top.
+                Delta::Time { .. } | Delta::Clock { .. } if rested => {}
                 Delta::Time { minutes, .. } => {
                     self.advance(*minutes)?;
                 }
@@ -558,11 +798,18 @@ impl World {
                     if t < now {
                         t += DAY;
                     }
-                    self.set_now(t)?;
+                    self.advance(t - now)?;
                 }
                 Delta::Move { who, to, .. } => {
                     if let Some(id) = self.resolve(who)? {
                         self.move_entity(id, *to)?;
+                    }
+                }
+                Delta::Go { to, place, quote: _ } => {
+                    if let (Some(p), Some(here)) = (player, player_loc) {
+                        if let Ok(hop) = self.hop_target(here, *to, place.as_deref(), narration)? {
+                            self.walk_hop(p, here, hop, !rested)?;
+                        }
                     }
                 }
                 Delta::Gain { who, item, item_id, qty, .. } => {
@@ -587,7 +834,9 @@ impl World {
                     self.db.execute("UPDATE items SET owner_id = ?2 WHERE id = ?1", params![item_id, b]).map_err(err)?;
                 }
                 Delta::Attitude { who, attitude, .. } => {
-                    if let Some(id) = self.resolve(who)? {
+                    // People with a mind feel through the Performer (minds.rs), whose shifts Rust
+                    // caps; a word from the tracker would bypass that. Accepted, not applied.
+                    if let Some(id) = self.resolve(who)?.filter(|id| !self.is_minded(*id).unwrap_or(false)) {
                         self.db
                             .execute(
                                 "INSERT INTO npc_minds (entity_id, attitude) VALUES (?1, ?2) ON CONFLICT(entity_id) DO UPDATE SET attitude = excluded.attitude",
@@ -596,9 +845,9 @@ impl World {
                             .map_err(err)?;
                     }
                 }
-                Delta::Meet { name, hostile, .. } => {
+                Delta::Meet { name, hostile, count, .. } => {
                     // Someone the world already has by that name is that person arriving, not a twin.
-                    match self.person_named(name)? {
+                    match self.person_named(&label(name))? {
                         Some(id) => {
                             if let Some(l) = player_loc {
                                 self.move_entity(id, l)?;
@@ -606,10 +855,21 @@ impl World {
                             self.learn("entity", id, "known")?;
                         }
                         None => {
-                            // An ordinary adult until someone who knows more says otherwise.
-                            let id = self.add_entity("npc", name.trim(), player_loc, 2)?;
-                            self.db.execute("UPDATE entities SET hostile = ?2 WHERE id = ?1", params![id, hostile]).map_err(err)?;
+                            // An ordinary adult until someone who knows more says otherwise; several
+                            // together are one band that fights and falls as a number.
+                            let n = count.unwrap_or(1).clamp(1, 50);
+                            let id = self.add_entity(if n > 1 { "group" } else { "npc" }, &label(name), player_loc, 2)?;
+                            self.db.execute("UPDATE entities SET hostile = ?2, count = ?3 WHERE id = ?1", params![id, hostile, n]).map_err(err)?;
                             self.learn("entity", id, "known")?;
+                            // Someone the story brings in by their own name could matter: they get
+                            // a mind, first known by the line that brought them in (or by their
+                            // Codex entry, which replaces it, see minds_from_codex).
+                            if n == 1 && personal_name(&label(name)) {
+                                let attitude = if *hostile { "hostile" } else { "neutral" };
+                                self.db.execute("INSERT OR IGNORE INTO npc_minds (entity_id, attitude) VALUES (?1, ?2)", params![id, attitude]).map_err(err)?;
+                                self.db.execute("UPDATE entities SET important = 1 WHERE id = ?1", params![id]).map_err(err)?;
+                                self.seed_mind(id, &format!("As first seen: {}", d.quote()), &[], attitude)?;
+                            }
                         }
                     }
                 }
@@ -619,6 +879,9 @@ impl World {
                 Delta::Death { who, .. } => {
                     if let Some(id) = self.resolve(who)?.filter(|id| self.alive(*id).unwrap_or(false)) {
                         self.db.execute("UPDATE entities SET alive = 0, health = 0 WHERE id = ?1", params![id]).map_err(err)?;
+                        if Some(id) != player {
+                            self.drop_belongings(id)?;
+                        }
                         if Some(id) == player {
                             self.record_death()?;
                         }
@@ -633,17 +896,317 @@ impl World {
                         }
                     }
                 }
-                Delta::Money { .. } => {}
+                Delta::Money { from, to, amount, coin, .. } => {
+                    if let (Some(a), Some(b), Some(v)) = (from.as_ref().and_then(|w| self.resolve(w).ok().flatten()), to.as_ref().and_then(|w| self.resolve(w).ok().flatten()), self.coin_value(coin)?) {
+                        self.transfer(self.purse(a)?, self.purse(b)?, v * amount, "paid")?;
+                    }
+                }
+                Delta::Effect { who, name, kind, hours, .. } => {
+                    if let Some(id) = self.resolve(who)? {
+                        self.add_effect(id, name, kind, *hours)?;
+                    }
+                }
+                Delta::Cure { who, name, .. } => {
+                    if let Some(id) = self.resolve(who)? {
+                        self.cure(id, name, &[])?;
+                    }
+                }
+                Delta::Eat { food, drink, .. } => {
+                    self.eat(*food, *drink)?;
+                }
+                Delta::Identify { item_id, item, .. } => {
+                    let was: String = self.db.query_row("SELECT name FROM items WHERE id = ?1", params![item_id], |r| r.get(0)).map_err(err)?;
+                    let name: String = item.trim().chars().take(60).collect();
+                    self.db
+                        .execute(
+                            "UPDATE items SET name = ?2, detail = CASE WHEN detail = '' THEN ?3 ELSE detail END WHERE id = ?1",
+                            params![item_id, name, format!("First found as {was}.")],
+                        )
+                        .map_err(err)?;
+                }
+                Delta::Sleep { quote } => {
+                    if self.meta("rested")?.as_deref() != Some("1") {
+                        let minutes = super::body::rest_minutes(&format!("{quote} {narration}"), true, self.now()?);
+                        self.set_resting("sleep")?;
+                        self.advance(minutes)?;
+                        self.set_resting("")?;
+                        self.set_meta("rested", "1")?;
+                    }
+                }
             }
+        }
+        // A passage always takes a little time: talk, a meal, a scene. Playtest 4's four
+        // turns of a night's scenes left the clock where it was.
+        let began: Option<i64> = self.meta("turn_began")?.and_then(|t| t.parse().ok());
+        if began == Some(self.now()?) {
+            let words = narration.split_whitespace().count() as i64;
+            self.advance((words / 25).clamp(3, 15))?;
         }
         tx.commit().map_err(err)?;
         Ok(Ok(deltas.len()))
     }
 }
 
+/// A newcomer's name as the world keeps it: "a mud-caked thief" is "Mud-caked thief", "the
+/// collector" is "Collector"; a real name or title ("The Grey Abbess") stays as written.
+pub(crate) fn label(name: &str) -> String {
+    let t = name.trim();
+    let lower = t.to_lowercase();
+    let rest = ["a ", "an ", "the "].iter().find(|a| lower.starts_with(*a)).map(|a| t[a.len()..].trim_start());
+    let t = match rest {
+        Some(r) if r.chars().next().is_some_and(|c| c.is_lowercase()) || !lower.starts_with("the ") => r,
+        _ => t,
+    };
+    // "A pair of weary carters" is "Weary carters": how many is the band's count, not its name.
+    let lower = t.to_lowercase();
+    let t = ["pair of ", "couple of ", "group of ", "band of ", "handful of ", "bunch of ", "few ", "several ", "some ", "two ", "three ", "four "]
+        .iter()
+        .find(|q| lower.starts_with(*q) && t.len() > q.len())
+        .map(|q| t[q.len()..].trim_start())
+        .unwrap_or(t);
+    let mut c = t.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+/// Words that describe someone rather than name them.
+const NOT_A_NAME: [&str; 52] = [
+    "guard", "guards", "pilot", "sailor", "merchant", "stranger", "woman", "man", "boy", "girl", "child", "soldier", "thug", "clerk", "keeper", "innkeeper",
+    "priest", "beggar", "thief", "captain", "old", "young", "the", "a", "an", "weary", "burly", "hooded", "local", "fisherman", "fishmonger", "carter",
+    "laborer", "deckhand", "watchman", "sergeant", "weathered", "grizzled", "scarred", "nervous", "tall", "short", "stout", "elderly", "drunk", "drunken",
+    "masked", "armed", "big", "little", "senior", "junior",
+];
+
+/// A name of someone's own ("Bruna Hallow", "Joss", "Captain Hale"), not a description of them
+/// ("weary toll collector", "Guard").
+pub fn personal_name(name: &str) -> bool {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    if words.is_empty() || words.len() > 4 {
+        return false;
+    }
+    let capital = |w: &&str| w.chars().next().is_some_and(char::is_uppercase) || ["of", "the", "de", "van", "von", "du"].contains(w);
+    words.iter().all(capital) && words.iter().any(|w| w.chars().next().is_some_and(char::is_uppercase) && !NOT_A_NAME.contains(&w.to_lowercase().as_str()))
+}
+
+/// Where a passage walked the player character: a spot the world has (with the minutes the
+/// walk takes), or a spot in town it names that the world doesn't have yet.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hop {
+    Spot(i64, i64),
+    New(String),
+}
+
+/// Kinds of place a walk across town never ends on: getting there is travel.
+const NOT_A_HOP: [&str; 6] = ["road", "wilds", "settlement", "waypoint", "region", "dungeon"];
+
+/// Words that say where someone is without naming a place ("back outside", "the door").
+const NOT_A_PLACE: [&str; 20] = [
+    "outside", "inside", "door", "doorway", "corner", "room", "street", "road", "path", "alley", "back", "front", "upstairs", "downstairs", "hallway",
+    "stairs", "away", "home", "there", "town",
+];
+
+/// A new spot's kind from its name ("the weigh house" is a building, "rope row" a street).
+fn spot_kind(name: &str) -> &'static str {
+    let words: Vec<String> = name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
+    let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
+    if has(&["street", "row", "lane", "alley", "way", "walk", "steps", "stair"]) {
+        "street"
+    } else if has(&["square", "plaza", "green", "commons"]) {
+        "square"
+    } else if has(&["market", "bazaar", "fair", "stalls"]) {
+        "market"
+    } else if has(&["quay", "dock", "docks", "pier", "wharf", "harbor", "harbour", "jetty", "landing"]) {
+        "dock"
+    } else if has(&["yard", "courtyard"]) {
+        "yard"
+    } else {
+        "building"
+    }
+}
+
+/// A place name as a name: "the weigh house" is "The Weigh House".
+fn title(name: &str) -> String {
+    const MINOR: [&str; 12] = ["a", "an", "the", "and", "or", "for", "to", "of", "in", "on", "at", "by"];
+    name.split_whitespace()
+        .enumerate()
+        .map(|(i, w)| {
+            if i > 0 && MINOR.contains(&w.to_lowercase().as_str()) {
+                w.to_lowercase()
+            } else {
+                let mut c = w.chars();
+                c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl World {
+    /// Spots in the same town the player character could walk to from here: not roads or open
+    /// country, and close enough that getting there is a walk, not a trip.
+    pub fn hop_spots(&self, here: i64) -> Result<Vec<(i64, String)>> {
+        let Some(town) = self.town_of(here)? else { return Ok(Vec::new()) };
+        let mut stmt = self.db.prepare("SELECT id, name, kind FROM locations WHERE id != ?1 ORDER BY id").map_err(err)?;
+        let rows: Vec<(i64, String, String)> = stmt.query_map(params![here], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.filter_map(|r| r.ok()).collect();
+        let mut out = Vec::new();
+        for (id, name, kind) in rows {
+            if NOT_A_HOP.contains(&kind.as_str()) || self.town_of(id)? != Some(town) {
+                continue;
+            }
+            if self.hop_minutes(here, id)?.is_some() {
+                out.push((id, name));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Minutes on foot from here to a spot, when it's a walk (under about 40 minutes).
+    fn hop_minutes(&self, here: i64, to: i64) -> Result<Option<i64>> {
+        let plan = self.plan_travel(here, to, super::map::Method::Walk)?;
+        Ok(plan.filter(|p| p.hours <= 0.67).map(|p| ((p.hours * 60.0).round() as i64).max(2)))
+    }
+
+    /// Checks a passage's "go": where it really took the player character, or why it can't
+    /// have. A name the world already has (in other words) is that place.
+    pub fn hop_target(&self, here: i64, to: Option<i64>, place: Option<&str>, narration: &str) -> Result<std::result::Result<Hop, String>> {
+        let Some(town) = self.town_of(here)? else {
+            return Ok(Err("outside a town the player character only moves through travel".into()));
+        };
+        let spot = |id: i64| -> Result<std::result::Result<Hop, String>> {
+            if id == here {
+                return Ok(Err("they are already there".into()));
+            }
+            let kind: Option<String> = self.db.query_row("SELECT kind FROM locations WHERE id = ?1", params![id], |r| r.get(0)).optional().map_err(err)?;
+            let Some(kind) = kind else { return Ok(Err(format!("place {id} doesn't exist"))) };
+            if self.town_of(id)? != Some(town) {
+                return Ok(Err("that isn't in this town; going there is travel".into()));
+            }
+            if NOT_A_HOP.contains(&kind.as_str()) {
+                return Ok(Err("roads and open country are travel, not a walk across town".into()));
+            }
+            Ok(match self.hop_minutes(here, id)? {
+                Some(m) => Ok(Hop::Spot(id, m)),
+                None => Err("that's too far for a walk from here".into()),
+            })
+        };
+        if let Some(id) = to {
+            // The passage has to name where it took them. Given the weigh house, the model once
+            // picked an id from the list that wasn't it.
+            let name = self.location_name(id)?;
+            let (own, kinds) = super::build::place_words(&name);
+            let said = format!(" {} ", normalize(narration));
+            let named = if own.is_empty() { kinds.iter().any(|k| said.contains(&format!(" {k}"))) } else { own.iter().any(|w| said.contains(&format!(" {w}"))) };
+            if !named {
+                return Ok(Err(format!("the passage doesn't name {name}; if it names another place, give that as \"place\"")));
+            }
+            return spot(id);
+        }
+        let name = place.map(|p| p.trim().trim_matches(|c: char| !c.is_alphanumeric()).to_string()).unwrap_or_default();
+        let plain = super::build::simplify(&name);
+        if plain.chars().count() < 3 || plain.split(' ').all(|w| NOT_A_PLACE.contains(&w)) {
+            return Ok(Err("name the place they went to, as the passage does".into()));
+        }
+        if !format!(" {} ", normalize(narration)).contains(&format!(" {} ", normalize(&plain))) {
+            return Ok(Err(format!("the passage doesn't name \"{name}\"")));
+        }
+        if let Some(id) = self.find_location(&name)? {
+            return spot(id);
+        }
+        Ok(Ok(Hop::New(title(&name))))
+    }
+
+    /// The spot in town the player's own words walk them to ("I walk to the north stair and up to
+    /// the Pilot Brotherhood Hall"): the last one they name after a word of going. Only ever
+    /// steers a turn the interpreter already read as going somewhere (a "move" through one exit
+    /// when the words name a place further on), so it decides where, never whether.
+    pub fn named_destination(&self, here: i64, words: &str) -> Result<Option<String>> {
+        const GOING: [&str; 16] =
+            ["walk", "go", "head", "return", "make my way", "step", "cross", "climb", "hurry", "run", "stroll", "wander", "march", "slip", "duck", "enter"];
+        let Some(going) = GOING.iter().filter_map(|c| super::words::first_at(words, c)).min() else { return Ok(None) };
+        let mut best: Option<(usize, String)> = None;
+        for (_, name) in self.hop_spots(here)? {
+            let n = super::words::normalize(&name);
+            let n = n.trim();
+            let n = n.strip_prefix("the ").unwrap_or(n);
+            if n.len() < 4 || n.split(' ').all(|w| NOT_A_PLACE.contains(&w)) {
+                continue;
+            }
+            if let Some(at) = super::words::last_at(words, n).filter(|at| *at > going) {
+                if best.as_ref().is_none_or(|b| at > b.0) {
+                    best = Some((at, name));
+                }
+            }
+        }
+        Ok(best.map(|b| b.1))
+    }
+
+    /// A trip to a town whose words also name a spot in it ("back in Tarnwick I pay for a bed at
+    /// the Nine Cranes"): the spot, so they arrive where they meant to be instead of at the
+    /// edge of town with nobody selling anything (playtest 3). Steers a trip already chosen.
+    pub fn spot_in_town_named(&self, destination: &str, words: &str) -> Result<Option<String>> {
+        let Some(town) = self.find_location(destination)? else { return Ok(None) };
+        if self.location_kind(town)? != "settlement" {
+            return Ok(None);
+        }
+        let mut stmt = self.db.prepare("SELECT id, name, kind FROM locations WHERE id != ?1 ORDER BY id").map_err(err)?;
+        let rows: Vec<(i64, String, String)> = stmt.query_map(params![town], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.filter_map(|r| r.ok()).collect();
+        let mut best: Option<(usize, String)> = None;
+        for (id, name, kind) in rows {
+            if NOT_A_HOP.contains(&kind.as_str()) || self.town_of(id)? != Some(town) {
+                continue;
+            }
+            let n = super::words::normalize(&name);
+            let n = n.trim();
+            let n = n.strip_prefix("the ").unwrap_or(n);
+            if n.len() < 4 || n.split(' ').all(|w| NOT_A_PLACE.contains(&w)) {
+                continue;
+            }
+            if let Some(at) = super::words::last_at(words, n) {
+                if best.as_ref().is_none_or(|b| at > b.0) {
+                    best = Some((at, name));
+                }
+            }
+        }
+        Ok(best.map(|b| b.1))
+    }
+
+    /// Walks the player character there: the walk's minutes pass, and a spot the world didn't
+    /// have is made in town (built when they look around, like any place). Call in a turn.
+    pub fn walk_hop(&self, player: i64, here: i64, hop: Hop, take_time: bool) -> Result<i64> {
+        let (to, minutes) = match hop {
+            Hop::Spot(id, m) => (id, m),
+            Hop::New(name) => {
+                let town = self.town_of(here)?.ok_or("not in a town")?;
+                let id = self.add_location(Some(town), spot_kind(&name), &name, self.danger_of(here)?, "generated")?;
+                self.db.execute("UPDATE locations SET built = 0 WHERE id = ?1", params![id]).map_err(err)?;
+                let route = self.add_route(here, id, "road", 0.2, 0)?;
+                self.learn("route", route, super::fog::KNOWN)?;
+                (id, 4)
+            }
+        };
+        if take_time {
+            self.advance(minutes)?;
+        }
+        self.move_entity(player, to)?;
+        self.learn("location", to, super::fog::KNOWN)?;
+        Ok(to)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newcomers_are_named_without_an_article() {
+        assert_eq!(label("a mud-caked thief"), "Mud-caked thief");
+        assert_eq!(label("the collector"), "Collector");
+        assert_eq!(label("The Grey Abbess"), "The Grey Abbess");
+        assert_eq!(label("Darya Kiln"), "Darya Kiln");
+        assert_eq!(label("An old net mender"), "Old net mender");
+    }
 
     const STORY: &str = "The bell tolls two. Mara presses a brass key into your palm and you step into the cellar. \
         It is 1 in the afternoon now. You drop the torch.";
@@ -661,6 +1224,33 @@ mod tests {
         w.set_turn("n1", "v1").unwrap();
         let _ = far;
         (w, p, mara, cellar, far)
+    }
+
+    #[test]
+    fn the_tracker_pays_only_what_the_words_say_and_never_on_top_of_the_engine() {
+        let (mut w, _, mara, ..) = setup();
+        let till = w.purse(mara).unwrap();
+        w.transfer(super::super::economy::WORLD_ACCOUNT, till, 500, "till").unwrap();
+        let mine = w.purse(w.player().unwrap().unwrap()).unwrap();
+        let story = "Mara counts out the coins one by one into your hand. Then she presses three coppers into your palm.";
+        let pay = |coin: &str, quote: &str| parse(&format!(r#"{{"changes":[{{"op":"money","from":{mara},"to":"player","amount":3,"coin":"{coin}","quote":"{quote}"}}]}}"#)).unwrap();
+        // Coins counted out with no sum named are no payment the world can record.
+        let bad = w.apply_deltas(&pay("copper", "Mara counts out the coins one by one"), story).unwrap().unwrap_err();
+        assert!(bad[0].reason.contains("how much"), "{bad:?}");
+        // "Three coppers" read as three silver (the 300 for three coppers).
+        assert!(w.apply_deltas(&pay("silver", "she presses three coppers into your palm"), story).unwrap().is_err());
+        assert_eq!(w.balance(mine).unwrap(), 0);
+        // The sum as written is paid.
+        assert_eq!(w.apply_deltas(&pay("copper", "she presses three coppers into your palm"), story).unwrap().unwrap(), 1);
+        assert_eq!(w.balance(mine).unwrap(), 3);
+        // A turn whose wage the engine already paid gets nothing more from the narration.
+        w.set_turn("p2", "").unwrap();
+        w.set_meta("resolved_turn", "p2").unwrap();
+        w.transfer(super::super::economy::WORLD_ACCOUNT, mine, 10, "day wages").unwrap();
+        w.set_turn("n2", "v1").unwrap();
+        let bad = w.apply_deltas(&pay("copper", "she presses three coppers into your palm"), story).unwrap().unwrap_err();
+        assert!(bad[0].reason.contains("already settled"), "{bad:?}");
+        assert_eq!(w.balance(mine).unwrap(), 13, "the wage, and nothing on top");
     }
 
     #[test]
@@ -728,6 +1318,24 @@ mod tests {
     }
 
     #[test]
+    fn rewards_are_paid_from_what_the_payer_really_has() {
+        let (w, p, mara, ..) = setup();
+        let story = "Mara counts five silver into your hand. \"For the trouble,\" she says.";
+        let pay = parse(&format!(r#"{{"changes":[{{"op":"money","from":{mara},"to":"player","amount":5,"coin":"silver","quote":"Mara counts five silver into your hand"}}]}}"#)).unwrap();
+        assert!(w.apply_deltas(&pay, story).unwrap().is_err(), "Mara has nothing to pay with");
+        w.transfer(crate::world::economy::WORLD_ACCOUNT, w.purse(mara).unwrap(), 800, "test").unwrap();
+        let before = w.balance(w.purse(p).unwrap()).unwrap();
+        assert_eq!(w.apply_deltas(&pay, story).unwrap().unwrap(), 1);
+        assert_eq!(w.balance(w.purse(p).unwrap()).unwrap() - before, 500);
+        assert_eq!(w.balance(w.purse(mara).unwrap()).unwrap(), 300);
+        // What the player pays is their own action's to move, never the prose's.
+        let back = parse(&format!(r#"{{"changes":[{{"op":"money","from":"player","to":{mara},"amount":1,"coin":"silver","quote":"Mara counts five silver into your hand"}}]}}"#)).unwrap();
+        assert!(w.apply_deltas(&back, story).unwrap().is_err());
+        let odd = parse(&format!(r#"{{"changes":[{{"op":"money","from":{mara},"to":"player","amount":1,"coin":"doubloon","quote":"Mara counts five silver into your hand"}}]}}"#)).unwrap();
+        assert!(w.apply_deltas(&odd, story).unwrap().is_err(), "not this world's coin");
+    }
+
+    #[test]
     fn no_dying_from_prose_alone_and_no_free_resurrections() {
         let (w, p, ..) = setup();
         let story = "The blade finds your heart and you die on the cold stone.";
@@ -759,6 +1367,46 @@ mod tests {
     }
 
     #[test]
+    fn sleep_in_the_story_is_a_nights_sleep_and_scenes_take_time() {
+        let (w, _, mara, ..) = setup();
+        // A scene of talk after a turn the engine moved no clock on: a few minutes pass.
+        w.set_meta("turn_began", &w.now().unwrap().to_string()).unwrap();
+        let talk = "Mara laughs and pours another cup, and you talk of nothing much while the rain comes down.";
+        w.apply_deltas(&[], talk).unwrap().unwrap();
+        assert!(w.now().unwrap() > 14 * 60, "a scene isn't free");
+        let after_talk = w.now().unwrap();
+        // Falling asleep in the story: to morning.
+        let night = "You climb to the loft and sleep until morning.";
+        let d = parse(r#"{"changes":[{"op":"sleep","quote":"sleep until morning"}]}"#).unwrap();
+        w.apply_deltas(&d, night).unwrap().unwrap();
+        assert_eq!(w.now().unwrap(), clock::DAY + 7 * clock::HOUR, "from {after_talk}");
+        // Not twice in a turn, and not on top of a rest the engine already ran.
+        assert!(w.apply_deltas(&d, night).unwrap().is_err());
+        // A fight the player is in: a bystander doesn't die from the prose.
+        w.set_meta("rested", "0").unwrap();
+        w.set_meta("fought", "1").unwrap();
+        let kill = "You drive the blade home and Mara slumps forward.";
+        let d = parse(&format!(r#"{{"changes":[{{"op":"death","who":{mara},"quote":"Mara slumps forward"}}]}}"#)).unwrap();
+        assert!(w.apply_deltas(&d, kill).unwrap().is_err());
+        w.db.execute("UPDATE entities SET health = 12 WHERE id = ?1", params![mara]).unwrap();
+        assert!(w.apply_deltas(&d, kill).unwrap().is_ok(), "brought low by the referee, the prose may finish it");
+    }
+
+    #[test]
+    fn a_thing_found_can_turn_out_to_be_what_the_story_says() {
+        let (w, p, ..) = setup();
+        w.db.execute("INSERT INTO items (id, name, owner_id) VALUES (94, 'oilskin-wrapped parchment', ?1)", params![p]).unwrap();
+        let text = "You unroll the parchment by the lamp. It is the Pale Queen's true manifest, every cask of it.";
+        let d = parse(r#"{"changes":[{"op":"identify","item_id":94,"item":"Pale Queen's true manifest","quote":"It is the Pale Queen's true manifest"}]}"#).unwrap();
+        w.apply_deltas(&d, text).unwrap().unwrap();
+        let (name, detail): (String, String) = w.db.query_row("SELECT name, detail FROM items WHERE id = 94", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(name, "Pale Queen's true manifest");
+        assert_eq!(detail, "First found as oilskin-wrapped parchment.");
+        let theirs = parse(r#"{"changes":[{"op":"identify","item_id":95,"item":"a crown","quote":"It is the Pale Queen's true manifest"}]}"#).unwrap();
+        assert!(w.apply_deltas(&theirs, text).unwrap().is_err(), "only what they carry");
+    }
+
+    #[test]
     fn deltas_are_undone_with_their_turn() {
         let (mut w, _, mara, ..) = setup();
         let d = parse(&format!(r#"{{"changes":[{{"op":"attitude","who":{mara},"attitude":"warm","quote":"Mara presses"}}]}}"#)).unwrap();
@@ -785,9 +1433,12 @@ mod tests {
             time: "Day 1, 08:00".into(),
             here: Some((3, "Hall".into())),
             exits: vec![(4, "Cellar".into())],
+            nearby: vec![],
+            in_town: true,
             people: vec![(11, "Mara".into(), "wary".into())],
             carrying: vec![(40, "knife".into(), 1)],
             items_here: vec![],
+            coins: vec!["silver".into()],
         };
         let s = schema_for(&view);
         let ops = s["properties"]["changes"]["items"]["anyOf"].as_array().unwrap();
@@ -796,7 +1447,14 @@ mod tests {
         assert_eq!(find("move").unwrap()["properties"]["who"]["enum"], json!([11]), "only other people move by the prose");
         assert_eq!(find("lose").unwrap()["properties"]["item_id"]["enum"], json!([40]));
         assert_eq!(find("attitude").unwrap()["properties"]["who"]["enum"], json!([11]));
-        assert_eq!(find("learn").unwrap()["properties"]["id"]["enum"], json!([3, 4, 11, 40]));
+        // Each kind of thing is learned by its own ids: a person can't be learned as a place.
+        let learn: Vec<(Value, Value)> = ops.iter().filter(|o| o["properties"]["op"]["const"] == "learn").map(|o| (o["properties"]["subject"]["const"].clone(), o["properties"]["id"]["enum"].clone())).collect();
+        assert_eq!(learn, vec![(json!("location"), json!([3, 4])), (json!("entity"), json!([11])), (json!("item"), json!([40]))]);
+        // Only the player character's own things are in view, so only they lose or hand one over,
+        // and money never comes from them.
+        assert_eq!(find("lose").unwrap()["properties"]["who"], json!({ "const": "player" }));
+        assert_eq!(find("give").unwrap()["properties"]["from"], json!({ "const": "player" }));
+        assert_eq!(find("money").unwrap()["properties"]["from"]["enum"], json!([11]));
         assert!(find("gain").unwrap()["properties"].get("item_id").is_none(), "nothing lies here to pick up");
         // Nothing carried and nobody here: those kinds of change aren't offered at all.
         let empty = TrackerView { carrying: vec![], people: vec![], exits: vec![], ..view };
@@ -806,5 +1464,76 @@ mod tests {
             assert!(!ops.iter().any(|o| o["properties"]["op"]["const"] == gone), "{gone} offered with nothing to point at");
         }
         assert_eq!(ops.iter().find(|o| o["properties"]["op"]["const"] == "death").unwrap()["properties"]["who"], json!({ "const": "player" }));
+    }
+
+    /// A small town: inn, quay, the north stair and the hall up it; a road out of town.
+    fn town() -> (World, i64, i64, i64, i64, i64, i64) {
+        let w = World::in_memory().unwrap();
+        let town = w.add_location(None, "settlement", "Tarnwick", 2, "authored").unwrap();
+        let inn = w.add_location(Some(town), "building", "The Nine Cranes", 2, "authored").unwrap();
+        let quay = w.add_location(Some(town), "dock", "Stone Quay", 2, "authored").unwrap();
+        let stair = w.add_location(Some(town), "street", "The North Stair", 2, "authored").unwrap();
+        let hall = w.add_location(Some(town), "building", "Pilot Brotherhood Hall", 2, "authored").unwrap();
+        let road = w.add_location(Some(town), "road", "The Tow Road", 2, "authored").unwrap();
+        for (a, b, t, km) in [(inn, quay, "door", 0.01), (quay, stair, "door", 0.01), (stair, hall, "door", 0.01), (quay, road, "road", 0.2)] {
+            let r = w.add_route(a, b, t, km, 0).unwrap();
+            w.learn("route", r, "known").unwrap();
+        }
+        let p = w.add_entity("player", "Sefa", Some(inn), 2).unwrap();
+        (w, town, inn, quay, hall, road, p)
+    }
+
+    #[test]
+    fn the_words_say_how_far_a_walk_goes() {
+        let (w, _, inn, _, _, _, _) = town();
+        let d = w.named_destination(inn, "I walk to the north stair and up to the Pilot Brotherhood Hall to see Bruna.").unwrap();
+        assert_eq!(d.as_deref(), Some("Pilot Brotherhood Hall"), "the last place named after a word of going");
+        assert_eq!(w.named_destination(inn, "I ask Harlen about the Pilot Brotherhood Hall.").unwrap(), None, "talking about a place isn't going there");
+        assert_eq!(w.named_destination(inn, "I head out to the Tow Road.").unwrap(), None, "a road is travel, not a walk across town");
+    }
+
+    #[test]
+    fn a_trip_to_town_goes_to_the_spot_the_words_name() {
+        let (w, ..) = town();
+        assert_eq!(w.spot_in_town_named("Tarnwick", "Back in Tarnwick I pay for a bed at the Nine Cranes and sleep.").unwrap().as_deref(), Some("The Nine Cranes"));
+        assert_eq!(w.spot_in_town_named("Tarnwick", "I head home to Tarnwick.").unwrap(), None);
+        assert_eq!(w.spot_in_town_named("Stone Quay", "the Nine Cranes").unwrap(), None, "only for a trip to a town");
+    }
+
+    #[test]
+    fn the_world_follows_the_story_for_short_hops() {
+        let (mut w, town, inn, _, hall, road, p) = town();
+        w.set_turn("r1", "").unwrap();
+        let narration = "You climb the stair and step into the Pilot Brotherhood Hall, where the lamps burn low.";
+        let go = |to: Option<i64>, place: Option<&str>, quote: &str| Delta::Go { to, place: place.map(String::from), quote: quote.into() };
+        // A road is never a walk the prose can take.
+        let r = w.apply_deltas(&[go(Some(road), None, "You climb the stair")], narration).unwrap();
+        assert!(r.is_err());
+        assert_eq!(w.entity_location(p).unwrap(), Some(inn));
+        // The hall, two doors on: they're there, and a few minutes passed.
+        let before = w.now().unwrap();
+        w.apply_deltas(&[go(Some(hall), None, "step into the Pilot Brotherhood Hall")], narration).unwrap().unwrap();
+        assert_eq!(w.entity_location(p).unwrap(), Some(hall));
+        assert!(w.now().unwrap() > before);
+        // A spot the world didn't have, named by the passage: made in town, unbuilt, and they're there.
+        let text = "You make your way to the weigh house, a squat grey building with barred windows.";
+        let r = w.apply_deltas(&[go(None, Some("the weigh house"), "You make your way to the weigh house")], text).unwrap();
+        assert!(r.is_ok(), "{r:?}");
+        let at = w.entity_location(p).unwrap().unwrap();
+        assert_eq!(w.location_name(at).unwrap(), "The Weigh House");
+        assert_eq!(w.town_of(at).unwrap(), Some(town));
+        assert!(!w.is_built(at).unwrap());
+        // An id the passage never names is refused, whatever the list offered.
+        let r = w.apply_deltas(&[go(Some(hall), None, "You make your way to the weigh house")], text).unwrap();
+        assert!(r.is_err());
+        // A name the passage doesn't have is refused.
+        let r = w.apply_deltas(&[go(None, Some("the counting house"), "You make your way to the weigh house")], text).unwrap();
+        assert!(r.is_err());
+        // Cornered: no walking away in the prose.
+        let thug = w.add_entity("npc", "Gaffman", Some(at), 2).unwrap();
+        w.db.execute("UPDATE entities SET hostile = 1, aware = 1 WHERE id = ?1", params![thug]).unwrap();
+        let r = w.apply_deltas(&[go(Some(hall), None, "You make your way to the weigh house")], text).unwrap();
+        assert!(r.is_err());
+        assert_eq!(w.entity_location(p).unwrap(), Some(at));
     }
 }

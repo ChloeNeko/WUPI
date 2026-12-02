@@ -1,0 +1,26 @@
+{
+  "name": "recap",
+  "body": {
+    "prompt": "<bos><|turn>system\nWrite a short \"previously\" recap for a player returning to their interactive story. It is for the player alone, set apart from the story.\n\n<now> is the story's time, where the player character is and how. <threads> is what they carry and what was recently settled. <story> is the newest messages.\n\nOne paragraph of 80 to 150 words, past tense, speaking to the player as you: where they are, what just happened, who they're dealing with, what hangs over them, and where things stand now. Plain and specific, with names and places.\n- What the player character knows, as they know it. A claim stays a claim, attributed to whoever made it.\n- Plain prose: the facts as they stand, in your own words, leaving the next move to the player.\n- <ended/> marks a story that is over: the player character died and <story> closes with the epilogue. Then recap how they fell and what the epilogue says came after, ending where it ends.\n\n<world name=\"Harrowmere\">\nHarrowmere is a rain soaked harbor town on a cold northern coast, in an age of sail, lanterns and swords. Its fishing fleet is dying and its docks belong to whoever pays the harbormaster. Lately ships have gone missing on calm nights. The town watch is small, underpaid and drinks at the Drowned Lantern. Above the harbor sits the old customs house, closed for years. The truth nobody in town knows: Harbormaster Edric Vane sells false manifests to a smuggling crew who sink ships for the insurance and keep the cargo in the flooded cellars beneath the customs house.\n</world>\n<player name=\"Wren\">\nWren Ashby, a courier in her late twenties who lost her guild license after a package went missing on her watch. Quick, observant, good with locks and better at lying than she'd admit. Carries a short knife, a set of lockpicks, a worn oilskin coat and very little money. Wants to clear her name.\n</player>\n<turn|>\n<|turn>user\n<now time=\"Day 1, 21:00\" place=\"The Drowned Lantern\" condition=\"unhurt\"/>\n<threads>\n- [objective, Brannoc] Find out what sank the Merrow's Luck and report back to Brannoc (due Day 3, 18:00, in about 2 days)\n- [debt, Oda] Owes Oda for a month of drinks\n</threads>\n<story>\nHarrowmere: Rain hammers the shutters of the Drowned Lantern. You shake the water off your coat at the door, and the room gives you one long look before it goes back to its cups. Behind the bar, Oda polishes the same mug she was polishing when you left town a year ago.\n\nWren: I take a stool at the bar and slide a copper across. \"Evening, Oda. What's the talk about the Merrow's Luck?\"\n\nHarrowmere: Oda pockets the copper without looking at it. \"Talk is cheap and that's about what it's worth,\" she says, low. \"Calm sea, clear sky, and she's gone like somebody pulled a plug. Third one this season.\" Her eyes flick toward the corner, where two of the watch are pretending not to listen. \"If I were looking for answers, I wouldn't ask them. I'd ask who signs the manifests.\"\n\nWren: I lean in and keep my voice down. \"Who signs them?\"\n</story><turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+    "id_slot": 3,
+    "cache_prompt": true,
+    "n_predict": 300,
+    "stop": [
+      "<turn|>",
+      "<|turn>"
+    ],
+    "repeat_penalty": 1.0,
+    "presence_penalty": 0.0,
+    "frequency_penalty": 0.0,
+    "seed": 2926169254,
+    "temperature": 0.6000000238418579,
+    "top_k": 64,
+    "top_p": 1.0,
+    "min_p": 0.1,
+    "dry_multiplier": 0.8,
+    "dry_base": 1.75,
+    "dry_allowed_length": 4,
+    "dry_penalty_last_n": 2048,
+    "logit_bias": []
+  }
+}

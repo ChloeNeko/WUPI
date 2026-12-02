@@ -1,0 +1,59 @@
+-- clock
+-- locations
+  {"id":1,"parent":null,"kind":"settlement","name":"Tarnwick","built":1,"danger":3}
+  {"id":2,"parent":1,"kind":"dock","name":"Stone Quay","built":1,"danger":3}
+  {"id":3,"parent":1,"kind":"building","name":"The Nine Cranes","built":0,"danger":3}
+  {"id":4,"parent":1,"kind":"road","name":"The North Stair","built":1,"danger":5}
+  {"id":5,"parent":1,"kind":"building","name":"The Toll House","built":0,"danger":3}
+  {"id":6,"parent":1,"kind":"building","name":"Pilot Brotherhood Hall","built":0,"danger":5}
+  {"id":7,"parent":1,"kind":"street","name":"The Rope Walk","built":0,"danger":5}
+-- routes
+  {"id":1,"a":2,"b":3,"terrain":"door","km":0.01,"concealment":0}
+  {"id":2,"a":2,"b":4,"terrain":"door","km":0.01,"concealment":0}
+  {"id":3,"a":2,"b":5,"terrain":"road","km":0.2,"concealment":0}
+  {"id":4,"a":4,"b":6,"terrain":"door","km":0.01,"concealment":0}
+  {"id":5,"a":4,"b":5,"terrain":"trail","km":0.5,"concealment":0}
+  {"id":6,"a":4,"b":7,"terrain":"door","km":0.01,"concealment":0}
+-- entities
+  {"id":1,"kind":"player","name":"Sefa Marren","loc":2,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":2,"kind":"npc","name":"Gaffman 1","loc":2,"tier":2,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+  {"id":3,"kind":"npc","name":"Gaffman 2","loc":2,"tier":2,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+  {"id":4,"kind":"npc","name":"Fish Seller","loc":2,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":5,"kind":"npc","name":"Weathered pilot","loc":4,"tier":3,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":6,"kind":"npc","name":"Marl","loc":4,"tier":3,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+-- vendors
+  {"entity_id":4,"trades":"[\"food\"]"}
+  {"entity_id":5,"trades":"[\"service\"]"}
+-- skills
+  {"entity_id":1,"skill":"athletics","level":0}
+  {"entity_id":1,"skill":"insight","level":0}
+  {"entity_id":1,"skill":"deception","level":0}
+  {"entity_id":1,"skill":"survival","level":0}
+  {"entity_id":1,"skill":"lore","level":0}
+  {"entity_id":1,"skill":"swimming","level":0}
+-- abilities
+  {"entity_id":1,"name":"temper"}
+  {"entity_id":6,"name":"Marl"}
+-- items
+  {"id":1,"name":"hooded lantern","owner":1,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":2,"name":"boohook","owner":1,"loc":null,"equipped":1,"for_sale":0,"category":"weapons","value":1500,"tier":2}
+  {"id":3,"name":"tinderbox","owner":1,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":4,"name":"whetstone","owner":1,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":5,"name":"hemp line","owner":1,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":6,"name":"tarred canvas bag","owner":null,"loc":2,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":7,"name":"boathook","owner":null,"loc":2,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":8,"name":"Pilot's Log","owner":5,"loc":null,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":9,"name":"Iron Spikes","owner":null,"loc":4,"equipped":0,"for_sale":0,"category":"tools","value":36,"tier":0}
+-- money
+  {"id":0,"owner_kind":"world","owner_id":null,"name":"World","balance":-7050}
+  {"id":1,"owner_kind":"entity","owner_id":1,"name":"Purse","balance":111}
+  {"id":2,"owner_kind":"entity","owner_id":4,"name":"Purse","balance":3501}
+  {"id":3,"owner_kind":"entity","owner_id":5,"name":"Purse","balance":3438}
+-- ledger
+  {"turn":"","from_acct":0,"to_acct":1,"amount":111,"memo":"starting money"}
+  {"turn":"","from_acct":0,"to_acct":2,"amount":3501,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":3,"amount":3438,"memo":"till"}
+-- rolls
+-- checkpoints
+-- journal by turn
+  {"turn":"fa27b09e-04d7-4cc2-b95c-92a8ba6ca3e7","variant":"830cc4c7c08393c1","changes":2}

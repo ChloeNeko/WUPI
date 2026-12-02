@@ -45,3 +45,12 @@ vite.config.d.ts
 
 # SillyTavern plugin kept as a feature reference
 example/
+
+# Zipped copies of engine/ taken before big changes; git history keeps the same thing.
+engine/*.zip
+# World saves copied out of playtests (binary, several MB each).
+engine/playtest/**/*.db
+engine/playtest/**/*.db-shm
+engine/playtest/**/*.db-wal
+# Old system switches file. Nothing reads it: the switches live in Settings > Systems.
+systems.json

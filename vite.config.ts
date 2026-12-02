@@ -41,7 +41,8 @@ export default defineConfig(() => ({
       : undefined,
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+      // Session logs are written all the time while WUPI runs.
+      ignored: ["**/src-tauri/**", "**/logs/**"],
     },
   },
 }));

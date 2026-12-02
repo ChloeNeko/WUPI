@@ -1,0 +1,152 @@
+-- clock
+  {"minutes":"3949"}
+-- locations
+  {"id":1,"parent":null,"kind":"settlement","name":"Emberfen","built":1,"danger":2}
+  {"id":2,"parent":1,"kind":"dock","name":"Timber Quay","built":1,"danger":2}
+  {"id":3,"parent":1,"kind":"market","name":"Fishgate Market","built":1,"danger":2}
+  {"id":4,"parent":1,"kind":"landmark","name":"The Weir","built":1,"danger":2}
+  {"id":5,"parent":null,"kind":"settlement","name":"Eel House","built":1,"danger":1}
+  {"id":6,"parent":null,"kind":"landmark","name":"The Weir Watch","built":1,"danger":1}
+  {"id":7,"parent":null,"kind":"settlement","name":"Marram Cross","built":1,"danger":2}
+  {"id":8,"parent":null,"kind":"landmark","name":"The King's Causeway","built":1,"danger":1}
+  {"id":9,"parent":null,"kind":"waypoint","name":"The swamp between The King's Causeway and Marram Cross","built":1,"danger":3}
+  {"id":10,"parent":null,"kind":"landmark","name":"Sunken Abbey","built":0,"danger":5}
+  {"id":11,"parent":null,"kind":"wilds","name":"Grelt Fen","built":1,"danger":4}
+  {"id":12,"parent":null,"kind":"waypoint","name":"The swamp between Grelt Fen and Sunken Abbey","built":1,"danger":5}
+  {"id":13,"parent":11,"kind":"wilds","name":"The Silt Flats","built":0,"danger":6}
+-- routes
+  {"id":1,"a":2,"b":3,"terrain":"road","km":0.2,"concealment":0}
+  {"id":2,"a":2,"b":4,"terrain":"road","km":1,"concealment":0}
+  {"id":3,"a":1,"b":4,"terrain":"trail","km":0.5,"concealment":0}
+  {"id":4,"a":4,"b":6,"terrain":"trail","km":0.5,"concealment":0}
+  {"id":5,"a":6,"b":5,"terrain":"trail","km":0.5,"concealment":0}
+  {"id":6,"a":5,"b":8,"terrain":"road","km":5,"concealment":0}
+  {"id":7,"a":8,"b":7,"terrain":"swamp","km":30,"concealment":0}
+  {"id":8,"a":9,"b":8,"terrain":"swamp","km":15,"concealment":0}
+  {"id":9,"a":9,"b":7,"terrain":"swamp","km":15,"concealment":0}
+  {"id":10,"a":4,"b":11,"terrain":"swamp","km":4,"concealment":0}
+  {"id":11,"a":11,"b":10,"terrain":"swamp","km":3,"concealment":0}
+  {"id":12,"a":12,"b":11,"terrain":"swamp","km":1.5,"concealment":0}
+  {"id":13,"a":12,"b":10,"terrain":"swamp","km":1.5,"concealment":0}
+  {"id":14,"a":11,"b":13,"terrain":"door","km":0.01,"concealment":0}
+-- entities
+  {"id":1,"kind":"fallen","name":"Odile Ferrow","loc":12,"tier":3,"health":0,"alive":0,"hostile":0,"aware":0,"count":1}
+  {"id":2,"kind":"npc","name":"Barge Master","loc":2,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":3,"kind":"npc","name":"Bram Lowery","loc":3,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":4,"kind":"npc","name":"Mina","loc":3,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":5,"kind":"npc","name":"Clerk from House Vellum","loc":3,"tier":3,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":6,"kind":"group","name":"weir watch","loc":3,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":2}
+  {"id":7,"kind":"npc","name":"Bramley","loc":5,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":8,"kind":"npc","name":"Maren","loc":5,"tier":3,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":9,"kind":"npc","name":"Silt-eye","loc":5,"tier":2,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+  {"id":10,"kind":"npc","name":"Old Gallow","loc":5,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":11,"kind":"npc","name":"Mace","loc":4,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":12,"kind":"npc","name":"Weary peat barge captain","loc":4,"tier":3,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":13,"kind":"npc","name":"Elspeth","loc":4,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":14,"kind":"npc","name":"Bram","loc":6,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":15,"kind":"npc","name":"Miri","loc":6,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":16,"kind":"group","name":"Bramley and his kin","loc":7,"tier":4,"health":100,"alive":1,"hostile":0,"aware":0,"count":4}
+  {"id":17,"kind":"npc","name":"clerk","loc":1,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":18,"kind":"group","name":"The swamp between Grelt Fen and Sunken Abbey","loc":12,"tier":7,"health":100,"alive":1,"hostile":1,"aware":1,"count":4}
+  {"id":19,"kind":"npc","name":"Bram","loc":8,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":20,"kind":"npc","name":"Traveling salt-merchant","loc":8,"tier":3,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":21,"kind":"npc","name":"Bramley","loc":7,"tier":3,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":22,"kind":"npc","name":"Mallow","loc":7,"tier":4,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":23,"kind":"npc","name":"Gwenna","loc":7,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":24,"kind":"npc","name":"Bram Low","loc":11,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":25,"kind":"player","name":"Odile Ferrow","loc":null,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+-- vendors
+  {"entity_id":3,"trades":"[\"food\",\"animals\"]"}
+  {"entity_id":5,"trades":"[\"service\"]"}
+  {"entity_id":7,"trades":"[\"service\"]"}
+  {"entity_id":10,"trades":"[\"materials\"]"}
+  {"entity_id":12,"trades":"[\"materials\"]"}
+  {"entity_id":14,"trades":"[\"food\",\"service\"]"}
+  {"entity_id":19,"trades":"[\"materials\"]"}
+  {"entity_id":20,"trades":"[\"food\",\"luxury\"]"}
+  {"entity_id":21,"trades":"[\"service\"]"}
+  {"entity_id":22,"trades":"[\"materials\"]"}
+  {"entity_id":24,"trades":"[\"materials\"]"}
+-- skills
+  {"entity_id":1,"skill":"melee","level":0}
+  {"entity_id":1,"skill":"perception","level":0}
+  {"entity_id":1,"skill":"persuasion","level":0}
+  {"entity_id":1,"skill":"deception","level":0}
+  {"entity_id":1,"skill":"survival","level":0}
+  {"entity_id":1,"skill":"swimming","level":0}
+  {"entity_id":1,"skill":"athletics","level":0}
+-- abilities
+-- items
+  {"id":1,"name":"pole axe","owner":null,"loc":12,"equipped":0,"for_sale":0,"category":"weapons","value":1500,"tier":2}
+  {"id":2,"name":"satchel","owner":null,"loc":12,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":3,"name":"ink and reed pens","owner":null,"loc":12,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":4,"name":"knotted cord","owner":null,"loc":12,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":5,"name":"tinderbox","owner":null,"loc":12,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":6,"name":"tin cup","owner":null,"loc":12,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":7,"name":"bedroll","owner":null,"loc":12,"equipped":0,"for_sale":0,"category":"clothing","value":150,"tier":0}
+  {"id":8,"name":"kerchief","owner":null,"loc":12,"equipped":0,"for_sale":0,"category":"clothing","value":150,"tier":0}
+  {"id":9,"name":"Peat Ash","owner":null,"loc":2,"equipped":0,"for_sale":0,"category":"materials","value":18,"tier":0}
+  {"id":10,"name":"Dried Eel","owner":null,"loc":2,"equipped":0,"for_sale":0,"category":"food","value":8,"tier":0}
+  {"id":11,"name":"Fresh Eel","owner":3,"loc":null,"equipped":0,"for_sale":1,"category":"food","value":8,"tier":0}
+  {"id":12,"name":"Peat Ash","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"materials","value":18,"tier":0}
+  {"id":13,"name":"Salted Fish","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":14,"name":"Woolen Cloak","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"clothing","value":150,"tier":0}
+  {"id":15,"name":"Guild Ledger","owner":7,"loc":null,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":16,"name":"Dried Eel Strips","owner":null,"loc":5,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":17,"name":"Heavy Iron Key","owner":8,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":18,"name":"iron gate key","owner":null,"loc":4,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":19,"name":"dried eel strips","owner":13,"loc":null,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":20,"name":"heavy hemp rope","owner":12,"loc":null,"equipped":0,"for_sale":1,"category":"tools","value":120,"tier":0}
+  {"id":21,"name":"dried eel strips","owner":null,"loc":6,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":22,"name":"oil lantern","owner":null,"loc":6,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":24,"name":"dried eel","owner":null,"loc":8,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":25,"name":"salt pouch","owner":20,"loc":null,"equipped":0,"for_sale":1,"category":"materials","value":60,"tier":0}
+  {"id":26,"name":"sturdy walking staff","owner":null,"loc":8,"equipped":0,"for_sale":0,"category":"tools","value":36,"tier":0}
+  {"id":27,"name":"Woolen Bolt","owner":null,"loc":7,"equipped":0,"for_sale":0,"category":"materials","value":60,"tier":0}
+  {"id":28,"name":"Charter Bank Token","owner":null,"loc":7,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":29,"name":"Spiced Ale","owner":null,"loc":7,"equipped":0,"for_sale":0,"category":"drink","value":1,"tier":0}
+  {"id":30,"name":"Odile Ferrow's coins","owner":null,"loc":12,"equipped":0,"for_sale":0,"category":"coins","value":341,"tier":0}
+  {"id":31,"name":"Peat brick","owner":null,"loc":11,"equipped":0,"for_sale":0,"category":"materials","value":18,"tier":0}
+  {"id":32,"name":"Iron trowel","owner":24,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":36,"tier":0}
+-- money
+  {"id":0,"owner_kind":"world","owner_id":null,"name":"World","balance":-68548}
+  {"id":1,"owner_kind":"entity","owner_id":1,"name":"Purse","balance":0}
+  {"id":2,"owner_kind":"entity","owner_id":3,"name":"Purse","balance":2568}
+  {"id":3,"owner_kind":"entity","owner_id":5,"name":"Purse","balance":3809}
+  {"id":4,"owner_kind":"entity","owner_id":7,"name":"Purse","balance":2952}
+  {"id":5,"owner_kind":"entity","owner_id":10,"name":"Purse","balance":2131}
+  {"id":6,"owner_kind":"entity","owner_id":8,"name":"Purse","balance":1}
+  {"id":7,"owner_kind":"entity","owner_id":12,"name":"Purse","balance":3708}
+  {"id":8,"owner_kind":"entity","owner_id":14,"name":"Purse","balance":610}
+  {"id":9,"owner_kind":"entity","owner_id":17,"name":"Purse","balance":0}
+  {"id":10,"owner_kind":"entity","owner_id":19,"name":"Purse","balance":727}
+  {"id":11,"owner_kind":"entity","owner_id":20,"name":"Purse","balance":791}
+  {"id":12,"owner_kind":"entity","owner_id":21,"name":"Purse","balance":21627}
+  {"id":13,"owner_kind":"entity","owner_id":22,"name":"Purse","balance":28826}
+  {"id":14,"owner_kind":"entity","owner_id":24,"name":"Purse","balance":798}
+-- ledger
+  {"turn":"","from_acct":0,"to_acct":1,"amount":15,"memo":"starting money"}
+  {"turn":"","from_acct":0,"to_acct":2,"amount":2568,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":3,"amount":3809,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":4,"amount":2952,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":5,"amount":2445,"memo":"till"}
+  {"turn":"5d8a8138-398d-424e-8ba8-5087868ced23","from_acct":1,"to_acct":6,"amount":1,"memo":"given"}
+  {"turn":"e27f3eef-9a5a-45bd-a9df-1655631b386c","from_acct":5,"to_acct":1,"amount":1,"memo":"paid"}
+  {"turn":"61427156-0ba4-438d-871d-85eb6aea25be","from_acct":0,"to_acct":1,"amount":10,"memo":"day wages as a laborer"}
+  {"turn":"c95b1a4b-6687-4172-b63d-854503bdaef4","from_acct":5,"to_acct":1,"amount":10,"memo":"paid"}
+  {"turn":"e9adf896-d896-4d9e-96d8-2810558a8146","from_acct":5,"to_acct":1,"amount":300,"memo":"paid"}
+  {"turn":"0dc4a05f-ea0b-4d53-925b-1083512c81f6","from_acct":5,"to_acct":1,"amount":3,"memo":"paid"}
+  {"turn":"","from_acct":0,"to_acct":7,"amount":3708,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":8,"amount":610,"memo":"till"}
+  {"turn":"03697ade-1a9f-4f24-a79a-7a80135e7bb7","from_acct":0,"to_acct":1,"amount":3,"memo":"day wages as a laborer"}
+  {"turn":"","from_acct":0,"to_acct":10,"amount":727,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":11,"amount":791,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":12,"amount":21627,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":13,"amount":28826,"memo":"till"}
+  {"turn":"7c1ac6c5-7c5e-417f-bb4c-ea8a5f2f3aee","from_acct":1,"to_acct":0,"amount":341,"memo":"left on the body"}
+  {"turn":"","from_acct":0,"to_acct":14,"amount":798,"memo":"till"}
+-- rolls
+-- checkpoints
+-- journal by turn
+
+--stderr--

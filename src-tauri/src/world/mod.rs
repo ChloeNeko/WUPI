@@ -8,19 +8,37 @@
 // once their prompts exist. Until then parts of it are only exercised by the tests.
 #![allow(dead_code)]
 
+pub mod assist;
+pub mod body;
 pub mod build;
 pub mod clock;
+pub mod crafting;
 pub mod delta;
+pub mod developer;
+pub mod disguise;
 pub mod economy;
+pub mod effects;
+pub mod errands;
+pub mod events;
 pub mod fog;
+pub mod growth;
+pub mod holdings;
+pub mod knowledge;
 pub mod legacy;
 pub mod map;
 pub mod memory;
+pub mod minds;
+pub mod party;
 pub mod referee;
 pub mod resolve;
+pub mod scenario;
 pub mod sim;
 pub mod speech;
+pub mod tactics;
+pub mod threads;
 pub mod undo;
+pub mod words;
+pub mod work;
 
 use std::path::Path;
 
@@ -29,7 +47,16 @@ use rusqlite::{params, Connection, OptionalExtension};
 const SCHEMA: &str = include_str!("schema.sql");
 /// Bump when the schema changes; the schema is written with IF NOT EXISTS so it reapplies safely,
 /// and the undo triggers are rebuilt to match the new columns.
-const VERSION: i64 = 4;
+// v5: the Codex search index (new tables only, made by the schema).
+// v6: NPC minds: hidden feelings, intent, memories of the player.
+// v7: facts, beliefs, hearsay, wanted; minds can be deceiving.
+// v8: bodies heal: tended wounds, fractional healing and rest.
+// v9: skills grow (ranks and practice), hardship, abilities with kind, fuel and power.
+// v10: threads (new table only, made by the schema).
+// v11: party, errands, jobs; holdings are run (level, policy, reputation, tenants).
+// v12: effects; threads know who owes them; fight plans.
+// v13: what's left on the dead is marked, for scavengers.
+const VERSION: i64 = 13;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -43,7 +70,17 @@ pub struct World {
     pub turn: String,
 }
 
+/// True for SQLite's "the file is busy" refusals, which are worth trying again a moment later.
+pub fn is_busy(e: &str) -> bool {
+    e.contains("database is locked") || e.contains("database table is locked")
+}
+
 impl World {
+    /// A write transaction holding the write lock from its first statement (BEGIN IMMEDIATE).
+    pub(crate) fn tx(&self) -> Result<rusqlite::Transaction<'_>> {
+        rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate).map_err(err)
+    }
+
     pub fn open(path: &Path) -> Result<World> {
         memory::register_vec();
         if let Some(dir) = path.parent() {
@@ -59,8 +96,13 @@ impl World {
     }
 
     fn init(db: Connection) -> Result<World> {
-        // Recursive triggers make INSERT OR REPLACE journal the row it replaces.
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON;")
+        // Recursive triggers make INSERT OR REPLACE journal the row it replaces. A writer that
+        // finds the file busy (another program reading the save, a New Life copying it) waits up
+        // to 10 s instead of failing on the spot ("memory index failed: database is locked").
+        // Every multi-statement write takes the write lock up front (`World::tx`), so the wait
+        // always applies: a transaction that read first and wrote second could be refused
+        // outright, with no wait at all, when the file changed in between.
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON; PRAGMA busy_timeout=10000;")
             .map_err(err)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(err)?;
         if version < VERSION {
@@ -87,6 +129,65 @@ impl World {
                     "ALTER TABLE items ADD COLUMN for_sale INTEGER NOT NULL DEFAULT 0",
                     "ALTER TABLE items ADD COLUMN detail TEXT NOT NULL DEFAULT ''",
                 ]);
+            }
+            if version > 0 && version < 6 {
+                // v6: NPC minds.
+                alters.extend([
+                    "ALTER TABLE npc_minds ADD COLUMN trust INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE npc_minds ADD COLUMN affection INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE npc_minds ADD COLUMN fear INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE npc_minds ADD COLUMN intent TEXT NOT NULL DEFAULT ''",
+                ]);
+            }
+            if version > 0 && version < 7 {
+                // v7: knowledge (new tables come from the schema).
+                alters.push("ALTER TABLE npc_minds ADD COLUMN deceiving INTEGER NOT NULL DEFAULT 0");
+            }
+            if version > 0 && version < 8 {
+                // v8: bodies heal.
+                alters.extend([
+                    "ALTER TABLE entities ADD COLUMN tended INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE entities ADD COLUMN heal_carry REAL NOT NULL DEFAULT 0",
+                    "ALTER TABLE entities ADD COLUMN rest_carry REAL NOT NULL DEFAULT 0",
+                ]);
+            }
+            if version > 0 && version < 9 {
+                // v9: growth. Old strong and weak skills become skilled and untrained.
+                alters.extend([
+                    "ALTER TABLE skills ADD COLUMN rank INTEGER NOT NULL DEFAULT 1",
+                    "ALTER TABLE skills ADD COLUMN practice REAL NOT NULL DEFAULT 0",
+                    "ALTER TABLE skills ADD COLUMN practice_day INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE skills ADD COLUMN field_today REAL NOT NULL DEFAULT 0",
+                    "ALTER TABLE skills ADD COLUMN trained_today REAL NOT NULL DEFAULT 0",
+                    "UPDATE skills SET rank = 3 WHERE level = 1",
+                    "UPDATE skills SET rank = 0 WHERE level = -1",
+                    "ALTER TABLE entities ADD COLUMN hardship REAL NOT NULL DEFAULT 0",
+                    "ALTER TABLE abilities ADD COLUMN kind TEXT NOT NULL DEFAULT 'other'",
+                    "ALTER TABLE abilities ADD COLUMN fuel TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE abilities ADD COLUMN power TEXT NOT NULL DEFAULT 'moderate'",
+                ]);
+            }
+            if version > 0 && version < 11 {
+                // v11: holdings are run.
+                alters.extend([
+                    "ALTER TABLE holdings ADD COLUMN level INTEGER NOT NULL DEFAULT 1",
+                    "ALTER TABLE holdings ADD COLUMN policy TEXT NOT NULL DEFAULT 'fair'",
+                    "ALTER TABLE holdings ADD COLUMN reputation REAL NOT NULL DEFAULT 5",
+                    "ALTER TABLE holdings ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE holdings ADD COLUMN tenant_id INTEGER REFERENCES entities(id)",
+                    "ALTER TABLE holdings ADD COLUMN rent INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE holdings ADD COLUMN recent TEXT NOT NULL DEFAULT '{}'",
+                ]);
+            }
+            if version > 0 && version < 12 {
+                alters.extend([
+                    "ALTER TABLE threads ADD COLUMN on_player INTEGER NOT NULL DEFAULT 1",
+                    "ALTER TABLE threads ADD COLUMN penalized INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE npc_minds ADD COLUMN fight TEXT NOT NULL DEFAULT ''",
+                ]);
+            }
+            if version > 0 && version < 13 {
+                alters.push("ALTER TABLE items ADD COLUMN dropped_at INTEGER");
             }
             for s in alters {
                 let _ = db.execute(s, []);

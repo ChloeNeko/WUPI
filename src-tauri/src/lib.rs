@@ -1,3 +1,10 @@
+/// Every engine line the backend prints also lands in the session log (logs.rs). Defined before
+/// the modules so it stands in for the standard one everywhere in the crate.
+macro_rules! eprintln {
+    ($($t:tt)*) => { $crate::logs::line(&::std::format!($($t)*)) };
+}
+
+mod logs;
 mod ai;
 mod world;
 
@@ -45,6 +52,26 @@ fn app_quit(app: AppHandle) {
     app.exit(0);
 }
 
+/// Settings > Storage: writes the library backup the frontend put together (cards, Player Cards,
+/// Codex and stories as JSON) to Documents\WUPI and shows the file. Returns where it went.
+#[tauri::command]
+fn app_export(app: AppHandle, name: String, json: String) -> Result<String, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = app.path().document_dir().map_err(|e| e.to_string())?.join("WUPI");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let safe: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(80).collect();
+    let path = dir.join(format!("{}.json", if safe.is_empty() { "wupi-library" } else { safe.as_str() }));
+    std::fs::write(&path, json).map_err(|e| e.to_string())?;
+    let _ = app.opener().reveal_item_in_dir(&path);
+    Ok(path.display().to_string())
+}
+
+/// The frontend's side of the session log: errors, warnings and what the player does.
+#[tauri::command]
+fn app_log(level: String, message: String) {
+    logs::line(&format!("[ui {level}] {message}"));
+}
+
 /// Finds the engine and models and starts llama.cpp in the background.
 fn start_ai(app: &AppHandle) -> ai::AiState {
     let data = match app.path().app_data_dir() {
@@ -52,7 +79,17 @@ fn start_ai(app: &AppHandle) -> ai::AiState {
         Err(e) => return ai::AiState(Err(e.to_string())),
     };
     let res = app.path().resource_dir().ok();
-    let started = ai::engine::Paths::locate(data, res).and_then(ai::Ai::start);
+    let paths = ai::engine::Paths::locate(data, res);
+    // Logs go in the WUPI folder (the one holding models\), so they're easy to find and send.
+    let root = paths
+        .as_ref()
+        .ok()
+        .and_then(|p| p.narrator_model.parent()?.parent().map(std::path::Path::to_path_buf))
+        .or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)));
+    if let Some(r) = root {
+        logs::init(&r);
+    }
+    let started = paths.and_then(ai::Ai::start);
     if let Err(e) = &started {
         eprintln!("[ai] not started: {e}");
     }
@@ -99,7 +136,17 @@ pub fn run() {
             app_sleep,
             app_restart,
             app_quit,
+            app_export,
+            app_log,
+            ai::ai_glance,
+            ai::ai_info,
+            ai::ai_clear_cache,
+            ai::ai_open_folder,
             ai::ai_status,
+            ai::ai_api_get,
+            ai::ai_api_set,
+            ai::ai_api_status,
+            ai::ai_api_check,
             ai::ai_narrate,
             ai::ai_prewarm,
             ai::ai_epilogue,
@@ -111,9 +158,15 @@ pub fn run() {
             ai::ai_author,
             ai::ai_embed,
             ai::ai_recall,
+            ai::ai_recap,
+            ai::ai_threads,
+            ai::ai_scenario,
             ai::ai_story_open,
             ai::ai_story_close,
             ai::ai_story_delete,
+            ai::wupi::ai_wupi,
+            ai::wupi::ai_wupi_tool,
+            ai::wupi::ai_wupi_help,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application");

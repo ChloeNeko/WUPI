@@ -8,6 +8,16 @@ export function smartQuotes(text: string): string {
   return text.replace(/"/g, (_q, i: number) => (i === 0 || /[\s([]/.test(text[i - 1]) ? OPEN : CLOSE));
 }
 
+/**
+ * Fills the name placeholders cards made in other apps use: {{char}} or <BOT> is the card,
+ * {{user}} or <USER> is whoever plays. Text without them comes back as it was.
+ */
+export function fillNames(text: string, char: string, user: string): string {
+  if (!text.includes("{{") && !text.includes("<")) return text;
+  const name = (who: string, found: string) => (who.toLowerCase() === "user" ? user || found : char || found);
+  return text.replace(/\{\{\s*(char|user)\s*\}\}/gi, (m, who: string) => name(who, m)).replace(/<(BOT|USER)>/g, (m, who: string) => name(who, m));
+}
+
 /** A highlighted range of a message, in character offsets. */
 export interface Mark {
   start: number;

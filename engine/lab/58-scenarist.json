@@ -1,0 +1,210 @@
+{
+  "name": "scenarist",
+  "body": {
+    "prompt": "<bos><|turn>system\nAn author wrote a scenario for an interactive story: a goal for the player, milestones, endings and a timeline of things that happen on their own. You turn their notes into conditions a game engine checks against the world, adding nothing and changing no meaning.\n\n<scenario> holds the author's sections; the card above is the story's setup.\n\n- \"goal\": the goal as the player should see it, one or two plain sentences, with no hints on how to reach it.\n- \"milestones\", in the author's order: \"name\" (short, as written), \"hidden\" (the author says the player shouldn't see it coming), \"requires\" (names of milestones that must come first, if said or plainly implied), \"not_before_day\" (a story day it can't happen before, or 0) and \"when\".\n- \"endings\": \"name\", \"kind\" (good, bad, secret or failure) and \"when\".\n- \"timeline\": \"day\" (Day 1 is the first), \"hour\" (0 when none is given), \"place\" (the place's name as written, or empty for everywhere or far away) and \"what\" (one or two plain sentences, as people there would see it).\n\n\"when\" holds when all its conditions do. Each condition has \"kind\", \"subject\" and \"value\" (0 when unused):\n- has_item: the player character carries something whose name includes \"subject\".\n- lacks: the player character carries nothing whose name includes \"subject\".\n- dead, alive: the one named \"subject\" is dead, or alive.\n- at: the player character is at or inside the place named \"subject\".\n- trusts: the person named \"subject\" trusts the player character at least \"value\", from -10 to 10, where 3 is a little and 6 a lot.\n- knows_place: the player character has found or heard of the place named \"subject\".\n- day: it is at least story day \"value\".\n- before_day: it is still before story day \"value\".\n- thread_done: something the player set out to do, matching \"subject\", is done.\n- milestone: the milestone named \"subject\" is reached.\nAn ending the author says can come about in more than one way is listed once for each way, under the same name. Use names exactly as written. Choose the kinds that match what actually happens in the world: holding something is has_item, being somewhere is at, someone's fate is dead or alive. thread_done is only for a task the player takes on in the story. An earlier milestone belongs in \"requires\", never alone in \"when\". When a milestone or ending can't be expressed faithfully, use the closest conditions that can't come true by accident and aren't already true at the start.\n\nOutput compact single-line JSON.\n\n<world name=\"Harrowmere\">\nHarrowmere is a rain soaked harbor town on a cold northern coast, in an age of sail, lanterns and swords. Its fishing fleet is dying and its docks belong to whoever pays the harbormaster. Lately ships have gone missing on calm nights. The town watch is small, underpaid and drinks at the Drowned Lantern. Above the harbor sits the old customs house, closed for years. The truth nobody in town knows: Harbormaster Edric Vane sells false manifests to a smuggling crew who sink ships for the insurance and keep the cargo in the flooded cellars beneath the customs house.\n</world>\n<player name=\"Wren\">\nWren Ashby, a courier in her late twenties who lost her guild license after a package went missing on her watch. Quick, observant, good with locks and better at lying than she'd admit. Carries a short knife, a set of lockpicks, a worn oilskin coat and very little money. Wants to clear her name.\n</player>\n<turn|>\n<|turn>user\n<scenario>\nGoal: Find out who is sinking the ships and stop them.\nMilestones:\n- Get hold of the harbormaster's manifests.\n- Expose him to the council (secret until then).\nEndings:\n- Good: the harbormaster is arrested or dead and the sinkings stop.\n- Failure: a fourth ship goes down.\nTimeline:\n- Day 4, evening: a fourth ship sinks in calm water.\n</scenario><turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+    "id_slot": 3,
+    "cache_prompt": true,
+    "n_predict": 1500,
+    "stop": [
+      "<turn|>",
+      "<|turn>"
+    ],
+    "repeat_penalty": 1.0,
+    "presence_penalty": 0.0,
+    "frequency_penalty": 0.0,
+    "seed": 1548089880,
+    "temperature": 0.20000000298023224,
+    "top_k": 64,
+    "top_p": 1.0,
+    "min_p": 0.05,
+    "dry_multiplier": 0.0,
+    "json_schema": {
+      "type": "object",
+      "properties": {
+        "goal": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "milestones": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "hidden": {
+                "type": "boolean"
+              },
+              "requires": {
+                "type": "array",
+                "maxItems": 3,
+                "items": {
+                  "type": "string",
+                  "maxLength": 80
+                }
+              },
+              "not_before_day": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000
+              },
+              "when": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "has_item",
+                        "lacks",
+                        "dead",
+                        "alive",
+                        "at",
+                        "trusts",
+                        "knows_place",
+                        "day",
+                        "before_day",
+                        "thread_done",
+                        "milestone"
+                      ]
+                    },
+                    "subject": {
+                      "type": "string",
+                      "maxLength": 80
+                    },
+                    "value": {
+                      "type": "integer",
+                      "minimum": -10,
+                      "maximum": 1000
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "subject",
+                    "value"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "name",
+              "hidden",
+              "requires",
+              "not_before_day",
+              "when"
+            ]
+          }
+        },
+        "endings": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "kind": {
+                "enum": [
+                  "good",
+                  "bad",
+                  "secret",
+                  "failure"
+                ]
+              },
+              "when": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "has_item",
+                        "lacks",
+                        "dead",
+                        "alive",
+                        "at",
+                        "trusts",
+                        "knows_place",
+                        "day",
+                        "before_day",
+                        "thread_done",
+                        "milestone"
+                      ]
+                    },
+                    "subject": {
+                      "type": "string",
+                      "maxLength": 80
+                    },
+                    "value": {
+                      "type": "integer",
+                      "minimum": -10,
+                      "maximum": 1000
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "subject",
+                    "value"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "when"
+            ]
+          }
+        },
+        "timeline": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "properties": {
+              "day": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              },
+              "hour": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 23
+              },
+              "place": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "what": {
+                "type": "string",
+                "maxLength": 300
+              }
+            },
+            "required": [
+              "day",
+              "hour",
+              "place",
+              "what"
+            ]
+          }
+        }
+      },
+      "required": [
+        "goal",
+        "milestones",
+        "endings",
+        "timeline"
+      ]
+    }
+  }
+}

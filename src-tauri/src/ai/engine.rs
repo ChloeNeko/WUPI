@@ -2,9 +2,10 @@
 //! - the narrator server (model.gguf): every text job, one pinned slot per job
 //! - the embedder server (embed.gguf): memory and Codex search, on the CPU to keep VRAM for the narrator
 //!
-//! Both are tied to a Windows job object, so they die with WUPI even if it crashes.
+//! Both are tied to a Windows job object, so they die with WUPI even if it crashes. Their output
+//! goes into the session log (logs.rs).
 
-use std::fs::{self, File};
+use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -16,9 +17,15 @@ use tokio::sync::watch;
 
 /// Narrator context per slot. The narrator owns slot 0 and can use all of it.
 pub const SLOT_CTX: u32 = 32768;
-/// Slots: 0 narrator, 1 interpreter, 2 tracker, 3 misc (Director, Author, Crafter, time skip),
-/// 4 Cartographer. Each keeps its own cache; an idle slot costs nothing.
-pub const SLOTS: u32 = 5;
+/// Slots: 0 narrator, 1 interpreter, 2 tracker, 3 misc (Author, Crafter, Scenarist, Developer,
+/// recap, time skip), 4 Cartographer, 5 Performer, 6 Director, 7 Archivist. Each keeps its own
+/// cache; an idle slot costs nothing. The Director and the Archivist both run after every
+/// narrator message, each with its own system turn: sharing a slot, each one threw the other's
+/// cached instructions out and read its own again from the top, every turn. Slot 8 is a second
+/// Cartographer for places built ahead: two background jobs may write at once (queue.rs), so two
+/// places are built side by side, each keeping its own conversation. Slot 9 is WUPI, the assistant:
+/// its long instructions and tool list stay cached between questions.
+pub const SLOTS: u32 = 10;
 /// Shared KV pool. The utility slots stay small, so two full slots worth is plenty.
 pub const POOL_CTX: u32 = SLOT_CTX * 2;
 
@@ -27,6 +34,11 @@ pub const SLOT_INTERPRETER: u32 = 1;
 pub const SLOT_TRACKER: u32 = 2;
 pub const SLOT_MISC: u32 = 3;
 pub const SLOT_BUILDER: u32 = 4;
+pub const SLOT_PERFORMER: u32 = 5;
+pub const SLOT_DIRECTOR: u32 = 6;
+pub const SLOT_ARCHIVIST: u32 = 7;
+pub const SLOT_BUILDER_B: u32 = 8;
+pub const SLOT_WUPI: u32 = 9;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
@@ -45,6 +57,13 @@ pub struct Server {
 }
 
 impl Server {
+    /// A server someone else started (the prompt lab's), for live tests.
+    #[cfg(test)]
+    pub fn external(port: u16) -> Server {
+        let (_tx, rx) = watch::channel(State::Ready);
+        Server { name: "external", port, state: rx, child: Arc::new(Mutex::new(None)), stopping: Arc::new(AtomicBool::new(true)) }
+    }
+
     pub fn state(&self) -> State {
         self.state.borrow().clone()
     }
@@ -85,6 +104,8 @@ pub struct Paths {
     pub server_exe: PathBuf,
     pub narrator_model: PathBuf,
     pub embed_model: PathBuf,
+    /// The interpreter's own adapter, when engine/train has made one (models/interpreter-lora.gguf).
+    pub interpreter_lora: Option<PathBuf>,
     /// App data: logs, saved KV caches, story bookkeeping, cached token bans.
     pub data: PathBuf,
 }
@@ -133,6 +154,7 @@ impl Paths {
             server_exe: engine,
             narrator_model: root.join("models").join("model.gguf"),
             embed_model: root.join("models").join("embed.gguf"),
+            interpreter_lora: Some(root.join("models").join("interpreter-lora.gguf")).filter(|p| p.is_file()),
             data,
         })
     }
@@ -192,6 +214,11 @@ fn narrator_args(p: &Paths, port: u16) -> Vec<String> {
         "-t".into(),
         threads().to_string(),
     ];
+    // The interpreter's adapter is loaded but applied to nothing by default: only requests that
+    // ask for it (profiles::interpreter) use it, so every other job is the plain model.
+    if let Some(l) = &p.interpreter_lora {
+        a.extend(["--lora".into(), l.display().to_string(), "--lora-init-without-apply".into()]);
+    }
     // Layers and MoE experts are placed by llama.cpp's --fit (on by default), so this adapts to any GPU.
     if std::env::var("WUPI_LLAMA_VERBOSE").is_ok() {
         a.extend(["-lv".into(), "4".into()]);
@@ -272,14 +299,31 @@ mod job {
     pub fn adopt(_child: &std::process::Child) {}
 }
 
-/// Starts the process. The log is appended to on restarts, so a crash's reason stays readable.
-fn launch(name: &str, exe: &Path, args: &[String], logs: &Path, fresh: bool) -> Result<Child, String> {
-    fs::create_dir_all(logs).map_err(|e| e.to_string())?;
-    let path = logs.join(format!("{name}.log"));
-    let log = if fresh { File::create(&path) } else { fs::OpenOptions::new().append(true).create(true).open(&path) }.map_err(|e| e.to_string())?;
-    let log2 = log.try_clone().map_err(|e| e.to_string())?;
+/// Reads one of the server's output pipes into the session log, line by line, and keeps the
+/// newest line as the reason to give if it crashes.
+fn relay(name: &'static str, pipe: impl std::io::Read + Send + 'static, last: Arc<Mutex<String>>) {
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let mut r = std::io::BufReader::new(pipe);
+        let mut buf = Vec::new();
+        while matches!(r.read_until(b'\n', &mut buf), Ok(n) if n > 0) {
+            let l = String::from_utf8_lossy(&buf).trim_end().to_string();
+            buf.clear();
+            if l.trim().is_empty() {
+                continue;
+            }
+            crate::logs::quiet(&format!("[{name} server] {l}"));
+            if let Ok(mut s) = last.lock() {
+                *s = l;
+            }
+        }
+    });
+}
+
+/// Starts the process. Its output goes to the session log (logs.rs).
+fn launch(name: &'static str, exe: &Path, args: &[String], last: &Arc<Mutex<String>>) -> Result<Child, String> {
     let mut cmd = Command::new(exe);
-    cmd.args(args).stdin(Stdio::null()).stdout(log).stderr(log2);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(dir) = exe.parent() {
         cmd.current_dir(dir);
     }
@@ -289,26 +333,46 @@ fn launch(name: &str, exe: &Path, args: &[String], logs: &Path, fresh: bool) -> 
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let child = cmd.spawn().map_err(|e| format!("could not start {name}: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("could not start {name}: {e}"))?;
     job::adopt(&child);
+    if let Some(out) = child.stdout.take() {
+        relay(name, out, last.clone());
+    }
+    if let Some(err) = child.stderr.take() {
+        relay(name, err, last.clone());
+    }
     Ok(child)
 }
 
 /// How many crashes in a row before giving up.
 const MAX_RESTARTS: u32 = 3;
 
+/// Whether the narrator server has the interpreter's adapter loaded, so its requests may ask
+/// for it. Cleared if the server crashes with it (a broken adapter, or one made for another
+/// model): it's restarted without the adapter, and the interpreter goes on with the plain model.
+pub static INTERPRETER_LORA: AtomicBool = AtomicBool::new(false);
+
+/// Takes the adapter out of a server's arguments. True when it was there.
+fn drop_lora(args: &mut Vec<String>) -> bool {
+    let Some(i) = args.iter().position(|a| a == "--lora") else { return false };
+    args.drain(i..(i + 2).min(args.len()));
+    args.retain(|a| a != "--lora-init-without-apply");
+    true
+}
+
 /// Starts a server and watches it. If it crashes (a GPU hiccup, a driver reset), it's restarted
 /// automatically, a few times, with requests waiting until it's back.
-fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16, logs: &Path) -> Result<Server, String> {
-    let child = launch(name, exe, &args, logs, true)?;
+fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result<Server, String> {
+    let last = Arc::new(Mutex::new(String::new()));
+    let child = launch(name, exe, &args, &last)?;
     let (tx, rx) = watch::channel(State::Starting);
     let child = Arc::new(Mutex::new(Some(child)));
     let stopping = Arc::new(AtomicBool::new(false));
     let server = Server { name, port, state: rx, child: child.clone(), stopping: stopping.clone() };
     let health = server.url("/health");
-    let log_path = logs.join(format!("{name}.log"));
-    let (exe, logs) = (exe.to_path_buf(), logs.to_path_buf());
+    let exe = exe.to_path_buf();
     tauri::async_runtime::spawn(async move {
+        let mut args = args;
         let http = reqwest::Client::new();
         let mut ready_since: Option<std::time::Instant> = None;
         let mut restarts = 0;
@@ -320,12 +384,15 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16, logs: &Pa
                     let _ = tx.send(State::Failed(format!("{name} stopped")));
                     return;
                 }
-                let tail = fs::read_to_string(&log_path).unwrap_or_default();
-                let why = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+                // Its pipes close as it goes; a moment lets the last line arrive.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let why = last.lock().map(|s| s.trim().to_string()).unwrap_or_default();
                 // A long healthy run earns a fresh set of restarts.
                 if ready_since.is_some_and(|t| t.elapsed() > Duration::from_secs(120)) {
                     restarts = 0;
                 }
+                // Died before it ever answered: a load failure, which an adapter can cause.
+                let never_up = ready_since.is_none();
                 ready_since = None;
                 if restarts >= MAX_RESTARTS {
                     // Out of quick restarts: report it, but keep trying slowly in the background,
@@ -345,7 +412,11 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16, logs: &Pa
                     // Backs off: crashes like this tend to come in bursts while the GPU is busy.
                     tokio::time::sleep(Duration::from_secs([3, 10, 25][(restarts - 1) as usize])).await;
                 }
-                match launch(name, &exe, &args, &logs, false) {
+                if never_up && drop_lora(&mut args) {
+                    INTERPRETER_LORA.store(false, Ordering::SeqCst);
+                    eprintln!("[ai] {name} crashed with the interpreter's adapter loaded; starting it without the adapter");
+                }
+                match launch(name, &exe, &args, &last) {
                     Ok(c) => {
                         if let Ok(mut slot) = child.lock() {
                             *slot = Some(c);
@@ -378,18 +449,35 @@ pub struct Engine {
 
 impl Engine {
     pub fn start(p: &Paths) -> Result<Engine, String> {
-        for d in [p.kv_dir(), p.stories_dir(), p.logs_dir()] {
+        for d in [p.kv_dir(), p.stories_dir()] {
             fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         let np = free_port()?;
-        let narrator = spawn("narrator", &p.server_exe, narrator_args(p, np), np, &p.logs_dir())?;
+        INTERPRETER_LORA.store(p.interpreter_lora.is_some(), Ordering::SeqCst);
+        if let Some(l) = &p.interpreter_lora {
+            eprintln!("[ai] the interpreter's adapter is loaded: {}", l.display());
+        }
+        let narrator = spawn("narrator", &p.server_exe, narrator_args(p, np), np)?;
         let ep = free_port()?;
-        let embedder = spawn("embedder", &p.server_exe, embed_args(p, ep), ep, &p.logs_dir())?;
+        let embedder = spawn("embedder", &p.server_exe, embed_args(p, ep), ep)?;
         Ok(Engine { narrator, embedder })
     }
 
     pub fn stop(&self) {
         self.narrator.kill();
         self.embedder.kill();
+    }
+}
+
+#[cfg(test)]
+mod lora_tests {
+    use super::*;
+
+    #[test]
+    fn the_adapter_comes_out_of_the_arguments_cleanly() {
+        let mut a: Vec<String> = ["-m", "model.gguf", "--lora", "lora.gguf", "--lora-init-without-apply", "-t", "8"].iter().map(|s| s.to_string()).collect();
+        assert!(drop_lora(&mut a));
+        assert_eq!(a, ["-m", "model.gguf", "-t", "8"]);
+        assert!(!drop_lora(&mut a), "nothing left to take out");
     }
 }

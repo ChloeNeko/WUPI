@@ -1,0 +1,272 @@
+{
+  "name": "interpreter-implied-pay-here",
+  "body": {
+    "prompt": "<bos><|turn>system\nYou turn a player's turn in an interactive story into actions for the game engine. You report what they attempt; the engine decides how it goes.\n\nThe turns before the real one are solved turns from other stories, there to show what a good answer looks like: their ids, names and places belong to them alone.\n\n<state> is what the player character perceives and has, by id. <story> is recent context, already resolved: nothing in it is attempted again. <player> is this turn. <second_look>, when present, asks again about one thing the engine noticed in the words: answer by what the player really wrote, and leave it out when they don't do it. <said>, when present, is what they say aloud this turn, there only to show a purchase, sale, payment or hire they ask for: asking for food, drink, a bed or anything sold here is a buy, however it's worded, and asking only a price is not. Words alone are no other deed.\n\n\"goes\": \"leaves\" when this turn takes the player character out of where they are, through one of \"exits\" or on a trip anywhere, near or far; \"stays\" when all of it happens here. Moving about inside this place stays. A place named that isn't here is elsewhere, listed in <state> or not: going there, or doing something there, leaves.\n\"actions\": what they attempt, here or where they're going, in their order, at most 4. Empty when going is all they do. Any of them done at a place that isn't here also puts that place in \"travel\".\nEach action has:\n- \"kind\": one of the kinds below.\n- \"target\": the id in <state> it's aimed at, or null.\n- \"target_name\": only when \"target\" is null, the name used for what it's aimed at; otherwise null.\n- \"with\": the id of the item in \"carrying\" or the ability in \"abilities\" used, or null. Nothing lying here or on sale is theirs to use yet.\n- \"how\": the method in under 10 words, in the player's terms, or empty.\n- \"edge\": advantages the words claim, from surprise, hidden, high_ground, cover, flanking, darkness, distraction, help, preparation, terrain. The engine checks which are real.\n- \"by\": the id from \"companions\" of a companion who does it here instead of the player character, or null.\n\nKinds:\n- attack. defend: shields \"target\". flee.\n- move: through one of \"exits\". sneak. hide. climb. jump. swim. force: by strength.\n- look. search: for anything hidden. study: recalls, reads or works something out. track.\n- talk: asks nothing of anyone. persuade: honestly. deceive: any lie or bluff. intimidate: any threat. bargain: a deal or a price. Trying to get someone to do, give, allow or believe something is never talk.\n- take. drop. give: an item as \"with\", or money to \"target\" with the amount and coin in \"how\". equip, unequip: gear, or drawing and putting away a weapon. steal. pick: a lock or a trap.\n- buy: \"target\" from \"for_sale\", or \"target_name\" for anything else. sell: \"with\" to \"target\".\n- use: an item no other kind covers, eating and drinking included; \"target\" is who takes it. craft: \"how\" says what and how well; \"with\" is a thing being repaired. treat: wounds or illness.\n- ability: \"with\" is the ability. disguise: \"how\" says who they pass as, or that they take it off.\n- rest, wait: \"how\" says whether it's sleep and for how long, when said. train: \"how\" names the skill and how long; \"with\" is an ability trained; \"target\" is a teacher.\n- recruit: asks \"target\" along, unpaid. hire: pays \"target\" to come along, to work at the player character's place, or for a task; \"how\" says what for. Looking for someone here to take on is a hire with no \"target\", \"how\" saying who they want. send: sends \"target\" off on a task elsewhere; \"how\" says the task, where and how long; \"with\" is an item handed over for it. order: \"how\" says wait or follow. dismiss.\n- acquire: buys or rents, as \"how\" says, property, a business, land or a town. manage: runs what they own; \"how\" says what they do. work: a job for pay; \"how\" says the work and how long.\n- other: anything else meaningful; \"how\" says what.\n\n\"travel\": null, or when they head for a place that isn't one of \"exits\", near or far, or do something at one. \"places\" lists the places elsewhere they know of, each with the town it's in. \"to\" is the id of the place from \"places\" when it's there, else null; \"to_name\" is the name they use, only when \"to\" is null, else null; \"method\" is walk, ride, cart, ship, fly or teleport.\n\"recall\": up to 4 short search terms for earlier people, places or events the turn refers to that aren't in <state>. Usually empty.\n\"mood\": calm, focused, determined, joyful, hopeful, afraid, shaken, furious, grieving, desperate, protective, or none. Only a feeling the player's own words name or plainly show; an action alone shows none. Usually none.\n\n- Only what the player wrote. Add no steps and don't split one action into several.\n- Small gestures with no stakes aren't actions. A turn with nothing meaningful is wait.\n- Moving about within this place belongs to the action it serves. Going to another place, however close, is a move or \"travel\", and so is doing something at a place that isn't here: going there, then the action.\n- When the player writes that their character speaks without giving the words, that is a talking kind with the gist in \"how\". Plans and intentions are not speech.\n- Attempts count, not results.\n\nOutput compact single-line JSON.<turn|>\n<|turn>user\n<state>\n{\"here\":[901,\"The Gull's Rest\"],\"exits\":[[902,\"Quay Street\"]],\"people\":[[903,\"Hesk\",\"neutral\"]],\"items_here\":[],\"features\":[],\"carrying\":[[904,\"sealskin bag\",1,false],[905,\"copper coins\",1,false]],\"for_sale\":[],\"abilities\":[],\"places\":[[906,\"The Half Tide\",\"Marrowick\"],[907,\"Fenford\",\"Fenford\"]],\"companions\":[],\"in_combat\":false}\n</state>\n<story>\nThe rain eases off as the last boats tie up along the quay.\n</story>\n<player>\nI shoulder my sealskin bag and push into the Half Tide for a hot meal.\n</player><turn|>\n<|turn>model\n<|channel>thought\n<channel|>{\"goes\":\"leaves\",\"actions\":[{\"kind\":\"buy\",\"target\":null,\"target_name\":\"hot meal\",\"with\":null,\"how\":\"\",\"edge\":[],\"by\":null}],\"travel\":{\"to\":906,\"to_name\":null,\"method\":\"walk\"},\"recall\":[],\"mood\":\"none\"}<turn|>\n<|turn>user\n<state>\n{\"here\":[911,\"Half Tide Loft\"],\"exits\":[[912,\"Taproom Stair\"]],\"people\":[],\"items_here\":[],\"features\":[[913,\"row of straw bunks\"]],\"carrying\":[[914,\"sealskin bag\",1,false]],\"for_sale\":[],\"abilities\":[],\"places\":[],\"companions\":[],\"in_combat\":false}\n</state>\n<story>\nThe loft smells of tar and wet wool. Two of the bunks are already snoring.\n</story>\n<player>\nI climb into the bunk I paid for, pull the blanket up and sleep until morning.\n</player><turn|>\n<|turn>model\n<|channel>thought\n<channel|>{\"goes\":\"stays\",\"actions\":[{\"kind\":\"rest\",\"target\":null,\"target_name\":null,\"with\":null,\"how\":\"sleep until morning\",\"edge\":[],\"by\":null}],\"travel\":null,\"recall\":[],\"mood\":\"none\"}<turn|>\n<|turn>user\n<state>\n{\"here\":[921,\"Coach Yard\"],\"exits\":[[922,\"Mill Lane\"]],\"people\":[[924,\"Stable boy\",\"neutral\"]],\"items_here\":[[923,\"water trough\"]],\"features\":[],\"carrying\":[],\"for_sale\":[],\"abilities\":[],\"places\":[],\"companions\":[],\"in_combat\":false}\n</state>\n<story>\nThe wagon rolls to a stop in the coach yard.\n</story>\n<player>\nI hop down off the wagon, stretch my back and take a look around the yard.\n</player><turn|>\n<|turn>model\n<|channel>thought\n<channel|>{\"goes\":\"stays\",\"actions\":[{\"kind\":\"look\",\"target\":null,\"target_name\":null,\"with\":null,\"how\":\"\",\"edge\":[],\"by\":null}],\"travel\":null,\"recall\":[],\"mood\":\"none\"}<turn|>\n<|turn>user\n<state>\n{\"here\":[931,\"Rope Walk\"],\"exits\":[[932,\"Net Loft Steps\"]],\"people\":[[933,\"Scarred dockhand\",\"hostile\"]],\"items_here\":[],\"features\":[],\"carrying\":[[934,\"gutting knife\",1,false]],\"for_sale\":[],\"abilities\":[],\"places\":[],\"companions\":[],\"in_combat\":true}\n</state>\n<story>\nThe dockhand swings a belaying pin at your head.\n</story>\n<player>\nI duck under his swing and drive my gutting knife into his ribs.\n</player><turn|>\n<|turn>model\n<|channel>thought\n<channel|>{\"goes\":\"stays\",\"actions\":[{\"kind\":\"attack\",\"target\":933,\"target_name\":null,\"with\":934,\"how\":\"duck under, knife to the ribs\",\"edge\":[],\"by\":null}],\"travel\":null,\"recall\":[],\"mood\":\"none\"}<turn|>\n<|turn>user\n<state>\n{\"here\":[941,\"Fish Market\"],\"exits\":[[942,\"Saltgate\"]],\"people\":[[943,\"Bel\",\"neutral\"]],\"items_here\":[],\"features\":[],\"carrying\":[[946,\"copper coins\",1,false]],\"for_sale\":[[944,\"meat pie\",\"Bel\"],[945,\"smoked eel\",\"Bel\"]],\"abilities\":[],\"places\":[],\"companions\":[],\"in_combat\":false}\n</state>\n<story>\nBel's stall steams in the cold. She's shouting prices at nobody in particular.\n</story>\n<player>\nI buy a meat pie from Bel and hand over the coins.\n</player><turn|>\n<|turn>model\n<|channel>thought\n<channel|>{\"goes\":\"stays\",\"actions\":[{\"kind\":\"buy\",\"target\":944,\"target_name\":null,\"with\":null,\"how\":\"\",\"edge\":[],\"by\":null}],\"travel\":null,\"recall\":[],\"mood\":\"none\"}<turn|>\n<|turn>user\n<state>\n{\"here\":[951,\"Marrowick Square\"],\"exits\":[[952,\"Quay Street\"]],\"people\":[[953,\"Carter\",\"neutral\"]],\"items_here\":[],\"features\":[],\"carrying\":[[954,\"copper coins\",1,false]],\"for_sale\":[],\"abilities\":[],\"places\":[[955,\"Fenford\",\"Fenford\"],[956,\"The Half Tide\",\"Marrowick\"]],\"companions\":[],\"in_combat\":false}\n</state>\n<story>\nCarts are loading for the inland roads.\n</story>\n<player>\nI pay the carter for a seat and ride his cart out to Fenford.\n</player><turn|>\n<|turn>model\n<|channel>thought\n<channel|>{\"goes\":\"leaves\",\"actions\":[],\"travel\":{\"to\":955,\"to_name\":null,\"method\":\"cart\"},\"recall\":[],\"mood\":\"none\"}<turn|>\n<|turn>user\n<state>\n{\"here\":[961,\"Tar Lane\"],\"exits\":[[962,\"Marrowick Square\"]],\"people\":[],\"items_here\":[],\"features\":[],\"carrying\":[[963,\"copper coins\",1,false]],\"for_sale\":[],\"abilities\":[],\"places\":[[964,\"The Half Tide\",\"Marrowick\"]],\"companions\":[],\"in_combat\":false}\n</state>\n<story>\nGulls squabble over the gutters.\n</story>\n<player>\nI find the old boat sheds down by the water and look for anyone mending nets.\n</player><turn|>\n<|turn>model\n<|channel>thought\n<channel|>{\"goes\":\"leaves\",\"actions\":[{\"kind\":\"look\",\"target\":null,\"target_name\":\"anyone mending nets\",\"with\":null,\"how\":\"\",\"edge\":[],\"by\":null}],\"travel\":{\"to\":null,\"to_name\":\"the old boat sheds\",\"method\":\"walk\"},\"recall\":[],\"mood\":\"none\"}<turn|>\n<|turn>user\n<state>\n{\"here\":[961,\"Tar Lane\"],\"exits\":[[962,\"Marrowick Square\"]],\"people\":[],\"items_here\":[],\"features\":[],\"carrying\":[[963,\"copper coins\",1,false]],\"for_sale\":[],\"abilities\":[],\"places\":[[964,\"The Half Tide\",\"Marrowick\"]],\"companions\":[],\"in_combat\":false}\n</state>\n<story>\nA cart of empty barrels rattles past toward the river.\n</story>\n<player>\nI buy a mug of cider at the cooper's yard and drink it on the bench outside.\n</player><turn|>\n<|turn>model\n<|channel>thought\n<channel|>{\"goes\":\"leaves\",\"actions\":[{\"kind\":\"buy\",\"target\":null,\"target_name\":\"mug of cider\",\"with\":null,\"how\":\"\",\"edge\":[],\"by\":null}],\"travel\":{\"to\":null,\"to_name\":\"the cooper's yard\",\"method\":\"walk\"},\"recall\":[],\"mood\":\"none\"}<turn|>\n<|turn>user\n<state>\n{\"here\":[3,\"The Drowned Lantern\"],\"exits\":[[2,\"Harbor Street\"],[7,\"Back Alley\"]],\"people\":[[11,\"Oda\",\"wary\"],[12,\"Watchman Pell\",\"neutral\"],[13,\"Watchman Hobb\",\"neutral\"]],\"items_here\":[[50,\"ledger\"],[51,\"tallow candle\"]],\"features\":[[60,\"cellar trapdoor behind the bar\"]],\"carrying\":[[40,\"short knife\",1,false],[41,\"lockpicks\",1,false],[42,\"copper coins\",1,false]],\"for_sale\":[[70,\"bottle of dark rum\",\"Oda\"]],\"abilities\":[],\"places\":[[80,\"The Saltery\",\"Harrowmere\"],[81,\"Vellum Counting House\",\"Harrowmere\"],[82,\"Saltmarsh\",\"Saltmarsh\"]],\"companions\":[],\"in_combat\":false}\n</state>\n<story>\nHarrowmere: Rain hammers the shutters of the Drowned Lantern. You shake the water off your coat at the door, and the room gives you one long look before it goes back to its cups. Behind the bar, Oda polishes the same mug she was polishing when you left town a year ago.\n\nWren: I take a stool at the bar and slide a copper across. \"...\"\n\nHarrowmere: Oda pockets the copper without looking at it. \"...\" she says, low. \"...\" Her eyes flick toward the corner, where two of the watch are pretending not to listen. \"...\"\n\nWren: I lean in and keep my voice down. \"...\"\n</story>\n<player>\nI settle my tab with Oda and head out to Harbor Street.\n</player><turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+    "id_slot": 1,
+    "cache_prompt": true,
+    "n_predict": 300,
+    "stop": [
+      "<turn|>",
+      "<|turn>"
+    ],
+    "repeat_penalty": 1.0,
+    "presence_penalty": 0.0,
+    "frequency_penalty": 0.0,
+    "seed": 2743066686,
+    "temperature": 0.10000000149011612,
+    "top_k": 64,
+    "top_p": 1.0,
+    "min_p": 0.05,
+    "dry_multiplier": 0.0,
+    "json_schema": {
+      "type": "object",
+      "properties": {
+        "goes": {
+          "enum": [
+            "stays",
+            "leaves"
+          ]
+        },
+        "actions": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "attack",
+                  "defend",
+                  "flee",
+                  "move",
+                  "sneak",
+                  "hide",
+                  "look",
+                  "search",
+                  "talk",
+                  "persuade",
+                  "deceive",
+                  "intimidate",
+                  "bargain",
+                  "buy",
+                  "sell",
+                  "give",
+                  "take",
+                  "steal",
+                  "use",
+                  "equip",
+                  "unequip",
+                  "drop",
+                  "ability",
+                  "climb",
+                  "jump",
+                  "swim",
+                  "force",
+                  "pick",
+                  "disguise",
+                  "treat",
+                  "craft",
+                  "study",
+                  "track",
+                  "rest",
+                  "wait",
+                  "train",
+                  "recruit",
+                  "hire",
+                  "dismiss",
+                  "send",
+                  "order",
+                  "acquire",
+                  "manage",
+                  "work",
+                  "other"
+                ]
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "enum": [
+                      3,
+                      2,
+                      7,
+                      11,
+                      12,
+                      13,
+                      50,
+                      51,
+                      60,
+                      40,
+                      41,
+                      42,
+                      70
+                    ]
+                  }
+                ]
+              },
+              "target_name": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "maxLength": 60
+                  }
+                ]
+              },
+              "with": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "enum": [
+                      40,
+                      41,
+                      42
+                    ]
+                  }
+                ]
+              },
+              "how": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "edge": {
+                "type": "array",
+                "maxItems": 4,
+                "items": {
+                  "enum": [
+                    "surprise",
+                    "hidden",
+                    "high_ground",
+                    "cover",
+                    "flanking",
+                    "darkness",
+                    "distraction",
+                    "help",
+                    "preparation",
+                    "terrain"
+                  ]
+                }
+              },
+              "by": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "kind",
+              "target",
+              "target_name",
+              "with",
+              "how",
+              "edge",
+              "by"
+            ]
+          }
+        },
+        "travel": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "to": {
+                  "enum": [
+                    2,
+                    7,
+                    80,
+                    81,
+                    82
+                  ]
+                },
+                "to_name": {
+                  "type": "null"
+                },
+                "method": {
+                  "enum": [
+                    "walk",
+                    "ride",
+                    "cart",
+                    "ship",
+                    "fly",
+                    "teleport"
+                  ]
+                }
+              },
+              "required": [
+                "to",
+                "to_name",
+                "method"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "to": {
+                  "type": "null"
+                },
+                "to_name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 60
+                },
+                "method": {
+                  "enum": [
+                    "walk",
+                    "ride",
+                    "cart",
+                    "ship",
+                    "fly",
+                    "teleport"
+                  ]
+                }
+              },
+              "required": [
+                "to",
+                "to_name",
+                "method"
+              ]
+            }
+          ]
+        },
+        "recall": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "maxLength": 40
+          }
+        },
+        "mood": {
+          "enum": [
+            "calm",
+            "focused",
+            "determined",
+            "joyful",
+            "hopeful",
+            "afraid",
+            "shaken",
+            "furious",
+            "grieving",
+            "desperate",
+            "protective",
+            "none"
+          ]
+        }
+      },
+      "required": [
+        "goes",
+        "actions",
+        "travel",
+        "recall",
+        "mood"
+      ]
+    }
+  }
+}

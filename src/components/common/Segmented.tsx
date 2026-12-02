@@ -4,6 +4,8 @@ export interface SegmentOption<T extends string> {
   id: T;
   label: string;
   color?: string;
+  /** Grayed out and can't be picked. */
+  disabled?: boolean;
 }
 
 interface SegmentedProps<T extends string> {
@@ -26,9 +28,10 @@ export function Segmented<T extends string>({ options, value, onChange, size = "
             role="tab"
             type="button"
             aria-selected={active}
+            disabled={o.disabled}
             onClick={() => onChange(o.id)}
             className={cn(
-              "rounded-xl border border-transparent font-display font-medium tracking-wide outline-none transition-all duration-200",
+              "rounded-xl border border-transparent font-display font-medium tracking-wide outline-none transition-all duration-200 disabled:pointer-events-none disabled:opacity-30",
               size === "md" ? "h-8 px-4 text-[13px]" : "h-7 px-3 text-xs",
               active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
             )}

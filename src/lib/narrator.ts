@@ -1,7 +1,8 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import type { Card, CodexEntry } from "@/lib/cards";
 import type { ChatRole, Legacy } from "@/lib/chats";
-import type { Profile } from "@/lib/prefs";
+import { fillNames } from "@/lib/chatText";
+import type { Profile, Systems } from "@/lib/prefs";
 
 /**
  * The narrator AI and its helpers for the play screen. Everything runs in the Rust backend
@@ -18,7 +19,9 @@ export interface NarratorContext {
   /** Entries from every Codex attached to the card. */
   codex: CodexEntry[];
   profile: Pick<Profile, "pronouns" | "tone" | "perspective" | "length">;
-  history: { id: string; role: ChatRole; text: string; afterword?: boolean; epilogue?: boolean; opening?: boolean }[];
+  /** Which systems run beyond the narrator (Settings > Systems). */
+  systems: Systems;
+  history: { id: string; role: ChatRole; text: string; afterword?: boolean; epilogue?: boolean; finale?: boolean; opening?: boolean }[];
   /** The life before this one, for a New Life story. */
   legacy?: Legacy;
   /** The narrator message being rerolled (left out of history), so its world changes are kept aside. */
@@ -37,18 +40,93 @@ export interface Fate {
   deathTurn: string | null;
   /** The message of the latest major moment (entering the boss chamber, a fight starting). */
   checkpoint: string | null;
+  /** A scenario ending reached: the ending card offers to keep playing or close the story. */
+  ending?: { name: string; kind: string } | null;
+  /** The part of the story's day (night, dawn, morning, midday, afternoon, evening), for the sky. */
+  sky?: string;
 }
 
-/** The shape the backend expects. */
+/** A story at a glance, for Home and Saves: when it is there and where its hero stands. */
+export interface Glance {
+  chatId: string;
+  /** "Day 3, 14:05" */
+  time: string;
+  /** The part of the day, as in Fate. */
+  sky: string;
+  place: string;
+  fallen: boolean;
+}
+
+/** Time and place for each of these stories. Stories never opened have no world yet and are left out. */
+export async function glance(chatIds: string[]): Promise<Record<string, Glance>> {
+  if (!isTauri() || chatIds.length === 0) return {};
+  const list = await invoke<Glance[]>("ai_glance", { chatIds }).catch(() => []);
+  return Object.fromEntries(list.map((g) => [g.chatId, g]));
+}
+
+/** The engine's two halves: the narrator model on the GPU and the memory model on the CPU. */
+export interface EngineStatus {
+  narrator: "starting" | "ready" | "failed";
+  embedder: "starting" | "ready" | "failed";
+  error: string | null;
+}
+
+/** Null outside the app (a plain browser has no engine). */
+export async function engineStatus(): Promise<EngineStatus | null> {
+  if (!isTauri()) return null;
+  return invoke<EngineStatus>("ai_status").catch(() => null);
+}
+
+/** What Settings shows about the engine and about what WUPI keeps on disk. */
+export interface EngineInfo extends EngineStatus {
+  /** Which llama.cpp build is running: cuda, vulkan or cpu. */
+  backend: string;
+  model: string;
+  modelBytes: number;
+  memoryModel: string;
+  memoryModelBytes: number;
+  context: number;
+  saves: number;
+  savesBytes: number;
+  cacheBytes: number;
+}
+
+/** Throws with the reason when the engine couldn't be found or started. */
+export async function engineInfo(): Promise<EngineInfo | null> {
+  if (!isTauri()) return null;
+  return invoke<EngineInfo>("ai_info");
+}
+
+/** Removes the narrator caches saved for stories. Returns the bytes freed. */
+export async function clearCache(): Promise<number> {
+  if (!isTauri()) return 0;
+  return invoke<number>("ai_clear_cache");
+}
+
+export function openFolder(which: "saves" | "logs" | "models") {
+  if (isTauri()) void invoke("ai_open_folder", { which }).catch(() => {});
+}
+
+/** Writes a backup file to Documents\WUPI and shows it. Returns where it went. */
+export async function exportFile(name: string, json: string): Promise<string | null> {
+  if (!isTauri()) return null;
+  return invoke<string>("app_export", { name, json });
+}
+
+/** The shape the backend expects. Name placeholders from imported cards ({{char}}, {{user}})
+ *  are filled in here, so no AI ever reads one. */
 function story(ctx: NarratorContext) {
+  const char = ctx.card.name.trim();
+  const fill = (t: string, who = char) => fillNames(t, who, ctx.player.name);
   return {
     chatId: ctx.chatId,
-    card: { kind: ctx.card.kind, name: ctx.card.name, description: ctx.card.description, cast: ctx.card.cast ?? null },
-    members: ctx.members,
-    player: ctx.player,
-    codex: ctx.codex.map((e) => ({ id: e.id, keywords: e.keywords, description: e.description })),
+    card: { kind: ctx.card.kind, name: ctx.card.name, description: fill(ctx.card.description), cast: ctx.card.cast ?? null },
+    members: ctx.members.map((m) => ({ name: m.name, description: fill(m.description, m.name.trim()) })),
+    player: { name: ctx.player.name, description: fill(ctx.player.description, ctx.player.name) },
+    codex: ctx.codex.map((e) => ({ id: e.id, keywords: e.keywords, description: fill(e.description) })),
     profile: ctx.profile,
-    history: ctx.history.map((h) => ({ id: h.id, role: h.role, text: h.text, afterword: !!h.afterword, epilogue: !!h.epilogue, opening: !!h.opening })),
+    systems: ctx.systems,
+    history: ctx.history.map((h) => ({ id: h.id, role: h.role, text: h.text, afterword: !!h.afterword, epilogue: !!h.epilogue, finale: !!h.finale, opening: !!h.opening })),
     legacy: ctx.legacy ? { previousName: ctx.legacy.previousName, epilogue: ctx.legacy.epilogue, elapsed: ctx.legacy.elapsed } : null,
     rerollOf: ctx.rerollOf ?? null,
   };
@@ -120,6 +198,16 @@ export function epilogue(ctx: NarratorContext, signal?: AbortSignal): AsyncGener
 export async function prewarm(ctx: NarratorContext): Promise<Fate | null> {
   if (!isTauri()) return null;
   return invoke<Fate>("ai_prewarm", { story: story(ctx) });
+}
+
+/**
+ * The "Previously" recap for a player coming back after time away: one paragraph, or null when
+ * they weren't gone long or the story is too short. For the player's eyes only; it never
+ * becomes part of the story.
+ */
+export async function recap(ctx: NarratorContext): Promise<string | null> {
+  if (!isTauri()) return null;
+  return invoke<string | null>("ai_recap", { story: story(ctx) }).catch(() => null);
 }
 
 /** The first message of a New Life story. */

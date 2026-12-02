@@ -23,13 +23,16 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 # preserve_order: JSON schemas keep their field order, which is the order the model writes them in.
 serde_json = { version = "1", features = ["preserve_order"] }
-reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
+# native-tls (SChannel on Windows): the online API (Settings > API) is HTTPS. Without a TLS
+# backend every https:// request failed and the API quietly fell back to the local model.
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls"] }
 tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
 futures-util = "0.3"
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 sqlite-vec = "0.1.9"
 rand = "0.8"
 rand_chacha = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }

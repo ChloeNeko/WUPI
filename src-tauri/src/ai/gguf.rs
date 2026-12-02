@@ -107,6 +107,35 @@ pub fn read_tokens(path: &Path) -> io::Result<Vec<String>> {
     Err(bad("tokenizer.ggml.tokens not found"))
 }
 
+/// The model's own name (`general.name`), for Settings. It sits near the top of the file, long
+/// before the vocab, so this reads a few hundred bytes.
+pub fn read_name(path: &Path) -> io::Result<String> {
+    let mut r = BufReader::with_capacity(1 << 16, File::open(path)?);
+    let mut magic = [0u8; 4];
+    r.read_exact(&mut magic)?;
+    if &magic != b"GGUF" {
+        return Err(bad("not a gguf file"));
+    }
+    if u32le(&mut r)? < 2 {
+        return Err(bad("gguf version too old"));
+    }
+    let _tensors = u64le(&mut r)?;
+    let kv_count = u64le(&mut r)?;
+    for _ in 0..kv_count.min(64) {
+        let key = string(&mut r)?;
+        let ty = u32le(&mut r)?;
+        if key == "general.name" && ty == 8 {
+            return string(&mut r);
+        }
+        // The vocab is hundreds of thousands of strings; the name is never past it.
+        if key.starts_with("tokenizer.") {
+            break;
+        }
+        skip_value(&mut r, ty)?;
+    }
+    Err(bad("general.name not found"))
+}
+
 /// Ids of every token prose must never contain: a banned dash or a double hyphen, and any "<",
 /// so the narrator can't write tags (it sometimes imitates the <gm> notes it reads). Whole
 /// special tokens like <turn|> and <eos> are left alone: the model needs them to end its turn.

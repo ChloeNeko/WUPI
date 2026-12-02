@@ -144,6 +144,10 @@ pub struct Fighter {
     pub advantage: i32,
 }
 
+/// The most one blow takes between fighters within half again of each other's power: a heavy
+/// hit, never a fresh fighter's whole life.
+pub const EVEN_BLOW: i32 = 40;
+
 impl Fighter {
     pub fn power(&self) -> f64 {
         let count = self.count.max(1) as f64;
@@ -247,6 +251,11 @@ impl Referee {
             Degree::Failure => (0, hit(pd, pa, 1.0, v)),
             Degree::CriticalFailure => (0, hit(pd, pa, 2.0, v)),
         };
+        // Between near equals no single blow takes more than a hard hit's worth: a dockside
+        // brawler's best swing once killed a healthy hero of the same strength outright
+        // (playtest 3). Someone far stronger still can: a dragon's hit kills most of the time.
+        let cap = |from: f64, to: f64, h: i32| if from <= to * 1.5 { h.min(EVEN_BLOW) } else { h };
+        let (to_def, to_att) = (cap(pa, pd, to_def), cap(pd, pa, to_att));
         Exchange { check, harm_to_attacker: to_att, harm_to_defender: to_def }
     }
 }
@@ -386,5 +395,20 @@ mod tests {
         w.turn = "t2".into();
         let c = w.check_once(&mut r, "lockpick", 8.0, 10.0).unwrap();
         assert_ne!(a.roll, c.roll);
+    }
+
+    #[test]
+    fn no_one_blow_kills_between_equals() {
+        let mut r = Referee::seeded(7);
+        let a = Fighter { tier: 2, gear: 2, ..Default::default() };
+        let dragon = Fighter { tier: 10, gear: 4, ..Default::default() };
+        let mut worst = 0;
+        let mut dragon_worst = 0;
+        for _ in 0..2000 {
+            worst = worst.max(r.exchange(&a, &a).harm_to_defender);
+            dragon_worst = dragon_worst.max(r.exchange(&dragon, &a).harm_to_defender);
+        }
+        assert!(worst <= EVEN_BLOW, "{worst}");
+        assert!(dragon_worst >= 100, "something far stronger still kills outright");
     }
 }

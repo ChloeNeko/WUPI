@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { AddCard, ArtCard } from "@/components/cards/ArtCard";
 import { PlayerEditor } from "@/components/cards/PlayerEditor";
+import { ImportButton } from "@/components/common/ImportButton";
 import { Page, PageHeader } from "@/components/common/Page";
+import { importPlayer } from "@/lib/importers";
 import { blankPlayer, PLAYER_META, type PlayerCard } from "@/lib/cards";
 import { useLibrary } from "@/lib/library";
 import { NAV_BY_ID } from "@/lib/nav";
@@ -9,7 +11,7 @@ import { NAV_BY_ID } from "@/lib/nav";
 /** The user's Player Cards: the personas they play as. */
 export function PlayerPage() {
   const nav = NAV_BY_ID.player;
-  const { players } = useLibrary();
+  const { players, savePlayer } = useLibrary();
   const [editing, setEditing] = useState<{ player: PlayerCard; isNew: boolean } | null>(null);
 
   if (editing) {
@@ -18,7 +20,23 @@ export function PlayerPage() {
 
   return (
     <Page>
-      <PageHeader title={nav.label} icon={nav.icon} color={nav.color} />
+      <PageHeader
+        title={nav.label}
+        icon={nav.icon}
+        color={nav.color}
+        actions={
+          // Character cards from other apps, as personas to play.
+          <ImportButton
+            label="Import Player Cards"
+            accept=".png,.json,image/png,application/json"
+            done={(n) => `Imported ${n} ${n === 1 ? "Player Card" : "Player Cards"}`}
+            onFile={async (file) => {
+              savePlayer(await importPlayer(file));
+              return 1;
+            }}
+          />
+        }
+      />
       <div className="grid grid-cols-4 gap-5 2xl:grid-cols-5">
         <AddCard
           label="Add Player"

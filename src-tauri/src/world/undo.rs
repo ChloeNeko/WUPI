@@ -22,13 +22,23 @@ use super::{err, Result, World};
 
 /// Every table that holds story state. Memory has its own cleanup (its search indexes are
 /// virtual tables, which can't carry triggers).
-const JOURNALED: [&str; 23] = [
+const JOURNALED: [&str; 33] = [
     "meta",
     "factions",
     "locations",
     "routes",
     "entities",
     "npc_minds",
+    "npc_memories",
+    "facts",
+    "beliefs",
+    "hearsay",
+    "wanted",
+    "threads",
+    "party",
+    "errands",
+    "jobs",
+    "effects",
     "relationships",
     "item_types",
     "items",
@@ -111,6 +121,11 @@ pub struct Fate {
     pub death_turn: Option<String>,
     /// The message to rewind to (and remove) for Try Again: the latest major moment.
     pub checkpoint: Option<String>,
+    /// A scenario ending reached: {"name", "kind"}.
+    pub ending: Option<serde_json::Value>,
+    /// The part of the story's day (night, dawn, morning, midday, afternoon, evening), so the
+    /// sky behind the story can follow its clock.
+    pub sky: String,
 }
 
 impl World {
@@ -158,7 +173,30 @@ impl World {
             .query_row("SELECT turn FROM checkpoints ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
             .optional()
             .map_err(err)?;
-        Ok(Fate { dead: death_turn.is_some(), death_turn, checkpoint })
+        let ending = self.meta("ending")?.and_then(|j| serde_json::from_str(&j).ok());
+        let sky = format!("{:?}", super::clock::part(self.now()?)).to_lowercase();
+        Ok(Fate { dead: death_turn.is_some(), death_turn, checkpoint, ending, sky })
+    }
+
+    /// Empties the world so story setup can build it again from a different opening. Only for a
+    /// story nobody has played yet (Ai::restart_if_reopened). Its memories go too; the Codex
+    /// index is the card's, not the story's, and stays.
+    pub fn start_over(&mut self) -> Result<()> {
+        self.quietly(|w| {
+            for t in JOURNALED.iter().rev() {
+                w.db.execute(&format!("DELETE FROM \"{t}\""), []).map_err(err)?;
+            }
+            w.db
+                .execute_batch(
+                    "DELETE FROM undo_log; DELETE FROM undo_stash;
+                     INSERT OR IGNORE INTO accounts (id, owner_kind, owner_id, name) VALUES (0, 'world', NULL, 'World');",
+                )
+                .map_err(err)
+        })?;
+        for t in self.memory_turns("turn")? {
+            self.forget_turn(&t)?;
+        }
+        Ok(())
     }
 
     /* Sync */
@@ -217,13 +255,59 @@ impl World {
                     }
                 }
             }
+            if !report.undone.is_empty() || !report.stashed.is_empty() {
+                w.prune_orphans()?;
+            }
             Ok(report)
         })
     }
 
     /// Undoes the given turns and everything journaled after them. Returns every turn undone.
     pub fn undo(&mut self, turns: &[String]) -> Result<Vec<String>> {
-        self.quietly(|w| w.undo_suffix(turns))
+        self.quietly(|w| {
+            let undone = w.undo_suffix(turns)?;
+            w.prune_orphans()?;
+            Ok(undone)
+        })
+    }
+
+    /// After an undo: whatever was built on top of a place the undo took away (the place a
+    /// removed turn's journey made, filled in later without journaling) goes with it. Left
+    /// behind, it would sit nowhere, or under a new place that reused the id. Runs with foreign
+    /// keys off, so cascades are done here by hand.
+    fn prune_orphans(&self) -> Result<()> {
+        let run = |sql: &str| self.db.execute(sql, []).map_err(err);
+        for _ in 0..12 {
+            let n = run("DELETE FROM locations WHERE parent_id IS NOT NULL AND parent_id NOT IN (SELECT id FROM locations)")?;
+            if n == 0 {
+                break;
+            }
+        }
+        const NO_PLACE: &str = "NOT IN (SELECT id FROM locations)";
+        run(&format!("DELETE FROM routes WHERE a {NO_PLACE} OR b {NO_PLACE} OR (waypoint_id IS NOT NULL AND waypoint_id {NO_PLACE})"))?;
+        run(&format!("DELETE FROM entities WHERE kind != 'player' AND location_id IS NOT NULL AND location_id {NO_PLACE}"))?;
+        run(&format!("DELETE FROM features WHERE location_id {NO_PLACE}"))?;
+        run(&format!("DELETE FROM settlements WHERE location_id {NO_PLACE}"))?;
+        run(&format!("DELETE FROM market WHERE location_id {NO_PLACE}"))?;
+        run(&format!("DELETE FROM hearsay WHERE location_id {NO_PLACE}"))?;
+        run(&format!("DELETE FROM wanted WHERE location_id {NO_PLACE}"))?;
+        run(&format!("DELETE FROM items WHERE location_id IS NOT NULL AND location_id {NO_PLACE}"))?;
+        run(&format!("UPDATE npc_minds SET home_id = NULL WHERE home_id IS NOT NULL AND home_id {NO_PLACE}"))?;
+        run(&format!("UPDATE facts SET location_id = NULL WHERE location_id IS NOT NULL AND location_id {NO_PLACE}"))?;
+        run(&format!("UPDATE events SET location_id = NULL WHERE location_id IS NOT NULL AND location_id {NO_PLACE}"))?;
+        run(&format!("UPDATE memories SET location_id = NULL WHERE location_id IS NOT NULL AND location_id {NO_PLACE}"))?;
+        const NO_ONE: &str = "NOT IN (SELECT id FROM entities)";
+        run(&format!("DELETE FROM items WHERE owner_id IS NOT NULL AND owner_id {NO_ONE}"))?;
+        for t in ["npc_minds", "npc_memories", "beliefs", "wanted", "skills", "abilities", "vendors", "party", "effects"] {
+            run(&format!("DELETE FROM {t} WHERE entity_id {NO_ONE}"))?;
+        }
+        run(&format!("DELETE FROM relationships WHERE a {NO_ONE} OR b {NO_ONE}"))?;
+        run(&format!("DELETE FROM errands WHERE agent_id {NO_ONE}"))?;
+        run(&format!("DELETE FROM jobs WHERE worker_id {NO_ONE}"))?;
+        for (subject, table) in [("location", "locations"), ("route", "routes"), ("feature", "features"), ("entity", "entities"), ("item", "items")] {
+            run(&format!("DELETE FROM knowledge WHERE subject = '{subject}' AND subject_id NOT IN (SELECT id FROM {table})"))?;
+        }
+        Ok(())
     }
 
     /// Runs `f` in one transaction with journaling and foreign keys off, restoring both after.
@@ -379,6 +463,71 @@ mod tests {
         assert_eq!(count(&w, &format!("SELECT COUNT(*) FROM locations WHERE id = {woods}")), 0);
         assert_eq!(count(&w, "SELECT COUNT(*) FROM knowledge"), 0);
         assert!(w.logged_turns().unwrap().is_empty());
+    }
+
+    #[test]
+    fn taking_back_a_turn_takes_back_the_place_it_made_and_what_was_built_there() {
+        // Playtest 4: Replay From Here left a whole phantom town, its road and its people.
+        let mut w = World::in_memory().unwrap();
+        let town = w.add_location(None, "settlement", "Marrowick", 2, "authored").unwrap();
+        let p = w.add_entity("player", "Senna", Some(town), 2).unwrap();
+        w.set_turn("m1", "").unwrap();
+        let far = w.add_location(None, "settlement", "Half Tide", 3, "generated").unwrap();
+        let road = w.add_route(town, far, "road", 9.0, 2).unwrap();
+        w.move_entity(p, far).unwrap();
+        // Built later, off the journal, the way places are filled in.
+        w.set_turn("", "").unwrap();
+        let cliffs = w.add_location(Some(far), "wilds", "The Cliffs", 4, "generated").unwrap();
+        let abbey = w.add_location(Some(cliffs), "dungeon", "The Drowned Abbey", 6, "generated").unwrap();
+        w.add_route(far, abbey, "trail", 3.0, 4).unwrap();
+        let keeper = w.add_entity("npc", "Keeper", Some(abbey), 2).unwrap();
+        w.db.execute("INSERT INTO items (name, owner_id) VALUES ('Lamp', ?1)", params![keeper]).unwrap();
+        w.db.execute("INSERT INTO items (name, location_id) VALUES ('Rope', ?1)", params![cliffs]).unwrap();
+        w.learn("route", road, "known").unwrap();
+        let gone = w.undo(&["m1".into()]).unwrap();
+        assert_eq!(gone, vec!["m1".to_string()]);
+        assert_eq!(w.entity_location(p).unwrap(), Some(town));
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM locations"), 1, "only Marrowick is left");
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM routes"), 0);
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM entities WHERE kind != 'player'"), 0);
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM items"), 0);
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM knowledge WHERE subject = 'route'"), 0);
+    }
+
+    #[test]
+    fn starting_over_empties_the_world_and_it_can_be_set_up_again() {
+        let mut w = World::in_memory().unwrap();
+        // Setup from the first introduction, then the tracker's read of it.
+        let inn = w.add_location(None, "building", "The Drowned Lantern", 1, "generated").unwrap();
+        let p = w.add_entity("player", "Wren", Some(inn), 2).unwrap();
+        let purse = w.purse(p).unwrap();
+        w.transfer(WORLD_ACCOUNT, purse, 15, "starting money").unwrap();
+        w.set_meta("opening", "aaa").unwrap();
+        w.set_turn("intro", "aaa").unwrap();
+        w.advance(30).unwrap();
+        w.set_turn("", "").unwrap();
+        w.remember_turn("intro", &[("Rain hammers the shutters.".to_string(), None)], Some(inn)).unwrap();
+
+        w.start_over().unwrap();
+        assert_eq!(w.player().unwrap(), None);
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM locations"), 0);
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM ledger"), 0);
+        assert_eq!(w.meta("opening").unwrap(), None);
+        assert_eq!(w.now().unwrap(), 8 * 60, "the clock is back at the start");
+        assert!(w.logged_turns().unwrap().is_empty());
+        assert!(w.memory_turns("turn").unwrap().is_empty());
+
+        // The world's own account is still there, so the new start can be paid from it.
+        let road = w.add_location(None, "road", "Forest Road", 3, "generated").unwrap();
+        let p = w.add_entity("player", "Wren", Some(road), 2).unwrap();
+        let purse = w.purse(p).unwrap();
+        w.transfer(WORLD_ACCOUNT, purse, 4, "starting money").unwrap();
+        assert_eq!(w.balance(purse).unwrap(), 4);
+        // And journaling works as before.
+        w.set_turn("m1", "").unwrap();
+        w.advance(60).unwrap();
+        w.sync(&[], None).unwrap();
+        assert_eq!(w.now().unwrap(), 8 * 60);
     }
 
     #[test]

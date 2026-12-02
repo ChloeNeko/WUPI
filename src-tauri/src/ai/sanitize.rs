@@ -10,6 +10,8 @@ fn clean(s: &str) -> String {
         t = t.replace(&format!(" {d} "), ", ").replace(d, ", ");
     }
     t = t.replace(" -- ", ", ").replace("--", ", ").replace(" - ", ", ");
+    // Markdown emphasis (the story is plain prose; asterisks never belong in it).
+    t = t.replace('*', "");
     // Strip chat template markers if the model ever echoes one.
     for m in ["<|turn>", "<turn|>", "<|channel>", "<channel|>"] {
         t = t.replace(m, "");

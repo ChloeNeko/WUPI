@@ -4,11 +4,15 @@
 //!   once, and the moment the player hits Send, anything in the background gets out of the way.
 //! - PREP: the next turn needs it (tracker, story setup, narrator prewarm). Runs at once and is
 //!   never interrupted; the next turn waits for it rather than racing it.
-//! - IDLE (Director, then prefetching places, then warming caches): only while nothing more
-//!   urgent is running or waiting, one at a time, most urgent first. If something more urgent
-//!   shows up mid-generation, the call is dropped (llama-server stops when the request goes away)
-//!   and started again once the GPU is free. Its slot keeps the cached prompt, so starting over
-//!   only costs the tokens it had written.
+//! - IDLE (Director, then the Archivist, then places built ahead, then offscreen lives, then
+//!   warming caches): only while nothing more urgent is running or waiting, one at a time, most
+//!   urgent first. If something more urgent shows up mid-generation, the call is dropped
+//!   (llama-server stops when the request goes away) and started again once the GPU is free. Its
+//!   slot keeps the cached prompt, so starting over only costs the tokens it had written. That
+//!   cost is why long idle jobs are cut into stages (a place is three calls, see
+//!   Ai::build_place): a dropped call loses one stage, never the whole job. Measured on the
+//!   2026-11-08 playtest, whole-place calls were dropped twice a turn and took up to 12 minutes
+//!   to land, so most arrivals built their place while the player waited.
 //!
 //! Nothing here knows what the jobs are; they just wrap their requests in `run` or hold a lane
 //! open with `hold` for a stretch of work.
@@ -22,13 +26,31 @@ use tokio::sync::watch;
 pub const TURN: u8 = 0;
 pub const PREP: u8 = 1;
 pub const DIRECTOR: u8 = 2;
-pub const PREFETCH: u8 = 3;
-pub const WARM: u8 = 4;
+/// The Archivist: a few tokens most turns, and the narrator's threads go stale without it, so it
+/// never waits behind a queue of places being built.
+pub const THREADS: u8 = 3;
+/// Places built ahead of the player, a stage at a time.
+pub const PREFETCH: u8 = 4;
+/// Offscreen lives and the wider world: worth doing, never worth holding a place up for.
+pub const LIVES: u8 = 5;
+pub const WARM: u8 = 6;
 
 /// Idle work gets out of the way; urgent work doesn't.
 fn yields(prio: u8) -> bool {
     prio >= DIRECTOR
 }
+
+/// Background work nobody is watching for. The Director isn't one of them: the player may be
+/// looking at its shimmer, so it runs alone.
+fn background(prio: u8) -> bool {
+    prio >= THREADS
+}
+
+/// How many background jobs may write at once. Measured on the dev machine (2026-11-14, Fenrir
+/// on a 12 GB card): one job alone writes about 42 tokens a second, two side by side 29 and 28
+/// each, a third more work in the same idle time. Each has its own slot, so they never share a
+/// cache. Anything the player waits on still gets the GPU to itself.
+const LANES: usize = 2;
 
 #[derive(Default)]
 struct Inner {
@@ -90,9 +112,16 @@ impl Gpu {
             return true;
         }
         let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        // Nothing as urgent or more is running, and nothing more urgent (or the same, but
-        // earlier) is waiting.
-        !i.active.iter().any(|(other, p)| *other != id && *p <= prio) && !i.waiting.iter().any(|&(p, other)| (p, other) < (prio, id))
+        // Nothing more urgent (or the same, but earlier) is waiting.
+        let first_in_line = !i.waiting.iter().any(|&(p, other)| (p, other) < (prio, id));
+        if background(prio) {
+            // Nothing the player waits on is running, and a lane is free.
+            let urgent = i.active.iter().any(|(other, p)| *other != id && !background(*p));
+            let running = i.active.iter().filter(|(other, p)| **other != id && background(**p)).count();
+            return first_in_line && !urgent && running < LANES;
+        }
+        // Nothing as urgent or more is running.
+        first_in_line && !i.active.iter().any(|(other, p)| *other != id && *p <= prio)
     }
 
     /// Should this running job get out of the way?
@@ -101,6 +130,12 @@ impl Gpu {
             return false;
         }
         let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if background(prio) {
+            // Background jobs share the lanes and never push each other out: a place half
+            // written isn't dropped for the Archivist, which takes the other lane or waits a few
+            // seconds. Only work the player waits on clears them.
+            return i.active.iter().any(|(other, p)| *other != id && !background(*p)) || i.waiting.iter().any(|&(p, _)| !background(p));
+        }
         i.active.iter().any(|(other, p)| *other != id && *p < prio) || i.waiting.iter().any(|&(p, _)| p < prio)
     }
 
@@ -250,7 +285,74 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn idle_jobs_run_one_at_a_time_most_urgent_first() {
+    async fn two_background_jobs_share_the_gpu_and_the_rest_wait() {
+        let gpu = Arc::new(Gpu::new());
+        let running = Arc::new(AtomicU32::new(0));
+        let most = Arc::new(AtomicU32::new(0));
+        let mut tasks = Vec::new();
+        for prio in [PREFETCH, LIVES, THREADS, WARM] {
+            let (g, r, m) = (gpu.clone(), running.clone(), most.clone());
+            tasks.push(tokio::spawn(async move {
+                g.run(prio, "background", || {
+                    let (r, m) = (r.clone(), m.clone());
+                    async move {
+                        let now = r.fetch_add(1, Ordering::SeqCst) + 1;
+                        m.fetch_max(now, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        r.fetch_sub(1, Ordering::SeqCst);
+                        Ok::<_, String>(())
+                    }
+                })
+                .await
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap().unwrap();
+        }
+        assert_eq!(most.load(Ordering::SeqCst), 2, "two lanes, never more");
+    }
+
+    #[tokio::test]
+    async fn the_director_runs_alone_and_background_work_is_not_dropped_for_its_own_kind() {
+        let gpu = Arc::new(Gpu::new());
+        // A place being built keeps going when the Archivist shows up: it takes the other lane.
+        let tries = Arc::new(AtomicU32::new(0));
+        let (g, t) = (gpu.clone(), tries.clone());
+        let place = tokio::spawn(async move {
+            g.run(PREFETCH, "place", || {
+                let t = t.clone();
+                async move {
+                    t.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    Ok::<_, String>(())
+                }
+            })
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        gpu.run(THREADS, "threads", || async { Ok::<_, String>(()) }).await.unwrap();
+        assert_eq!(tries.load(Ordering::SeqCst), 1, "the place wasn't started over");
+        place.await.unwrap().unwrap();
+        // While the Director writes, background work waits.
+        let g = gpu.clone();
+        let director = tokio::spawn(async move {
+            g.run(DIRECTOR, "director", || async {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                Ok::<_, String>(())
+            })
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let g = gpu.clone();
+        let waiting = tokio::spawn(async move { g.run(PREFETCH, "place", || async { Ok::<_, String>(()) }).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(gpu.busy(), (1, 1), "the Director running, the place waiting");
+        director.await.unwrap().unwrap();
+        waiting.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_jobs_start_most_urgent_first() {
         let gpu = Arc::new(Gpu::new());
         let order = Arc::new(Mutex::new(Vec::new()));
         let blocker = gpu.hold(PREP);

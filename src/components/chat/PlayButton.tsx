@@ -27,7 +27,7 @@ export function PlayButton({ card, onStart }: PlayButtonProps) {
   useDismiss(ref, open, close);
 
   const start = (player: PlayerCard | null) => {
-    const chat = newChat(card, player);
+    const chat = newChat(card, player, prefs.callName);
     saveChat(chat);
     close();
     onStart(chat.id);

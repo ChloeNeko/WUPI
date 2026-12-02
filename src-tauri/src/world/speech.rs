@@ -1,12 +1,14 @@
 //! Dialogue. Whatever sits between quotation marks is someone talking, and talk is only ever a
 //! claim: a lie, a boast, a plan, a story about last winter. It never changes the world by itself.
 //!
-//! - The tracker, the interpreter and the Cartographer never see dialogue: Rust replaces it before
-//!   their prompts are built, and checks every tracked change's quote against the replaced text, so
-//!   nothing can come from inside the quotes.
+//! - The tracker and the Cartographer never see dialogue: Rust replaces it before their prompts
+//!   are built, and checks every tracked change's quote against the replaced text, so nothing can
+//!   come from inside the quotes. The interpreter sees it replaced too, except the player's own
+//!   words when someone present trades (<said>), so "a bowl of stew, what do I owe you" can be a
+//!   purchase; even then words alone are only talking or a deal (resolve::DEALS).
 //! - Rust reads the player's own dialogue itself: it records what they said, works out who they're
-//!   talking to from the names in it, and a turn that's only speech skips the interpreter entirely
-//!   and can only be talking.
+//!   talking to from the names in it, and a turn that's only speech skips the interpreter (unless
+//!   someone here trades) and can only be talking.
 
 /// Stands in for each piece of dialogue that was taken out.
 pub const SAID: &str = "\"...\"";
@@ -71,6 +73,17 @@ pub fn spoken(text: &str) -> Vec<String> {
 /// The text with every piece of dialogue replaced by "...".
 pub fn without(text: &str) -> String {
     pieces(text).into_iter().map(|(said, p)| if said { SAID } else { p }).collect()
+}
+
+/// True when the player is talking to the storyteller about the game, not playing: the message
+/// starts with an OOC mark, or is wrapped in double brackets. Rust reads the mark itself (no AI
+/// guesses it), so a character giving up or changing plans is never mistaken for it.
+pub fn is_ooc(text: &str) -> bool {
+    let t = text.trim();
+    let lower = t.to_lowercase();
+    let opens = lower.trim_start_matches(['(', '[', '{', ' ']);
+    let ooc_mark = opens.starts_with("ooc") && !opens[3..].starts_with(|c: char| c.is_alphanumeric());
+    ooc_mark || (t.starts_with("((") && t.ends_with("))")) || (t.starts_with("[[") && t.ends_with("]]"))
 }
 
 /// True when the text has any dialogue in it.

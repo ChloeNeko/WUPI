@@ -60,6 +60,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [cards, setCards] = useState<Card[]>([]);
   const [players, setPlayers] = useState<PlayerCard[]>([]);
   const [codex, setCodex] = useState<Codex[]>([]);
+  // Only a library that loaded is ever written back: after a failed read the lists are empty,
+  // and saving them would wipe everything the user has.
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -69,9 +72,10 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         setCards((c ?? []).map(migrateCard));
         setPlayers((p ?? []).map(migratePlayer));
         setCodex(x ?? []);
+        setLoaded(true);
       })
-      .catch(() => {
-        /* storage unavailable, start empty */
+      .catch((e) => {
+        console.error("library couldn't be read, so nothing will be saved this session", e);
       })
       .finally(() => alive && setReady(true));
     return () => {
@@ -80,14 +84,14 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (ready) set(CARDS_KEY, cards).catch(() => {});
-  }, [cards, ready]);
+    if (loaded) set(CARDS_KEY, cards).catch((e) => console.error("cards couldn't be saved", e));
+  }, [cards, loaded]);
   useEffect(() => {
-    if (ready) set(PLAYERS_KEY, players).catch(() => {});
-  }, [players, ready]);
+    if (loaded) set(PLAYERS_KEY, players).catch((e) => console.error("player cards couldn't be saved", e));
+  }, [players, loaded]);
   useEffect(() => {
-    if (ready) set(CODEX_KEY, codex).catch(() => {});
-  }, [codex, ready]);
+    if (loaded) set(CODEX_KEY, codex).catch((e) => console.error("codex couldn't be saved", e));
+  }, [codex, loaded]);
 
   const saveCard = useCallback((card: Card) => setCards((l) => upsert(l, card)), []);
   const deleteCard = useCallback(

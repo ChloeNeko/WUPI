@@ -1,0 +1,41 @@
+[
+ {
+  "label": "opening",
+  "reply": "The coastal packet Petrel comes into Marrowick on the evening tide, and you step off at the quay stairs with the fog already eating the harbor mouth. In your purse you carry four silver and eight coppers, every coin you own. Your sealskin bag holds your diving knife, a hand line and cork float, a storm lantern, a tinderbox and a whetstone. Fishcross market is closing behind you, stallholders weighing their boxes, and two men in salt grey coats with hooked knives are telling a fishwife how much it costs to keep a stall by the water now. A fog bell rings, slow and regular, from somewhere north along the cliffs. You have dived for salvage before, and they say Marrowick drowns a ship every winter. The town smells of eel stew, tar and coming rain.",
+  "engine": []
+ },
+ {
+  "label": "CK opening-db",
+  "check": {
+   "where": {
+    "player": "Senna Vale",
+    "health": 100,
+    "alive": 1,
+    "loc": null,
+    "chain": ""
+   },
+   "player": {
+    "id": 1,
+    "name": "Senna Vale",
+    "location_id": null,
+    "tier": 2,
+    "health": 100,
+    "alive": 1,
+    "stamina": 100
+   },
+   "ledger": [],
+   "items": [],
+   "meta": [],
+   "entities": [
+    {
+     "id": 1,
+     "name": "Senna Vale",
+     "kind": "player",
+     "location_id": null,
+     "tier": 2,
+     "alive": 1
+    }
+   ]
+  }
+ }
+]

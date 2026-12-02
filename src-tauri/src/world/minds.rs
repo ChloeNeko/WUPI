@@ -1,0 +1,962 @@
+//! Minds: the inner lives of the people who matter. A named NPC with a personality has hidden
+//! feelings toward the player (trust, affection, fear), goals, what they're doing, what they feel
+//! and intend, and memories of the player. The Performer proposes how each moment lands; Rust
+//! caps every shift and applies it under the turn, so deleting or rerolling the message undoes
+//! it. Feelings are numbers only in here: every AI and the narrator get them as words.
+//!
+//! Anti bias rules, all Rust's: a moment shifts a feeling by at most 3; warming up gets harder
+//! the warmer someone already is (at most 2 once they trust or like you, 1 once it's deep),
+//! while souring never gets harder. Trust is slow to win and quick to lose: warming is also
+//! capped at WARM_PER_DAY a story day per person (trust and affection each), so a few good
+//! moments in one afternoon don't make a stranger a confidant (playtest 4's Maud went from
+//! barely knowing the player to trusting her a lot in two scenes).
+//!
+//! Nobody is omniscient: a person's "Knows" comes only from their own beliefs (knowledge.rs).
+//! They decide what to do with what they know about the player (keep it, tell, report, spread,
+//! blackmail). When they mean to deceive the player the narrator is told so it can play the lie
+//! well, and nothing more: seeing through it is the player's job, never a roll.
+
+use std::collections::HashSet;
+
+use rusqlite::{params, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::clock::DAY;
+use super::fog::SENSED;
+use super::{err, Result, World};
+
+pub const FEELING_MAX: i32 = 10;
+pub const SHIFT_MAX: i32 = 3;
+/// How far trust or affection can warm toward the player in one story day.
+pub const WARM_PER_DAY: i32 = 2;
+/// Memories of the player each character carries into a prompt (the newest).
+const MEMORIES_SHOWN: usize = 6;
+/// Memories shown to the narrator in <people>.
+const MEMORIES_NOTED: usize = 3;
+
+/// How a moment landed for one character (the Performer's <react>).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Reaction {
+    pub id: i64,
+    #[serde(default)]
+    pub feels: String,
+    #[serde(default)]
+    pub trust: i32,
+    #[serde(default)]
+    pub affection: i32,
+    #[serde(default)]
+    pub fear: i32,
+    #[serde(default)]
+    pub why: String,
+    #[serde(default)]
+    pub remember: Option<String>,
+    #[serde(default)]
+    pub intent: String,
+    #[serde(default)]
+    pub learned: Vec<Learned>,
+    #[serde(default)]
+    pub secret: String,
+    #[serde(default)]
+    pub deceiving: bool,
+    #[serde(default)]
+    pub others: Vec<Toward>,
+}
+
+/// Something a character now believes from what they heard or saw.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Learned {
+    #[serde(default)]
+    pub what: String,
+    #[serde(default)]
+    pub sure: String,
+    #[serde(default)]
+    pub about_player: bool,
+    #[serde(default)]
+    pub crime: bool,
+    #[serde(default)]
+    pub juice: i32,
+}
+
+/// How a character now feels about another character in the cast.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Toward {
+    pub id: i64,
+    #[serde(default)]
+    pub feels: String,
+}
+
+/// What one character did while the player was away (the Performer's <offscreen>).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Offscreen {
+    pub id: i64,
+    #[serde(default)]
+    pub did: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub moved_to: Option<i64>,
+    #[serde(default)]
+    pub intent: String,
+    #[serde(default)]
+    pub secret: String,
+}
+
+const SECRET: [&str; 6] = ["none", "keep", "tell", "report", "spread", "blackmail"];
+
+fn confidence(sure: &str) -> i32 {
+    match sure {
+        "sure" => 90,
+        "likely" => 65,
+        _ => 35,
+    }
+}
+
+/// Trims, drops dashes the house style bans, and cuts to `max` characters at a word boundary,
+/// so a cut never leaves half a word behind.
+fn tidy(s: &str, max: usize) -> String {
+    let full = s.trim().replace(['\u{2014}', '\u{2013}'], ", ");
+    if full.chars().count() <= max {
+        return full;
+    }
+    let cut: String = full.chars().take(max).collect();
+    let cut = match cut.rfind(' ') {
+        Some(i) if i > 0 => &cut[..i],
+        _ => cut.as_str(),
+    };
+    cut.trim_end_matches([',', ';', ':', ' ']).trim().to_string()
+}
+
+fn trust_word(v: i32) -> &'static str {
+    match v {
+        i32::MIN..=-7 => "deeply distrusts",
+        -6..=-4 => "distrusts",
+        -3..=-1 => "is wary of",
+        0 => "neither trusts nor distrusts",
+        1..=3 => "somewhat trusts",
+        4..=6 => "trusts",
+        _ => "trusts completely",
+    }
+}
+
+fn affection_word(v: i32) -> &'static str {
+    match v {
+        i32::MIN..=-7 => "hates",
+        -6..=-4 => "dislikes",
+        -3..=-1 => "is cool toward",
+        0 => "has no feelings either way for",
+        1..=3 => "likes",
+        4..=6 => "is fond of",
+        _ => "is deeply attached to",
+    }
+}
+
+fn fear_word(v: i32) -> &'static str {
+    match v {
+        i32::MIN..=0 => "isn't afraid of",
+        1..=3 => "is uneasy around",
+        4..=6 => "is afraid of",
+        _ => "is terrified of",
+    }
+}
+
+/// The one word the interpreter, the tracker and the scene use for how someone takes the player.
+pub fn attitude_word(trust: i32, affection: i32, fear: i32, hostile: bool) -> &'static str {
+    if hostile {
+        "hostile"
+    } else if fear >= 4 {
+        "afraid"
+    } else if affection <= -4 || trust <= -4 {
+        "resentful"
+    } else if affection >= 4 && trust >= 2 {
+        "warm"
+    } else if trust < 0 {
+        "wary"
+    } else if affection > 0 {
+        "friendly"
+    } else {
+        "neutral"
+    }
+}
+
+/// Starting feelings from the Cartographer's word for how someone takes the player.
+pub fn seed_feelings(attitude: &str) -> (i32, i32, i32) {
+    let a = attitude.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| a.contains(w));
+    if has(&["hostile", "angry", "hateful", "contempt"]) {
+        (-4, -4, 0)
+    } else if has(&["afraid", "scared", "fearful", "nervous", "terrified"]) {
+        (0, 0, 3)
+    } else if has(&["suspicious", "wary", "cautious", "distrust", "guarded", "cold"]) {
+        (-2, 0, 0)
+    } else if has(&["warm", "friendly", "kind", "welcoming", "fond", "cheerful"]) {
+        (1, 2, 0)
+    } else {
+        (0, 0, 0)
+    }
+}
+
+/// A shift as Rust allows it (see the module notes).
+pub fn allowed_shift(current: i32, shift: i32) -> i32 {
+    let s = shift.clamp(-SHIFT_MAX, SHIFT_MAX);
+    if s <= 0 {
+        s
+    } else if current >= 7 {
+        s.min(1)
+    } else if current >= 4 {
+        s.min(2)
+    } else {
+        s
+    }
+}
+
+/// Whether a name comes up in the text: the full name, or any part of it of 3 letters or more
+/// that isn't a title, as a whole word.
+pub fn mentioned(text: &str, name: &str) -> bool {
+    const TITLES: [&str; 12] = ["the", "old", "young", "lady", "lord", "sir", "watchman", "captain", "master", "mistress", "father", "mother"];
+    let lower = text.to_lowercase();
+    let whole = |w: &str| {
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(w) {
+            let a = from + i;
+            let b = a + w.len();
+            let before = lower[..a].chars().next_back().map_or(true, |c| !c.is_alphanumeric());
+            let after = lower[b..].chars().next().map_or(true, |c| !c.is_alphanumeric());
+            if before && after {
+                return true;
+            }
+            from = b;
+        }
+        false
+    };
+    let name = name.trim().to_lowercase();
+    if name.is_empty() {
+        return false;
+    }
+    // Small words in a described name ("Scavenger and former monk") name nobody.
+    const SMALL: [&str; 12] = ["and", "with", "from", "for", "who", "her", "his", "their", "its", "one", "two", "former"];
+    whole(&name) || name.split_whitespace().filter(|p| p.chars().count() >= 3 && !TITLES.contains(p) && !SMALL.contains(p)).any(whole)
+}
+
+/// "3 days", "2 weeks"...
+pub fn span(minutes: i64) -> String {
+    let days = minutes / DAY;
+    let (n, unit) = if days >= 60 { (days / 30, "month") } else if days >= 14 { (days / 7, "week") } else if days >= 1 { (days, "day") } else { (minutes / 60, "hour") };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Goals are kept as [{"text", "status"}]; older saves may hold plain strings.
+fn parse_goals(json: &str) -> Vec<(String, String)> {
+    let v: Value = serde_json::from_str(json).unwrap_or(json!([]));
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|g| match g {
+                    Value::String(s) => Some((s.clone(), "active".to_string())),
+                    Value::Object(o) => Some((o.get("text")?.as_str()?.to_string(), o.get("status").and_then(Value::as_str).unwrap_or("active").to_string())),
+                    _ => None,
+                })
+                .filter(|(t, _)| !t.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn goals_json(goals: &[(String, String)]) -> String {
+    Value::Array(goals.iter().map(|(t, s)| json!({ "text": t, "status": s })).collect()).to_string()
+}
+
+fn goals_text(goals: &[(String, String)]) -> String {
+    goals
+        .iter()
+        .map(|(t, s)| if s == "active" { t.trim_end_matches('.').to_string() } else { format!("{} ({s})", t.trim_end_matches('.')) })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn ids_schema(ids: &[i64]) -> Value {
+    json!({ "type": "integer", "enum": ids })
+}
+
+fn s(max: u32) -> Value {
+    json!({ "type": "string", "maxLength": max })
+}
+
+fn shift() -> Value {
+    json!({ "type": "integer", "minimum": -SHIFT_MAX, "maximum": SHIFT_MAX })
+}
+
+/// The Performer's <react> answer, with ids limited to the cast it was shown.
+pub fn react_schema(ids: &[i64]) -> Value {
+    let item = json!({
+        "type": "object",
+        "properties": {
+            "id": ids_schema(ids), "feels": s(200), "trust": shift(), "affection": shift(), "fear": shift(),
+            "why": s(160), "remember": { "anyOf": [s(160), { "type": "null" }] }, "intent": s(160),
+            "learned": { "type": "array", "maxItems": 2, "items": {
+                "type": "object",
+                // Long enough to be a fact, not just a name.
+                "properties": { "what": { "type": "string", "minLength": 16, "maxLength": 160 }, "sure": { "enum": ["sure", "likely", "doubtful"] }, "about_player": { "type": "boolean" }, "crime": { "type": "boolean" }, "juice": { "type": "integer", "minimum": 1, "maximum": 5 } },
+                "required": ["what", "sure", "about_player", "crime", "juice"]
+            } },
+            "secret": { "enum": SECRET },
+            "deceiving": { "type": "boolean" },
+            "others": { "type": "array", "maxItems": ids.len().saturating_sub(1), "items": {
+                "type": "object", "properties": { "id": ids_schema(ids), "feels": s(60) }, "required": ["id", "feels"]
+            } }
+        },
+        "required": ["id", "feels", "trust", "affection", "fear", "why", "remember", "intent", "learned", "secret", "deceiving", "others"]
+    });
+    json!({ "type": "object", "properties": { "cast": { "type": "array", "maxItems": ids.len(), "items": item } }, "required": ["cast"] })
+}
+
+/// The Performer's <offscreen> answer, with ids and places limited to what it was shown.
+pub fn offscreen_schema(ids: &[i64], places: &[i64]) -> Value {
+    let moved = if places.is_empty() { json!({ "type": "null" }) } else { json!({ "anyOf": [{ "type": "integer", "enum": places }, { "type": "null" }] }) };
+    let item = json!({
+        "type": "object",
+        "properties": {
+            "id": ids_schema(ids), "did": s(240), "goal": { "enum": ["advanced", "stalled", "setback", "done", "abandoned"] },
+            "moved_to": moved, "intent": s(160), "secret": { "enum": SECRET }
+        },
+        "required": ["id", "did", "goal", "moved_to", "intent", "secret"]
+    });
+    json!({ "type": "object", "properties": { "cast": { "type": "array", "maxItems": ids.len(), "items": item } }, "required": ["cast"] })
+}
+
+struct Mind {
+    name: String,
+    personality: String,
+    goals: Vec<(String, String)>,
+    activity: String,
+    thoughts: String,
+    intent: String,
+    trust: i32,
+    affection: i32,
+    fear: i32,
+    updated_at: i64,
+    honesty: i32,
+    deceiving: bool,
+}
+
+impl World {
+    fn mind(&self, id: i64) -> Result<Option<Mind>> {
+        self.db
+            .query_row(
+                "SELECT e.name, m.personality, m.goals, m.activity, m.thoughts, m.intent, m.trust, m.affection, m.fear, m.updated_at, m.honesty, m.deceiving
+                 FROM entities e JOIN npc_minds m ON m.entity_id = e.id WHERE e.id = ?1",
+                params![id],
+                |r| {
+                    Ok(Mind {
+                        name: r.get(0)?,
+                        personality: r.get(1)?,
+                        goals: parse_goals(&r.get::<_, String>(2)?),
+                        activity: r.get(3)?,
+                        thoughts: r.get(4)?,
+                        intent: r.get(5)?,
+                        trust: r.get(6)?,
+                        affection: r.get(7)?,
+                        fear: r.get(8)?,
+                        updated_at: r.get(9)?,
+                        honesty: r.get(10)?,
+                        deceiving: r.get(11)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(err)
+    }
+
+    fn memories_of(&self, id: i64, n: usize) -> Result<Vec<String>> {
+        let mut stmt = self.db.prepare("SELECT text FROM npc_memories WHERE entity_id = ?1 ORDER BY id DESC LIMIT ?2").map_err(err)?;
+        let rows = stmt.query_map(params![id, n as i64], |r| r.get::<_, String>(0)).map_err(err)?;
+        let mut v: Vec<String> = rows.collect::<std::result::Result<_, _>>().map_err(err)?;
+        v.reverse();
+        Ok(v)
+    }
+
+    fn relations_of(&self, id: i64) -> Result<Vec<String>> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT e.name, r.state FROM relationships r JOIN entities e ON e.id = r.b WHERE r.a = ?1 AND e.alive = 1 ORDER BY e.name LIMIT 6")
+            .map_err(err)?;
+        let rows = stmt.query_map(params![id], |r| Ok(format!("{}: {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    /// Gives someone the Cartographer created a mind worth simulating: a personality, goals, and
+    /// starting feelings from how they take the player.
+    pub fn seed_mind(&self, id: i64, personality: &str, goals: &[String], attitude: &str) -> Result<()> {
+        let personality = tidy(personality, 200);
+        if personality.is_empty() {
+            return Ok(());
+        }
+        let goals: Vec<(String, String)> = goals.iter().map(|g| tidy(g, 100)).filter(|g| !g.is_empty()).take(2).map(|g| (g, "active".to_string())).collect();
+        let (t, a, f) = seed_feelings(attitude);
+        self.db
+            .execute(
+                "UPDATE npc_minds SET personality = ?2, goals = ?3, trust = ?4, affection = ?5, fear = ?6 WHERE entity_id = ?1",
+                params![id, personality, goals_json(&goals), t, a, f],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// Gives a mind to people the Codex describes who don't have one yet (someone the story
+    /// brought in by name, not the Cartographer): who they are comes from their entry. Playtest
+    /// 3's Bruna Hallow, the card's strong character, was met through the narration and never
+    /// had a mind, so nothing she felt was kept and the trust milestone could never come.
+    /// `entries` are (keywords, description). Returns how many got one.
+    pub fn minds_from_codex(&self, entries: &[(String, String)]) -> Result<usize> {
+        // (id, name, has a mind of its own already). Someone the Cartographer made with a name
+        // before the Codex was read (playtest 4's Maud Sandever) keeps how they feel but takes
+        // who they are from their entry, once: a meta mark says it's done.
+        let people: Vec<(i64, String, bool)> = {
+            let mut stmt = self
+                .db
+                .prepare(
+                    "SELECT e.id, e.name, (m.entity_id IS NOT NULL AND m.personality <> '' AND m.personality NOT LIKE 'As first seen:%') FROM entities e
+                     LEFT JOIN npc_minds m ON m.entity_id = e.id
+                     WHERE e.kind = 'npc' AND e.alive = 1 AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'codex_mind:' || e.id)",
+                )
+                .map_err(err)?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+        let mut n = 0;
+        for (id, name, minded) in people {
+            let full = super::build::simplify(&name);
+            if full.len() < 3 {
+                continue;
+            }
+            let entry = entries.iter().find(|(keys, _)| keys.split(',').map(super::build::simplify).any(|k| !k.is_empty() && (k == full || (k.len() >= 4 && full.split(' ').next() == Some(k.as_str())))));
+            let Some((_, about)) = entry else { continue };
+            if about.trim().is_empty() {
+                continue;
+            }
+            if minded {
+                let personality = tidy(about, 200);
+                self.db.execute("UPDATE npc_minds SET personality = ?2 WHERE entity_id = ?1", params![id, personality]).map_err(err)?;
+            } else {
+                self.db.execute("INSERT OR IGNORE INTO npc_minds (entity_id) VALUES (?1)", params![id]).map_err(err)?;
+                let attitude: String = self.db.query_row("SELECT attitude FROM npc_minds WHERE entity_id = ?1", params![id], |r| r.get(0)).map_err(err)?;
+                self.seed_mind(id, about, &[], &attitude)?;
+            }
+            self.db.execute("UPDATE entities SET important = 1 WHERE id = ?1", params![id]).map_err(err)?;
+            self.set_meta(&format!("codex_mind:{id}"), "1")?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    pub fn is_minded(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row("SELECT personality <> '' FROM npc_minds WHERE entity_id = ?1", params![id], |r| r.get::<_, bool>(0))
+            .optional()
+            .map_err(err)?
+            .unwrap_or(false))
+    }
+
+    /// The living people with a mind at a place: (id, name).
+    pub fn minded_at(&self, loc: i64) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT e.id, e.name FROM entities e JOIN npc_minds m ON m.entity_id = e.id WHERE e.location_id = ?1 AND e.alive = 1 AND e.kind = 'npc' AND m.personality <> '' ORDER BY e.id")
+            .map_err(err)?;
+        let rows = stmt.query_map(params![loc], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    /// The Performer's <cast>: each character as data, feelings as words. `away` adds how long
+    /// each has been out of the player's sight (for <offscreen>).
+    pub fn cast_block(&self, ids: &[i64], player: &str, away: bool) -> Result<String> {
+        let now = self.now()?;
+        let mut out = String::from("<cast>\n");
+        for &id in ids {
+            let Some(m) = self.mind(id)? else { continue };
+            let gone = if away { format!(" away=\"{}\"", span(now - m.updated_at)) } else { String::new() };
+            out += &format!("<character id=\"{id}\" name=\"{}\"{gone}>\n", m.name.replace('"', "'"));
+            out += &format!("Personality: {}\n", m.personality);
+            out += &format!("Goals: {}\n", if m.goals.is_empty() { "none of note".to_string() } else { goals_text(&m.goals) });
+            if !m.activity.is_empty() {
+                out += &format!("Doing: {}\n", m.activity);
+            }
+            if let Some(s) = self.standing_line(id, player)? {
+                out += &format!("With {player}: {s}\n");
+            }
+            out += &format!("Toward {player}: {} them, {} them, {} them.\n", trust_word(m.trust), affection_word(m.affection), fear_word(m.fear));
+            if !m.thoughts.is_empty() {
+                out += &format!("Feels: {}\n", m.thoughts);
+            }
+            if !m.intent.is_empty() {
+                out += &format!("Intends: {}\n", m.intent);
+            }
+            let mem = self.memories_of(id, MEMORIES_SHOWN)?;
+            out += &format!("Remembers: {}\n", if mem.is_empty() { format!("nothing about {player} yet") } else { mem.join(" ") });
+            if let Some(pid) = self.player()? {
+                let knows = self.knows_lines(id, pid, 4)?;
+                out += &format!("Knows about {player}: {}\n", if knows.is_empty() { "nothing beyond their own dealings".to_string() } else { knows.join("; ") });
+            }
+            let rel = self.relations_of(id)?;
+            if !rel.is_empty() {
+                out += &format!("Relationships: {}\n", rel.join("; "));
+            }
+            out += "</character>\n";
+        }
+        out += "</cast>";
+        Ok(out)
+    }
+
+    /// Applies the Performer's reactions, capped (see the module notes). Ids it wasn't shown
+    /// are ignored. Journaled like any change: call with the turn set. Returns how many changed.
+    pub fn apply_reactions(&self, reactions: &[Reaction], allowed: &[i64]) -> Result<usize> {
+        let now = self.now()?;
+        let player = self.player()?;
+        let mut done = HashSet::new();
+        for r in reactions.iter().filter(|r| allowed.contains(&r.id)) {
+            if !done.insert(r.id) {
+                continue;
+            }
+            let Some(m) = self.mind(r.id)? else { continue };
+            let hostile: bool = self.db.query_row("SELECT hostile FROM entities WHERE id = ?1", params![r.id], |x| x.get(0)).map_err(err)?;
+            // What they've warmed already today: "day,trust,affection".
+            let key = format!("warm:{}", r.id);
+            let today = now.div_euclid(DAY);
+            let (mut wt, mut wa) = match self.meta(&key)?.map(|v| v.split(',').map(|x| x.parse::<i64>().unwrap_or(0)).collect::<Vec<_>>()) {
+                Some(v) if v.len() == 3 && v[0] == today => (v[1] as i32, v[2] as i32),
+                _ => (0, 0),
+            };
+            let warm = |shift: i32, used: &mut i32| {
+                if shift <= 0 {
+                    return shift;
+                }
+                let s = shift.min((WARM_PER_DAY - *used).max(0));
+                *used += s;
+                s
+            };
+            let t = (m.trust + warm(allowed_shift(m.trust, r.trust), &mut wt)).clamp(-FEELING_MAX, FEELING_MAX);
+            let a = (m.affection + warm(allowed_shift(m.affection, r.affection), &mut wa)).clamp(-FEELING_MAX, FEELING_MAX);
+            if wt > 0 || wa > 0 {
+                self.set_meta(&key, &format!("{today},{wt},{wa}"))?;
+            }
+            let f = (m.fear + allowed_shift(m.fear, r.fear)).clamp(0, FEELING_MAX);
+            let feels = tidy(&r.feels, 200);
+            let intent = tidy(&r.intent, 160);
+            self.db
+                .execute(
+                    "UPDATE npc_minds SET trust = ?2, affection = ?3, fear = ?4, thoughts = ?5, intent = ?6, attitude = ?7, updated_at = ?8, deceiving = ?9 WHERE entity_id = ?1",
+                    params![
+                        r.id,
+                        t,
+                        a,
+                        f,
+                        if feels.is_empty() { m.thoughts } else { feels },
+                        if intent.is_empty() { m.intent } else { intent },
+                        attitude_word(t, a, f, hostile),
+                        now,
+                        r.deceiving
+                    ],
+                )
+                .map_err(err)?;
+            if let Some(mem) = r.remember.as_deref().map(|x| tidy(x, 160)).filter(|x| !x.is_empty()) {
+                self.db.execute("INSERT INTO npc_memories (entity_id, at, text) VALUES (?1, ?2, ?3)", params![r.id, now, mem]).map_err(err)?;
+            }
+            for l in r.learned.iter().take(2) {
+                let what = tidy(&l.what, 160);
+                if !what.is_empty() {
+                    self.learn_claim(r.id, &what, confidence(&l.sure), if l.about_player { player } else { None }, l.crime, l.juice.clamp(1, 5))?;
+                }
+            }
+            if let Some(p) = player {
+                self.act_on_secret(r.id, p, &r.secret)?;
+            }
+            for o in r.others.iter().filter(|o| o.id != r.id && allowed.contains(&o.id)) {
+                let feels = tidy(&o.feels, 40);
+                if !feels.is_empty() {
+                    self.db
+                        .execute("INSERT INTO relationships (a, b, state) VALUES (?1, ?2, ?3) ON CONFLICT(a, b) DO UPDATE SET state = excluded.state", params![r.id, o.id, feels])
+                        .map_err(err)?;
+                }
+            }
+        }
+        Ok(done.len())
+    }
+
+    fn person_line(&self, id: i64, player_id: i64, player: &str) -> Result<Option<String>> {
+        let Some(m) = self.mind(id)? else { return Ok(None) };
+        let mut line = format!("{}: {} {player}, {} {player}, {} {player}.", m.name, trust_word(m.trust), affection_word(m.affection), fear_word(m.fear));
+        if !m.goals.is_empty() {
+            line += &format!(" Wants: {}.", goals_text(&m.goals));
+        }
+        if !m.thoughts.is_empty() {
+            line += &format!(" Feels: {}", m.thoughts);
+            if !line.ends_with(['.', '!', '?']) {
+                line.push('.');
+            }
+        }
+        if !m.intent.is_empty() {
+            line += &format!(" Intends: {}", m.intent);
+            if !line.ends_with(['.', '!', '?']) {
+                line.push('.');
+            }
+        }
+        let mem = self.memories_of(id, MEMORIES_NOTED)?;
+        if !mem.is_empty() {
+            line += &format!(" Remembers: {}", mem.join(" "));
+            if !line.ends_with(['.', '!', '?']) {
+                line.push('.');
+            }
+        }
+        let knows = self.knows_lines(id, player_id, 3)?;
+        line += &format!(" Knows about {player}: {}.", if knows.is_empty() { "only their own dealings with them".to_string() } else { knows.join("; ") });
+        if m.deceiving {
+            line += &format!(" Means to mislead {player}.");
+        }
+        if let Some(s) = self.standing_line(id, player)? {
+            line += &format!(" {s}");
+        }
+        Ok(Some(line))
+    }
+
+    /// The narrator's <people>: for each person with a mind here whom the player has noticed,
+    /// how they feel about the player, what they want, feel and intend, what they remember. Only
+    /// people whose inner state changed since the narrator was last told, so a quiet turn adds
+    /// nothing. Someone who means to mislead the player is marked so the narrator plays the lie
+    /// well; seeing through it is the player's job, never a roll. Call with the turn set: what
+    /// was told is journaled with it.
+    pub fn people_note(&self, loc: i64, player_id: i64, player: &str) -> Result<Option<String>> {
+        let mut lines = Vec::new();
+        for (id, _) in self.minded_at(loc)? {
+            if self.knowledge("entity", id)?.is_none_or(|k| k == SENSED) {
+                continue;
+            }
+            let Some(line) = self.person_line(id, player_id, player)? else { continue };
+            let key = format!("shown_mind:{id}");
+            let stamp = format!("{:x}", fnv(&line));
+            if self.meta(&key)?.as_deref() == Some(stamp.as_str()) {
+                continue;
+            }
+            self.set_meta(&key, &stamp)?;
+            lines.push(line);
+        }
+        Ok((!lines.is_empty()).then(|| format!("<people>\n{}\n</people>", lines.join("\n"))))
+    }
+
+    /// People the player has dealt with, out of sight for at least a day of story time, who are
+    /// due an offscreen update. Never anyone where the player is.
+    pub fn offscreen_due(&self, player_loc: Option<i64>, limit: usize) -> Result<Vec<i64>> {
+        let now = self.now()?;
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT e.id FROM entities e JOIN npc_minds m ON m.entity_id = e.id
+                 WHERE e.alive = 1 AND e.kind = 'npc' AND m.personality <> '' AND m.updated_at > 0 AND m.updated_at <= ?1
+                 AND (e.location_id IS NULL OR e.location_id <> ?2)
+                 AND e.id NOT IN (SELECT entity_id FROM party) AND e.id NOT IN (SELECT agent_id FROM errands WHERE status = 'out')
+                 AND e.id NOT IN (SELECT worker_id FROM jobs WHERE status = 'active' AND holding_id IS NOT NULL)
+                 ORDER BY m.updated_at LIMIT ?3",
+            )
+            .map_err(err)?;
+        let rows = stmt.query_map(params![now - DAY, player_loc.unwrap_or(-1), limit as i64], |r| r.get(0)).map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    /// Where these people could plausibly have gone: where they are, what that's part of, the
+    /// places next to it and their home. As <places> plus the ids allowed.
+    pub fn offscreen_places(&self, ids: &[i64], player_loc: Option<i64>) -> Result<(String, Vec<i64>)> {
+        let mut places: Vec<i64> = Vec::new();
+        let add = |p: Option<i64>, places: &mut Vec<i64>| {
+            if let Some(p) = p.filter(|p| Some(*p) != player_loc && !places.contains(p)) {
+                places.push(p);
+            }
+        };
+        for &id in ids {
+            let (loc, home): (Option<i64>, Option<i64>) = self
+                .db
+                .query_row("SELECT e.location_id, m.home_id FROM entities e JOIN npc_minds m ON m.entity_id = e.id WHERE e.id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(err)?;
+            add(loc, &mut places);
+            add(home, &mut places);
+            if let Some(l) = loc {
+                let parent: Option<i64> = self.db.query_row("SELECT parent_id FROM locations WHERE id = ?1", params![l], |r| r.get(0)).optional().map_err(err)?.flatten();
+                add(parent, &mut places);
+                let mut stmt = self.db.prepare("SELECT CASE WHEN a = ?1 THEN b ELSE a END FROM routes WHERE a = ?1 OR b = ?1 LIMIT 8").map_err(err)?;
+                let next: Vec<i64> = stmt.query_map(params![l], |r| r.get(0)).map_err(err)?.collect::<std::result::Result<_, _>>().map_err(err)?;
+                for n in next {
+                    add(Some(n), &mut places);
+                }
+            }
+        }
+        places.truncate(16);
+        let mut block = String::from("<places>\n");
+        for &p in &places {
+            let (name, kind): (String, String) = self.db.query_row("SELECT name, kind FROM locations WHERE id = ?1", params![p], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+            block += &format!("<place id=\"{p}\" name=\"{}\" kind=\"{kind}\"/>\n", name.replace('"', "'"));
+        }
+        block += "</places>";
+        Ok((block, places))
+    }
+
+    /// Applies what people did while away. Only ids and places they were shown, never into the
+    /// player's place. Returns how many changed.
+    pub fn apply_offscreen(&self, outs: &[Offscreen], allowed: &[i64], places: &[i64], player_loc: Option<i64>) -> Result<usize> {
+        let now = self.now()?;
+        let mut done = HashSet::new();
+        for o in outs.iter().filter(|o| allowed.contains(&o.id)) {
+            if !done.insert(o.id) {
+                continue;
+            }
+            let Some(m) = self.mind(o.id)? else { continue };
+            let mut goals = m.goals.clone();
+            if let Some(g) = goals.iter_mut().find(|(_, s)| s != "done" && s != "abandoned") {
+                match o.goal.as_str() {
+                    "advanced" => g.1 = "advancing".into(),
+                    "setback" => g.1 = "setback".into(),
+                    "done" => g.1 = "done".into(),
+                    "abandoned" => g.1 = "abandoned".into(),
+                    _ => {}
+                }
+            }
+            let did = tidy(&o.did, 240);
+            let intent = tidy(&o.intent, 160);
+            self.db
+                .execute(
+                    "UPDATE npc_minds SET goals = ?2, activity = ?3, intent = ?4, updated_at = ?5 WHERE entity_id = ?1",
+                    params![o.id, goals_json(&goals), if did.is_empty() { m.activity } else { did }, if intent.is_empty() { m.intent } else { intent }, now],
+                )
+                .map_err(err)?;
+            if let Some(p) = o.moved_to.filter(|p| places.contains(p) && Some(*p) != player_loc) {
+                self.db.execute("UPDATE entities SET location_id = ?2 WHERE id = ?1", params![o.id, p]).map_err(err)?;
+            }
+            if let Some(pl) = self.player()? {
+                self.act_on_secret(o.id, pl, &o.secret)?;
+            }
+        }
+        Ok(done.len())
+    }
+}
+
+/// FNV-1a, stable across Rust versions (saved to the world).
+fn fnv(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::fog::KNOWN;
+
+    #[test]
+    fn the_codex_says_who_a_named_person_is_even_after_the_cartographer_did() {
+        let (w, town, _, oda) = town();
+        w.db.execute("UPDATE npc_minds SET trust = 7 WHERE entity_id = ?1", params![oda]).unwrap();
+        let maud = w.add_entity("npc", "Maud Sandever", Some(town), 3).unwrap();
+        let codex = vec![("Oda, the landlady".to_string(), "Oda keeps the Lantern; she trusts nobody until they pay twice.".to_string()), ("Maud".to_string(), "Maud Sandever, salvage boss, reads tides and people alike.".to_string())];
+        assert_eq!(w.minds_from_codex(&codex).unwrap(), 2);
+        let personality = |id: i64| w.db.query_row("SELECT personality FROM npc_minds WHERE entity_id = ?1", params![id], |r| r.get::<_, String>(0)).unwrap();
+        assert!(personality(oda).starts_with("Oda keeps the Lantern"), "the entry replaces the Cartographer's sketch");
+        let trust: f64 = w.db.query_row("SELECT trust FROM npc_minds WHERE entity_id = ?1", params![oda], |r| r.get(0)).unwrap();
+        assert_eq!(trust, 7.0, "how she feels is kept");
+        assert!(personality(maud).starts_with("Maud Sandever, salvage boss"));
+        w.db.execute("UPDATE npc_minds SET personality = 'Changed by the story.' WHERE entity_id = ?1", params![oda]).unwrap();
+        assert_eq!(w.minds_from_codex(&codex).unwrap(), 0, "once only");
+        assert_eq!(personality(oda), "Changed by the story.");
+    }
+
+    fn town() -> (World, i64, i64, i64) {
+        let w = World::in_memory().unwrap();
+        let town = w.add_location(None, "settlement", "Harrowmere", 2, "authored").unwrap();
+        let p = w.add_entity("player", "Wren", Some(town), 2).unwrap();
+        let oda = w.add_entity("npc", "Oda", Some(town), 2).unwrap();
+        w.db.execute("INSERT INTO npc_minds (entity_id, attitude) VALUES (?1, 'wary')", params![oda]).unwrap();
+        w.seed_mind(oda, "Dry, careful, loyal to her regulars.", &["Keep the Lantern running".into()], "wary").unwrap();
+        w.learn("entity", oda, KNOWN).unwrap();
+        (w, town, p, oda)
+    }
+
+    fn react(id: i64, trust: i32, affection: i32, fear: i32) -> Reaction {
+        Reaction { id, feels: "Something.".into(), trust, affection, fear, intent: "Watch her.".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn warming_up_gets_harder_souring_never_does() {
+        assert_eq!(allowed_shift(0, 3), 3);
+        assert_eq!(allowed_shift(5, 3), 2);
+        assert_eq!(allowed_shift(8, 3), 1);
+        assert_eq!(allowed_shift(8, -3), -3);
+        assert_eq!(allowed_shift(0, 9), 3);
+        assert_eq!(allowed_shift(0, -9), -3);
+    }
+
+    #[test]
+    fn reactions_are_capped_applied_and_undone_with_their_turn() {
+        let (mut w, _, _, oda) = town();
+        assert_eq!(w.mind(oda).unwrap().unwrap().trust, -2, "seeded from 'wary'");
+        w.set_turn("m2", "v1").unwrap();
+        let mut r = react(oda, 3, 3, 0);
+        r.remember = Some("Wren paid her tab, even when broke.".into());
+        assert_eq!(w.apply_reactions(&[r, react(999, 3, 3, 3)], &[oda]).unwrap(), 1, "ids it wasn't shown are ignored");
+        w.set_turn("", "").unwrap();
+        let m = w.mind(oda).unwrap().unwrap();
+        assert_eq!((m.trust, m.affection), (0, 2), "at most two a day");
+        assert_eq!(w.memories_of(oda, 5).unwrap().len(), 1);
+        w.set_turn("m3", "v1").unwrap();
+        w.apply_reactions(&[react(oda, 3, 3, 0)], &[oda]).unwrap();
+        w.set_turn("", "").unwrap();
+        let m = w.mind(oda).unwrap().unwrap();
+        assert_eq!((m.trust, m.affection), (0, 2), "and no more that day");
+        let att: String = w.db.query_row("SELECT attitude FROM npc_minds WHERE entity_id = ?1", params![oda], |r| r.get(0)).unwrap();
+        assert_eq!(att, "friendly");
+
+        // Ten days of gushing moments still can't buy unconditional love any faster than this.
+        for i in 0..10 {
+            w.advance(DAY).unwrap();
+            w.set_turn(&format!("g{i}"), "").unwrap();
+            w.apply_reactions(&[react(oda, 3, 3, 0)], &[oda]).unwrap();
+            w.set_turn("", "").unwrap();
+        }
+        let m = w.mind(oda).unwrap().unwrap();
+        assert_eq!((m.trust, m.affection), (FEELING_MAX, FEELING_MAX));
+        // One betrayal costs the full 3.
+        w.set_turn("betray", "").unwrap();
+        w.apply_reactions(&[react(oda, -3, -3, 0)], &[oda]).unwrap();
+        w.set_turn("", "").unwrap();
+        assert_eq!(w.mind(oda).unwrap().unwrap().trust, FEELING_MAX - 3);
+
+        // Deleting every one of those messages puts her back exactly as she was.
+        let mut turns: Vec<String> = vec!["betray".into()];
+        turns.extend((0..10).rev().map(|i| format!("g{i}")));
+        turns.push("m2".into());
+        w.undo(&turns).unwrap();
+        let m = w.mind(oda).unwrap().unwrap();
+        assert_eq!((m.trust, m.affection), (-2, 0));
+        assert!(w.memories_of(oda, 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_narrator_hears_about_people_only_when_something_changed() {
+        let (mut w, town, p, oda) = town();
+        w.set_turn("m1", "").unwrap();
+        let first = w.people_note(town, p, "Wren").unwrap().unwrap();
+        assert!(first.contains("Oda: is wary of Wren"));
+        assert!(first.contains("Wants: Keep the Lantern running."));
+        assert!(w.people_note(town, p, "Wren").unwrap().is_none(), "nothing changed");
+        w.apply_reactions(&[react(oda, 3, 0, 0)], &[oda]).unwrap();
+        assert!(w.people_note(town, p, "Wren").unwrap().unwrap().contains("neither trusts nor distrusts"));
+        w.set_turn("", "").unwrap();
+    }
+
+    #[test]
+    fn people_the_player_has_not_noticed_stay_out_of_the_note() {
+        let (w, town, p, _) = town();
+        let hidden = w.add_entity("npc", "Spy", Some(town), 3).unwrap();
+        w.db.execute("INSERT INTO npc_minds (entity_id) VALUES (?1)", params![hidden]).unwrap();
+        w.seed_mind(hidden, "Patient and cruel.", &[], "").unwrap();
+        let note = w.people_note(town, p, "Wren").unwrap().unwrap();
+        assert!(!note.contains("Spy"));
+    }
+
+    #[test]
+    fn people_live_on_while_the_player_is_away() {
+        let (w, town, p, oda) = town();
+        let mill = w.add_location(None, "building", "Old Mill", 1, "generated").unwrap();
+        w.add_route(town, mill, "road", 2.0, 1).unwrap();
+        assert!(w.offscreen_due(Some(town), 5).unwrap().is_empty(), "never dealt with the player");
+        w.apply_reactions(&[react(oda, 1, 0, 0)], &[oda]).unwrap();
+        assert!(w.offscreen_due(Some(town), 5).unwrap().is_empty(), "she's right here");
+        w.db.execute("UPDATE entities SET location_id = ?2 WHERE id = ?1", params![p, mill]).unwrap();
+        assert!(w.offscreen_due(Some(mill), 5).unwrap().is_empty(), "not a day yet");
+        w.advance(3 * DAY).unwrap();
+        let due = w.offscreen_due(Some(mill), 5).unwrap();
+        assert_eq!(due, vec![oda]);
+        let cast = w.cast_block(&due, "Wren", true).unwrap();
+        assert!(cast.contains("away=\"3 days\""));
+        let (block, places) = w.offscreen_places(&due, Some(mill)).unwrap();
+        assert!(block.contains("Harrowmere") && !block.contains("Old Mill"), "never into the player's place");
+        let out = Offscreen { id: oda, did: "Kept the tavern open through a storm.".into(), goal: "advanced".into(), moved_to: Some(mill), intent: "Ask Wren about the ledger.".into(), secret: "none".into() };
+        assert_eq!(w.apply_offscreen(&[out], &due, &places, Some(mill)).unwrap(), 1);
+        let m = w.mind(oda).unwrap().unwrap();
+        assert_eq!(m.goals[0].1, "advancing");
+        assert_eq!(w.entity_location(oda).unwrap(), Some(town), "the mill wasn't offered");
+        assert!(w.offscreen_due(Some(mill), 5).unwrap().is_empty(), "caught up");
+    }
+
+    #[test]
+    fn a_witness_can_choose_blackmail_and_the_narrator_hears_only_what_they_know() {
+        let (mut w, town, p, oda) = town();
+        let f = crate::world::knowledge::FactIn {
+            kind: "theft".into(),
+            summary: "Wren was caught stealing the harbormaster's seal.".into(),
+            actor: Some(p),
+            victim: None,
+            location: Some(town),
+            juice: 3,
+            crime: true,
+        };
+        w.witnessed(&f, &[oda]).unwrap();
+        w.set_turn("m1", "").unwrap();
+        let r = Reaction { secret: "blackmail".into(), deceiving: true, intent: "Make Wren pay for her silence.".into(), ..react(oda, 0, -1, 0) };
+        w.apply_reactions(&[r], &[oda]).unwrap();
+        let acted: String = w.db.query_row("SELECT acted FROM beliefs WHERE entity_id = ?1", params![oda], |r| r.get(0)).unwrap();
+        assert_eq!(acted, "blackmail");
+        let wanted: i64 = w.db.query_row("SELECT COUNT(*) FROM wanted", [], |r| r.get(0)).unwrap();
+        assert_eq!(wanted, 0, "she kept it to herself, for a price");
+        let note = w.people_note(town, p, "Wren").unwrap().unwrap();
+        assert!(note.contains("Knows about Wren: saw it happen: Wren was caught stealing the harbormaster's seal"), "{note}");
+        assert!(note.contains("Means to mislead Wren."));
+        // Seeing through her is the player's job: no roll, no hint in the note.
+        assert!(!note.contains("can tell") && !note.contains("sit right"), "{note}");
+        w.set_turn("", "").unwrap();
+        let cast = w.cast_block(&[oda], "Wren", false).unwrap();
+        assert!(cast.contains("Knows about Wren: saw it happen"));
+    }
+
+    #[test]
+    fn what_people_are_told_becomes_what_they_believe() {
+        let (w, _, p, oda) = town();
+        let r = Reaction {
+            learned: vec![Learned { what: "Wren says she works for the harbormaster.".into(), sure: "doubtful".into(), about_player: true, crime: false, juice: 1 }],
+            ..react(oda, 0, 0, 0)
+        };
+        w.apply_reactions(&[r], &[oda]).unwrap();
+        assert_eq!(w.knows_lines(oda, p, 3).unwrap(), vec!["was told, and doubts it: Wren says she works for the harbormaster".to_string()]);
+    }
+
+    #[test]
+    fn people_in_a_scene_can_change_how_they_see_each_other() {
+        let (w, town, _, oda) = town();
+        let pell = w.add_entity("npc", "Pell", Some(town), 2).unwrap();
+        w.db.execute("INSERT INTO npc_minds (entity_id) VALUES (?1)", params![pell]).unwrap();
+        w.seed_mind(pell, "Lazy and vain.", &[], "").unwrap();
+        let r = Reaction { others: vec![Toward { id: pell, feels: "contempt".into() }, Toward { id: 999, feels: "love".into() }], ..react(oda, 0, 0, 0) };
+        w.apply_reactions(&[r], &[oda, pell]).unwrap();
+        assert!(w.cast_block(&[oda], "Wren", false).unwrap().contains("Relationships: Pell: contempt"));
+        let n: i64 = w.db.query_row("SELECT COUNT(*) FROM relationships", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1, "only people it was shown");
+    }
+
+    #[test]
+    fn names_count_as_mentioned_by_any_real_part() {
+        assert!(mentioned("Oda slams the mug down.", "Oda"));
+        assert!(mentioned("pell is grinning", "Watchman Pell"));
+        assert!(!mentioned("the watchman at the gate", "Watchman Pell"));
+        assert!(!mentioned("Odalys waves", "Oda"));
+    }
+
+    #[test]
+    fn schemas_only_allow_what_was_shown() {
+        let s = react_schema(&[11, 12]);
+        assert_eq!(s["properties"]["cast"]["items"]["properties"]["id"]["enum"], json!([11, 12]));
+        assert_eq!(react_schema(&[11])["properties"]["cast"]["items"]["properties"]["others"]["maxItems"], json!(0));
+        let o = offscreen_schema(&[11], &[]);
+        assert_eq!(o["properties"]["cast"]["items"]["properties"]["moved_to"], json!({ "type": "null" }));
+        assert_eq!(seed_feelings("Hostile"), (-4, -4, 0));
+        assert_eq!(attitude_word(0, 0, 5, false), "afraid");
+    }
+}

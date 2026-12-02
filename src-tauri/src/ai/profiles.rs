@@ -16,6 +16,14 @@ pub fn seed() -> u32 {
     ((x ^ (x >> 31)) & 0xFFFF_FFFE) as u32
 }
 
+/// The dash and "<" token bans, once read from the vocab, so structured jobs get them too: no
+/// prompt has to ask for them, and neither JSON nor any text field needs those tokens.
+static BANS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+
+pub fn set_bans(bans: &[u32]) {
+    let _ = BANS.set(bans.to_vec());
+}
+
 fn bans_json(bans: &[u32]) -> Value {
     Value::Array(bans.iter().map(|&id| json!([id, false])).collect())
 }
@@ -34,6 +42,9 @@ fn base(slot: u32, prompt: &str, n_predict: u32) -> Value {
     })
 }
 
+/// How far back DRY looks for repeated runs, in tokens: about the last three replies.
+pub const DRY_WINDOW: u32 = 2048;
+
 /// Narrator and other prose: min_p does the trimming (top_p off), temperature runs last in
 /// llama.cpp's chain, DRY catches looping phrases, every dash token is banned.
 pub fn prose(slot: u32, prompt: &str, n_predict: u32, temperature: f32, bans: &[u32]) -> Value {
@@ -47,9 +58,11 @@ pub fn prose(slot: u32, prompt: &str, n_predict: u32, temperature: f32, bans: &[
     // Default sequence breakers (\n : " *) stay as they are.
     o.insert("dry_multiplier".into(), json!(0.8));
     o.insert("dry_base".into(), json!(1.75));
-    o.insert("dry_allowed_length".into(), json!(3));
-    // The whole slot. (This server build rejects -1.)
-    o.insert("dry_penalty_last_n".into(), json!(super::engine::SLOT_CTX));
+    // Only the last few replies, and only runs longer than a name or a long word: over the whole
+    // slot, any three tokens seen anywhere before (the card, the Codex, a name) get pushed off
+    // course mid-word, which spells "suffocating" as "suffocous".
+    o.insert("dry_allowed_length".into(), json!(4));
+    o.insert("dry_penalty_last_n".into(), json!(DRY_WINDOW));
     o.insert("logit_bias".into(), bans_json(bans));
     b
 }
@@ -65,7 +78,26 @@ pub fn data(slot: u32, prompt: &str, n_predict: u32, temperature: f32, schema: V
     o.insert("min_p".into(), json!(0.05));
     o.insert("dry_multiplier".into(), json!(0.0));
     o.insert("json_schema".into(), schema);
+    if let Some(bans) = BANS.get().filter(|b| !b.is_empty()) {
+        o.insert("logit_bias".into(), bans_json(bans));
+    }
     b
+}
+
+/// The interpreter's requests: structured, on its own slot, and with its own adapter when the
+/// server has one loaded (engine::INTERPRETER_LORA). Every request to its slot goes through
+/// here, the warmup included, so the slot's cache is always made the same way.
+pub fn interpreter(prompt: &str, n_predict: u32, temperature: f32, schema: Value) -> Value {
+    let mut b = data(super::engine::SLOT_INTERPRETER, prompt, n_predict, temperature, schema);
+    with_lora(&mut b);
+    b
+}
+
+/// Asks for the interpreter's adapter, when it's loaded.
+pub fn with_lora(b: &mut Value) {
+    if super::engine::INTERPRETER_LORA.load(Ordering::SeqCst) {
+        b["lora"] = json!([{ "id": 0, "scale": 1.0 }]);
+    }
 }
 
 /// Creative structured output (choices): JSON schema plus the prose bans.

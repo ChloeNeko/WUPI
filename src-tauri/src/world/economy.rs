@@ -158,11 +158,20 @@ impl World {
         let poverty = (2.0 - wealth as f64).max(0.0) / 2.0;
         let markup = 1.0 + greed / 400.0;
         let scam_chance = ((100.0 - honesty) / 100.0).powf(1.5) * (0.15 + 0.85 * poverty);
-        let scam = referee.happens(scam_chance);
-        let mut asked = fair as f64 * markup * referee.variance(0.1);
+        // The same seller asks the same for the same thing all day: three asks for a bed once got
+        // 56, 55 and 57 copper (playtest 3). Their dice for it are fixed per day; whether the
+        // buyer spots a scam is still their own roll.
+        let mut fixed = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (location, vendor, category, base_value, quality, self.now()?.div_euclid(super::clock::DAY)).hash(&mut h);
+            Referee::seeded(h.finish())
+        };
+        let scam = fixed.happens(scam_chance);
+        let mut asked = fair as f64 * markup * fixed.variance(0.1);
         let mut noticed = false;
         if scam {
-            asked *= 1.5 + referee.unit() * 2.5;
+            asked *= 1.5 + fixed.unit() * 2.5;
             noticed = referee.check(buyer_eye, 8.0 + wits).degree.succeeded();
         }
         Ok(Quote { fair, asked: asked.round().max(1.0) as i64, scam, noticed })
@@ -247,6 +256,44 @@ impl World {
 
     /// "3 gold, 12 silver" using the story's coins. Coins are stored as JSON pairs of
     /// [name, value in base units], biggest first.
+    /// What the story's Codex says something costs ("a bowl of stew is 3 coppers at the Half
+    /// Tide"): the amount nearest a mention of the thing's last word, in base units. The card is
+    /// the truth the story is told from, so a stated price beats the engine's own. Playtest 4's
+    /// narrator quoted the Codex's 3 coppers while the engine charged 26.
+    pub fn codex_price(&self, thing: &str) -> Result<Option<i64>> {
+        let coins: Vec<(String, i64)> = self
+            .meta("currency")?
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]);
+        let stem = |w: &str| w.trim_end_matches('s').to_string();
+        let Some(head) = super::build::simplify(thing).split(' ').filter(|w| w.len() >= 3).last().map(stem) else { return Ok(None) };
+        let descriptions: Vec<String> = {
+            let mut stmt = self.db.prepare("SELECT description FROM codex").map_err(err)?;
+            let rows = stmt.query_map([], |r| r.get(0)).map_err(err)?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+        for d in descriptions {
+            for sentence in d.to_lowercase().split(['.', ';', '!', '?', '\n']) {
+                let tokens: Vec<&str> = sentence.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).collect();
+                let Some(at) = tokens.iter().position(|t| stem(t) == head) else { continue };
+                let mut best: Option<(usize, i64)> = None;
+                for i in 1..tokens.len() {
+                    let Some((_, v)) = coins.iter().find(|(n, _)| stem(&n.to_lowercase()) == stem(tokens[i])) else { continue };
+                    let Some(n) = tokens[i - 1].parse::<i64>().ok().or_else(|| super::holdings::number_word(tokens[i - 1])) else { continue };
+                    let far = at.abs_diff(i);
+                    if best.is_none_or(|(d, _)| far < d) {
+                        best = Some((far, n * v));
+                    }
+                }
+                if let Some((far, amount)) = best.filter(|(far, _)| *far <= 8) {
+                    let _ = far;
+                    return Ok(Some(amount));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub fn money(&self, amount: i64) -> Result<String> {
         let coins: Vec<(String, i64)> = self
             .meta("currency")?
@@ -265,11 +312,28 @@ impl World {
         }
         Ok(parts.join(", "))
     }
+
+    /// The narrator's <lore> line on what the story's coins are worth against each other, for
+    /// a question asked out of character.
+    pub fn currency_note(&self) -> Result<String> {
+        let coins: Vec<(String, i64)> = self
+            .meta("currency")?
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]);
+        let pairs: Vec<String> = coins.windows(2).filter(|w| w[1].1 > 0).map(|w| format!("1 {} is {} {}", w[0].0, w[0].1 / w[1].1, w[1].0)).collect();
+        Ok(format!("<lore>Coins: {}.</lore>", if pairs.is_empty() { coins.iter().map(|c| c.0.clone()).collect::<Vec<_>>().join(", ") } else { pairs.join(", ") }))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coins_are_explained_by_what_they_are_worth() {
+        let w = World::in_memory().unwrap();
+        assert_eq!(w.currency_note().unwrap(), "<lore>Coins: 1 gold is 100 silver, 1 silver is 100 copper.</lore>");
+    }
 
     fn towns() -> (World, i64, i64, i64) {
         let w = World::in_memory().unwrap();
@@ -317,15 +381,27 @@ mod tests {
         let mut r = Referee::seeded(11);
         let mut poor = 0;
         let mut rich = 0;
-        for _ in 0..1000 {
-            if w.quote(&mut r, hamlet, Some(crook), "food", 20, 50, 5.0).unwrap().scam {
+        // A seller's dice are fixed per thing per day, so each try is a different thing.
+        for i in 0..1000 {
+            if w.quote(&mut r, hamlet, Some(crook), "food", 20 + i, 50, 5.0).unwrap().scam {
                 poor += 1;
             }
-            if w.quote(&mut r, capital, Some(crook), "food", 20, 50, 5.0).unwrap().scam {
+            if w.quote(&mut r, capital, Some(crook), "food", 20 + i, 50, 5.0).unwrap().scam {
                 rich += 1;
             }
         }
         assert!(poor > rich * 3, "poor {poor} rich {rich}");
+    }
+
+    #[test]
+    fn asking_again_gets_the_same_price() {
+        let (w, _, town, _) = towns();
+        let keeper = w.add_entity("npc", "Harlen", Some(town), 1).unwrap();
+        let mut r = Referee::new();
+        let first = w.quote(&mut r, town, Some(keeper), "lodging", 50, 50, 5.0).unwrap().asked;
+        for _ in 0..5 {
+            assert_eq!(w.quote(&mut r, town, Some(keeper), "lodging", 50, 50, 5.0).unwrap().asked, first);
+        }
     }
 
     #[test]

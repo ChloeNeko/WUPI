@@ -170,7 +170,10 @@ pub fn roll_encounter(referee: &mut Referee, danger: i32, terrain: &str, at_nigh
         (0.12 + rarity.threat_bonus() as f64 * 0.04, Nature::Discovery),
     ];
     let nature = *referee.pick(&table).unwrap_or(&Nature::Neutral);
-    let threat_tier = (danger.max(1) + rarity.threat_bonus() + referee.range(-1, 1) as i32).clamp(1, 10);
+    // The same scale places use for their hostiles (build::roll_budget): danger 5 country breeds
+    // tier 3 trouble, and only rare finds run to legends. Danger counted one for one once made
+    // four human smugglers in a swamp tier 7.
+    let threat_tier = (danger.max(0) / 2 + 1 + rarity.threat_bonus() + referee.range(-1, 1) as i32).clamp(1, 10);
     Encounter { rarity, nature, threat_tier, danger, terrain: terrain.to_string(), at_night, camping }
 }
 
@@ -185,7 +188,25 @@ impl World {
         Ok(self.db.last_insert_rowid())
     }
 
+    /// The way between two places. Two places are joined once: a second way between the same
+    /// two (a journey's leg laid over a street the Cartographer already made) is the same way.
     pub fn add_route(&self, a: i64, b: i64, terrain: &str, km: f64, danger: i32) -> Result<i64> {
+        let existing: Option<i64> = self
+            .db
+            .query_row(
+                "SELECT id FROM routes WHERE ((a = ?1 AND b = ?2) OR (a = ?2 AND b = ?1)) AND concealment = 0 AND one_way = 0 ORDER BY id LIMIT 1",
+                params![a, b],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        match existing {
+            Some(id) => Ok(id),
+            None => self.insert_route(a, b, terrain, km, danger),
+        }
+    }
+
+    fn insert_route(&self, a: i64, b: i64, terrain: &str, km: f64, danger: i32) -> Result<i64> {
         self.db
             .execute(
                 "INSERT INTO routes (a, b, terrain, distance_km, danger) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -197,9 +218,76 @@ impl World {
 
     /// A route that has to be found before it can be used.
     pub fn add_secret_route(&self, a: i64, b: i64, terrain: &str, km: f64, danger: i32, concealment: i32) -> Result<i64> {
-        let id = self.add_route(a, b, terrain, km, danger)?;
+        let id = self.insert_route(a, b, terrain, km, danger)?;
         self.db.execute("UPDATE routes SET concealment = ?2 WHERE id = ?1", params![id, concealment]).map_err(err)?;
         Ok(id)
+    }
+
+    pub fn route_km(&self, route: i64) -> Result<f64> {
+        self.db.query_row("SELECT distance_km FROM routes WHERE id = ?1", params![route], |r| r.get(0)).map_err(err)
+    }
+
+    /// The shortest known route straight between two places, in km.
+    pub fn km_between(&self, a: i64, b: i64) -> Result<Option<f64>> {
+        self.db
+            .query_row(
+                "SELECT MIN(distance_km) FROM routes WHERE (a = ?1 AND b = ?2) OR (a = ?2 AND b = ?1)",
+                params![a, b],
+                |r| r.get::<_, Option<f64>>(0),
+            )
+            .map_err(err)
+    }
+
+    /// The settlement a place is in (itself, when it's one).
+    pub fn town_of(&self, id: i64) -> Result<Option<i64>> {
+        let mut cur = Some(id);
+        for _ in 0..12 {
+            let Some(c) = cur else { break };
+            let (kind, parent): (String, Option<i64>) =
+                self.db.query_row("SELECT kind, parent_id FROM locations WHERE id = ?1", params![c], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+            if kind == "settlement" {
+                return Ok(Some(c));
+            }
+            cur = parent;
+        }
+        Ok(None)
+    }
+
+    /// The one settlement these words name, if exactly one.
+    pub fn town_named_in(&self, words: &str) -> Result<Option<i64>> {
+        let mut stmt = self.db.prepare("SELECT id, name FROM locations WHERE kind = 'settlement'").map_err(err)?;
+        let towns: Vec<(i64, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.filter_map(|r| r.ok()).collect();
+        let said = format!(" {} ", super::build::simplify(words));
+        let hits: Vec<i64> = towns
+            .iter()
+            .filter(|(_, n)| {
+                let n = super::build::simplify(n);
+                n.len() >= 3 && said.contains(&format!(" {n} "))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        Ok(if hits.len() == 1 { Some(hits[0]) } else { None })
+    }
+
+    /// Whether these words name a settlement other than `town` ("the inn at Fenford").
+    pub fn names_other_town(&self, words: &str, town: Option<i64>) -> Result<bool> {
+        let mut stmt = self.db.prepare("SELECT id, name FROM locations WHERE kind = 'settlement'").map_err(err)?;
+        let towns: Vec<(i64, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.filter_map(|r| r.ok()).collect();
+        let said = format!(" {} ", super::build::simplify(words));
+        Ok(towns.iter().filter(|(id, _)| Some(*id) != town).any(|(_, n)| {
+            let n = super::build::simplify(n);
+            n.len() >= 3 && said.contains(&format!(" {n} "))
+        }))
+    }
+
+    /// Two spots in one town, or side by side in the same place.
+    pub fn same_town(&self, a: i64, b: i64) -> Result<bool> {
+        if let (Some(x), Some(y)) = (self.town_of(a)?, self.town_of(b)?) {
+            return Ok(x == y);
+        }
+        let parent = |id: i64| self.db.query_row("SELECT parent_id FROM locations WHERE id = ?1", params![id], |r| r.get::<_, Option<i64>>(0)).map_err(err);
+        let (pa, pb) = (parent(a)?, parent(b)?);
+        Ok(pa.is_some() && pa == pb || pa == Some(b) || pb == Some(a))
     }
 
     pub fn location_name(&self, id: i64) -> Result<String> {
@@ -347,19 +435,30 @@ impl World {
             let mut left = leg.hours;
             while left > 1e-6 {
                 if today >= per_day {
-                    // Make camp for the night, out where the traveler is.
+                    // Make camp for the night, out where the traveler is. A night's sleep, unless
+                    // something finds the camp first.
                     nights += 1;
                     today = 0.0;
+                    self.set_resting("sleep")?;
                     for _ in 0..10 {
                         let t = self.advance(HOUR)?;
                         let p = leg.danger as f64 * 0.015 * 0.5 * if clock::is_dark(t) { 1.6 } else { 1.0 };
                         if referee.happens(p) {
+                            self.set_resting("")?;
                             let enc = roll_encounter(referee, leg.danger, &leg.terrain, clock::is_dark(t), true);
                             return self.stop(traveler, leg, i, start, nights, enc);
                         }
                     }
+                    self.set_resting("")?;
                 }
                 let step = left.min(1.0).min(per_day - today);
+                // A day on the road wears the traveler down, on foot most of all.
+                let tiring = match plan.method {
+                    Method::Walk => "walk",
+                    Method::Ride => "ride",
+                    _ => "other",
+                };
+                self.exert(traveler, (super::body::travel_exertion(tiring) as f64 * step).round() as i32)?;
                 let t = self.advance((step * HOUR as f64).round() as i64)?;
                 left -= step;
                 today += step;

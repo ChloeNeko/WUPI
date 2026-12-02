@@ -5,6 +5,8 @@ import { CardEditor } from "@/components/cards/CardEditor";
 import { PlayButton } from "@/components/chat/PlayButton";
 import { NewCardMenu } from "@/components/cards/NewCardMenu";
 import { Input } from "@/components/common/Field";
+import { ImportButton } from "@/components/common/ImportButton";
+import { importCards } from "@/lib/importers";
 import { EmptyState, Page, PageHeader } from "@/components/common/Page";
 import { Segmented } from "@/components/common/Segmented";
 import { blankCard, CARD_KINDS, KIND_BY_ID, type Card, type CardKind } from "@/lib/cards";
@@ -19,7 +21,7 @@ export type CardsIntent = { filter: CardsFilter; create?: CardKind; editId?: str
 
 export function CardsPage({ intent, onPlay }: { intent: CardsIntent; onPlay: (chatId: string) => void }) {
   const nav = NAV_BY_ID.cards;
-  const { ready, cards } = useLibrary();
+  const { ready, cards, saveCard, saveCodex } = useLibrary();
   const [filter, setFilter] = useState<CardsFilter>(intent.filter);
   const [cast, setCast] = useState<CastFilter>("all");
   const [query, setQuery] = useState("");
@@ -66,7 +68,25 @@ export function CardsPage({ intent, onPlay }: { intent: CardsIntent; onPlay: (ch
         title={nav.label}
         icon={nav.icon}
         color={nav.color}
-        actions={showHeaderPlus ? <NewCardMenu onPick={create} /> : undefined}
+        actions={
+          ready ? (
+            <>
+              {/* Character cards from other apps (PNG or JSON), with their lorebooks as Codex. */}
+              <ImportButton
+                label="Import Cards"
+                accept=".png,.json,image/png,application/json"
+                done={(n) => `Imported ${n} ${n === 1 ? "Card" : "Cards"}`}
+                onFile={async (file) => {
+                  const made = await importCards(file);
+                  made.codex.forEach(saveCodex);
+                  made.cards.forEach(saveCard);
+                  return made.cards.length;
+                }}
+              />
+              {showHeaderPlus && <NewCardMenu onPick={create} />}
+            </>
+          ) : undefined
+        }
       />
 
       <div className="mb-8 flex flex-wrap items-center gap-3">

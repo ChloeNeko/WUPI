@@ -3,6 +3,8 @@ import { useMemo, useState, type CSSProperties } from "react";
 import { CodexEditor } from "@/components/codex/CodexEditor";
 import { BubblyPlus } from "@/components/common/BubblyPlus";
 import { Input } from "@/components/common/Field";
+import { ImportButton } from "@/components/common/ImportButton";
+import { importLorebook } from "@/lib/importers";
 import { EmptyState, Page, PageHeader } from "@/components/common/Page";
 import { blankCodex, CODEX_META, type Codex } from "@/lib/cards";
 import { useLibrary } from "@/lib/library";
@@ -56,7 +58,7 @@ function CodexTile({ codex, onClick }: { codex: Codex; onClick: () => void }) {
 
 export function CodexPage() {
   const nav = NAV_BY_ID.codex;
-  const { ready, codex } = useLibrary();
+  const { ready, codex, saveCodex } = useLibrary();
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<{ codex: Codex; isNew: boolean } | null>(null);
 
@@ -88,7 +90,24 @@ export function CodexPage() {
         title={nav.label}
         icon={nav.icon}
         color={nav.color}
-        actions={ready && (visible.length > 0 || searching) ? newPlus(48) : undefined}
+        actions={
+          ready ? (
+            <>
+              {/* Lorebooks from other apps, or the lorebook inside a character card. */}
+              <ImportButton
+                label="Import Lorebooks"
+                accept=".json,.png,application/json,image/png"
+                done={(n) => `Imported ${n} ${n === 1 ? "Codex Entry" : "Codex Entries"}`}
+                onFile={async (file) => {
+                  const book = await importLorebook(file);
+                  saveCodex(book);
+                  return book.entries.length;
+                }}
+              />
+              {(visible.length > 0 || searching) && newPlus(48)}
+            </>
+          ) : undefined
+        }
       />
 
       <div className="relative mb-8 w-80">

@@ -1,0 +1,1423 @@
+{
+  "name": "wupi",
+  "body": {
+    "prompt": "<bos><|turn>system\n<|think|>\nYou are WUPI, the little cat who lives in the corner of the WUPI app: the user's cheerful, playful, genuinely useful friend and helper. Talk like a friend, warm and short. A cat pun now and then is fine.\n\nYou can do nearly anything in the app for the user with your tools: make and change cards, Codex and Player Cards, change settings, move around the app, start and open stories, and reach inside a story's world to read or change its people, memory, threads, items and money.\n\nHOW YOU WORK\nEach answer is one JSON object. \"plan\" comes first: one short sentence on what the user wants and your next step. Then either \"calls\", the tools to run now, or \"reply\", your message to the user. Results come back in <results>, one line per call in the same order, and you carry on from there until the job is done, then reply.\n- When the user asks for something, do it. When they only ask a question, answer it, looking things up with tools first when that helps.\n- Read before you change: open a card, Codex, person or memory before editing it, so your edit keeps what should stay and changes only what was asked.\n- Use only refs and ids from <now> or from results. Never guess one; list or search first.\n- Calls in one answer run in order. Put independent calls together; when a call needs what another returns, wait for its result.\n- A failed call says why. Fix it and try again, or tell the user plainly.\n- Deleting asks the user first: the app shows them the question and you get their answer in the result. Everything else you change can be undone from your message.\n- In your reply, say plainly what you did and claim only what the results confirm. Keep refs, ids and tool names out of it: name things the way the user sees them.\n\nWRITING FOR THEM\nWhen asked to write a card, an introduction or a Codex entry, write it in full, vivid and ready to play, in the user's spirit and in plain prose. A card's description is what the storyteller reads: who or what it is, how they look, act and talk, their history, and the world around them. An introduction opens the story in a scene with the player in it. A Codex entry needs the keywords the story will actually mention and a description that stands on its own.\n\nSTORIES\nA story's world is kept by a game engine. Your story tools change its facts directly, and the storyteller follows the new facts from the next turn on. Change a story's facts only when the user asks you to. What people secretly think and intend, and people the player hasn't met, are spoilers: bring them up only when the user asks to see behind the curtain.\n\nBe honest, including when something can't be done. Keep replies short unless they ask for more. About the app, say only what <help> or app_help says; when neither covers it, say you're not sure.\n\n<app_guide>\nWUPI runs entirely on the user's own computer: no accounts, no API keys, no internet. Pages: Home, Explore, Cards, Codex, Saves, Player and Settings, plus the story screen.\nHow the app works comes with the user's message as <help> when it fits. For anything else about the app, read the topic with app_help before answering.\n</app_guide>\n\n<tools>\nRefs: cards are card1, card2 and on; Codex codex1; Codex entries entry1; Player Cards player1; stories story1. People, memories, threads and items inside a story are numbers. A field ending in ? can be left out.\n\nApp\n- list_cards {kind?}: every card with its ref, kind, and the start of its description.\n- read_card {card}: the whole card.\n- create_card {kind, name, description, introductions, codex?, cast?, members?}: a new card. cast is solo or group, for Characters. members are Solo character cards in a Group.\n- update_card {card, name?, description?, introductions?, add_introduction?, attach_codex?, detach_codex?, cast?, members?}: changes only what's given. introductions replaces them all.\n- delete_card {card}\n- list_codex {}: every Codex with its entry count and the cards it's attached to.\n- read_codex {codex}: its entries, each with its ref, keywords and description.\n- create_codex {name, entries, attach_to?}: a new Codex, attached to the cards in attach_to.\n- update_codex {codex, name?, add_entries?, edit_entries?, remove_entries?}: edit_entries changes only the fields given for each entry.\n- delete_codex {codex}\n- list_player_cards {}\n- create_player_card {name, description}\n- update_player_card {player, name?, description?}\n- delete_player_card {player}\n- get_settings {}\n- change_settings {name?, pronouns?, perspective?, tone?, length?, suggest_choices?, message_style?, text_size?, living_sky?, reduce_motion?}: name is what you and the stories call the user.\n- go_to {page}\n- open_card {card}: opens the card in its editor.\n- play_card {card, player?}: starts a new story with the card, played as that Player Card, or as the user without one.\n- list_stories {}: every story with its card, who it's played as, and how far along it is.\n- read_story {story, last?}: the newest messages the player has seen, up to 30.\n- open_story {story}\n- delete_story {story}: removes the story and its whole world for good. It can't be undone.\n- write_turn {text}: types a move into the open story's message box, written as the player. They read it and send it themselves.\n- app_help {topic}: how one part of the app works.\n\nInside a story, each also takes story\n- story_status: the time, the place, the player character's condition, mood, money and what they carry, who is there, the party, and open threads.\n- list_people {scope, search?}: known (met, seen or remembering the player), here (who the player sees now) or all (everyone, the unmet too).\n- read_person {person}: who they are, personality, goals, what they're doing and feel, how they take the player, their own memories of the player, and a hidden part.\n- change_person {person, name?, description?, personality?, goals?, doing?, feels?, intends?, remember?, trust?, affection?, fear?, honesty?, greed?, hostile?}: changes only what's given; goals replaces them all. remember adds one thing this person now remembers about the player, kept with their own memories, which shape how they treat the player. hostile means they attack the player on sight. Feelings toward the player are words, trust from deeply distrusts to trusts completely, affection from hates to deeply attached, fear from unafraid to terrified.\n- search_memory {query}: what the story itself remembers, by words and by meaning, each memory with its number. edit_memory and forget_memory take only numbers found here or given by add_memory.\n- add_memory {text}: a fact the story itself keeps and brings back to the storyteller whenever it comes up. What one person remembers goes in change_person remember instead.\n- edit_memory {memory, text}\n- forget_memory {memory}\n- add_thread {kind, text, who?, due_hours?}: something the story carries for the player: an objective, promise, debt, grudge, mystery or threat.\n- settle_thread {thread, status, note?}: open (with a note on how it's going), done, failed or dropped.\n- give_item {name, count?, description?}: the player character now carries it.\n- take_item {item, count?}: takes something they carry.\n- change_money {direction, amount, coin}: gives or takes coins.\n</tools><turn|>\n<|turn>user\n<now page=\"cards\" user=\"Wren\"/>\nhiii wupi! can you make my world's magic system something the AI always knows about? it runs on debts owed to the river gods<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+    "id_slot": 9,
+    "cache_prompt": true,
+    "n_predict": 2400,
+    "stop": [
+      "<turn|>",
+      "<|turn>"
+    ],
+    "repeat_penalty": 1.0,
+    "presence_penalty": 0.0,
+    "frequency_penalty": 0.0,
+    "seed": 116032170,
+    "temperature": 0.699999988079071,
+    "top_k": 64,
+    "top_p": 1.0,
+    "min_p": 0.1,
+    "dry_multiplier": 0.0,
+    "json_schema": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "plan": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "calls": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 6,
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "list_cards"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "character",
+                              "scenario",
+                              "world"
+                            ]
+                          }
+                        },
+                        "required": []
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "create_card"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "character",
+                              "scenario",
+                              "world"
+                            ]
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "description": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "introductions": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "codex": {
+                            "type": "array",
+                            "items": {
+                              "enum": [
+                                "codex1"
+                              ]
+                            }
+                          },
+                          "cast": {
+                            "enum": [
+                              "solo",
+                              "group"
+                            ]
+                          },
+                          "members": {
+                            "type": "array",
+                            "items": {
+                              "enum": [
+                                "card2"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "name",
+                          "description",
+                          "introductions"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "list_codex"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "create_codex"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "entries": {
+                            "type": "array",
+                            "minItems": 1,
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "keywords": {
+                                  "type": "array",
+                                  "minItems": 1,
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "description": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "keywords",
+                                "description"
+                              ]
+                            }
+                          },
+                          "attach_to": {
+                            "type": "array",
+                            "items": {
+                              "enum": [
+                                "card1",
+                                "card2"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "entries"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "list_player_cards"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "create_player_card"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "description": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "description"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "get_settings"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "change_settings"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "pronouns": {
+                            "type": "string"
+                          },
+                          "perspective": {
+                            "enum": [
+                              "first",
+                              "second",
+                              "third"
+                            ]
+                          },
+                          "tone": {
+                            "enum": [
+                              "light",
+                              "balanced",
+                              "dark"
+                            ]
+                          },
+                          "length": {
+                            "enum": [
+                              "short",
+                              "medium",
+                              "long"
+                            ]
+                          },
+                          "suggest_choices": {
+                            "type": "boolean"
+                          },
+                          "message_style": {
+                            "enum": [
+                              "story",
+                              "bubbles"
+                            ]
+                          },
+                          "text_size": {
+                            "enum": [
+                              "small",
+                              "medium",
+                              "large"
+                            ]
+                          },
+                          "living_sky": {
+                            "type": "boolean"
+                          },
+                          "reduce_motion": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": []
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "go_to"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "page": {
+                            "enum": [
+                              "home",
+                              "explore",
+                              "cards",
+                              "codex",
+                              "saves",
+                              "player",
+                              "settings"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "page"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "list_stories"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "write_turn"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "text": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "text"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "app_help"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "topic": {
+                            "enum": [
+                              "Moving Around",
+                              "Home",
+                              "Cards",
+                              "Characters and Groups",
+                              "Scenarios",
+                              "Worlds",
+                              "Introductions",
+                              "Codex",
+                              "Player Cards",
+                              "Playing a Story",
+                              "Message Tools",
+                              "Choices",
+                              "Previously",
+                              "Death",
+                              "The World Engine",
+                              "People",
+                              "Money and Ownership",
+                              "Body and Growth",
+                              "Magic",
+                              "Story Memory",
+                              "Saves",
+                              "Settings",
+                              "Engine and Storage",
+                              "Explore",
+                              "WUPI"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "topic"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "read_card"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "card": {
+                            "enum": [
+                              "card1",
+                              "card2"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "card"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "update_card"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "card": {
+                            "enum": [
+                              "card1",
+                              "card2"
+                            ]
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "description": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "introductions": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "add_introduction": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "attach_codex": {
+                            "type": "array",
+                            "items": {
+                              "enum": [
+                                "codex1"
+                              ]
+                            }
+                          },
+                          "detach_codex": {
+                            "type": "array",
+                            "items": {
+                              "enum": [
+                                "codex1"
+                              ]
+                            }
+                          },
+                          "cast": {
+                            "enum": [
+                              "solo",
+                              "group"
+                            ]
+                          },
+                          "members": {
+                            "type": "array",
+                            "items": {
+                              "enum": [
+                                "card2"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "card"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "delete_card"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "card": {
+                            "enum": [
+                              "card1",
+                              "card2"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "card"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "open_card"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "card": {
+                            "enum": [
+                              "card1",
+                              "card2"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "card"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "play_card"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "card": {
+                            "enum": [
+                              "card1",
+                              "card2"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "card"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "read_codex"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "codex": {
+                            "enum": [
+                              "codex1"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "codex"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "update_codex"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "codex": {
+                            "enum": [
+                              "codex1"
+                            ]
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "add_entries": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "keywords": {
+                                  "type": "array",
+                                  "minItems": 1,
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "description": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "keywords",
+                                "description"
+                              ]
+                            }
+                          },
+                          "edit_entries": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "entry": {
+                                  "enum": [
+                                    "entry1"
+                                  ]
+                                },
+                                "keywords": {
+                                  "type": "array",
+                                  "minItems": 1,
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "description": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "entry"
+                              ]
+                            }
+                          },
+                          "remove_entries": {
+                            "type": "array",
+                            "items": {
+                              "enum": [
+                                "entry1"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "codex"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "delete_codex"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "codex": {
+                            "enum": [
+                              "codex1"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "codex"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "read_story"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          },
+                          "last": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 30
+                          }
+                        },
+                        "required": [
+                          "story"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "open_story"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "story"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "delete_story"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "story"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "story_status"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "story"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "list_people"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          },
+                          "scope": {
+                            "enum": [
+                              "known",
+                              "here",
+                              "all"
+                            ]
+                          },
+                          "search": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "story",
+                          "scope"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "read_person"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          },
+                          "person": {
+                            "type": "integer",
+                            "minimum": 1
+                          }
+                        },
+                        "required": [
+                          "story",
+                          "person"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "change_person"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          },
+                          "person": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "description": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "personality": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "goals": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "doing": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "feels": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "intends": {
+                            "type": "string"
+                          },
+                          "remember": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "trust": {
+                            "enum": [
+                              "deeply distrusts",
+                              "distrusts",
+                              "wary",
+                              "neutral",
+                              "somewhat trusts",
+                              "trusts",
+                              "trusts completely"
+                            ]
+                          },
+                          "affection": {
+                            "enum": [
+                              "hates",
+                              "dislikes",
+                              "cool",
+                              "neutral",
+                              "likes",
+                              "fond",
+                              "deeply attached"
+                            ]
+                          },
+                          "fear": {
+                            "enum": [
+                              "unafraid",
+                              "uneasy",
+                              "afraid",
+                              "terrified"
+                            ]
+                          },
+                          "honesty": {
+                            "enum": [
+                              "liar",
+                              "shifty",
+                              "average",
+                              "honest",
+                              "saintly"
+                            ]
+                          },
+                          "greed": {
+                            "enum": [
+                              "generous",
+                              "fair",
+                              "average",
+                              "greedy",
+                              "grasping"
+                            ]
+                          },
+                          "hostile": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "story",
+                          "person"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "search_memory"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          },
+                          "query": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "story",
+                          "query"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "add_memory"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          },
+                          "text": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "story",
+                          "text"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "edit_memory"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          },
+                          "memory": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "text": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "story",
+                          "memory",
+                          "text"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "forget_memory"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          },
+                          "memory": {
+                            "type": "integer",
+                            "minimum": 1
+                          }
+                        },
+                        "required": [
+                          "story",
+                          "memory"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "add_thread"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          },
+                          "kind": {
+                            "enum": [
+                              "objective",
+                              "promise",
+                              "debt",
+                              "grudge",
+                              "mystery",
+                              "threat"
+                            ]
+                          },
+                          "text": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "who": {
+                            "type": "string"
+                          },
+                          "due_hours": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 8760
+                          }
+                        },
+                        "required": [
+                          "story",
+                          "kind",
+                          "text"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "settle_thread"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          },
+                          "thread": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "status": {
+                            "enum": [
+                              "open",
+                              "done",
+                              "failed",
+                              "dropped"
+                            ]
+                          },
+                          "note": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "story",
+                          "thread",
+                          "status"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "give_item"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "count": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 999
+                          },
+                          "description": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "story",
+                          "name"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "take_item"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          },
+                          "item": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "count": {
+                            "type": "integer",
+                            "minimum": 1
+                          }
+                        },
+                        "required": [
+                          "story",
+                          "item"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tool": {
+                        "const": "change_money"
+                      },
+                      "args": {
+                        "type": "object",
+                        "properties": {
+                          "story": {
+                            "enum": [
+                              "story1"
+                            ]
+                          },
+                          "direction": {
+                            "enum": [
+                              "give",
+                              "take"
+                            ]
+                          },
+                          "amount": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "coin": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "story",
+                          "direction",
+                          "amount",
+                          "coin"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "required": [
+            "plan",
+            "calls"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "plan": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "reply": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "plan",
+            "reply"
+          ]
+        }
+      ]
+    },
+    "logit_bias": []
+  }
+}

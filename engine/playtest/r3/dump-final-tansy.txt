@@ -1,0 +1,575 @@
+-- clock
+  {"minutes":"25876"}
+-- locations
+  {"id":1,"parent":null,"kind":"settlement","name":"Tarnwick","built":1,"danger":3}
+  {"id":2,"parent":1,"kind":"dock","name":"Stone Quay","built":1,"danger":3}
+  {"id":3,"parent":1,"kind":"building","name":"The Nine Cranes","built":1,"danger":3}
+  {"id":4,"parent":1,"kind":"road","name":"The North Stair","built":1,"danger":5}
+  {"id":5,"parent":1,"kind":"building","name":"The Toll House","built":1,"danger":3}
+  {"id":6,"parent":1,"kind":"building","name":"Pilot Brotherhood Hall","built":1,"danger":5}
+  {"id":7,"parent":1,"kind":"street","name":"The Rope Walk","built":1,"danger":5}
+  {"id":8,"parent":1,"kind":"street","name":"Chandlers' Row","built":1,"danger":3}
+  {"id":9,"parent":1,"kind":"building","name":"Mother Ock's","built":1,"danger":3}
+  {"id":10,"parent":1,"kind":"landmark","name":"The River Sarn","built":1,"danger":3}
+  {"id":11,"parent":1,"kind":"landmark","name":"The Saltery","built":1,"danger":3}
+  {"id":12,"parent":1,"kind":"building","name":"Mother Ock's Cookshop","built":1,"danger":5}
+  {"id":13,"parent":null,"kind":"settlement","name":"Ostermill","built":1,"danger":2}
+  {"id":14,"parent":null,"kind":"wilds","name":"The Tow Road","built":1,"danger":1}
+  {"id":15,"parent":null,"kind":"waypoint","name":"The trail between Tarnwick and The Tow Road","built":1,"danger":1}
+  {"id":16,"parent":14,"kind":"wilds","name":"Willow Thicket","built":1,"danger":3}
+  {"id":17,"parent":13,"kind":"square","name":"The Weavers' Square","built":1,"danger":2}
+  {"id":18,"parent":13,"kind":"road","name":"The Sarn Bank","built":1,"danger":4}
+  {"id":19,"parent":13,"kind":"wilds","name":"Sarn River","built":0,"danger":6}
+  {"id":20,"parent":13,"kind":"wilds","name":"Marsh Edge","built":1,"danger":6}
+  {"id":21,"parent":1,"kind":"room","name":"The Outer Vaults","built":0,"danger":3}
+  {"id":22,"parent":1,"kind":"room","name":"The Lower Count Room","built":0,"danger":3}
+  {"id":23,"parent":1,"kind":"road","name":"The Marsh Path","built":0,"danger":5}
+  {"id":24,"parent":13,"kind":"street","name":"The Loom-Rows","built":0,"danger":2}
+  {"id":25,"parent":13,"kind":"building","name":"The Wool-Exchange","built":0,"danger":2}
+  {"id":26,"parent":13,"kind":"street","name":"The Weaver's Alley","built":0,"danger":2}
+  {"id":27,"parent":14,"kind":"wilds","name":"The Sarn Riverbank","built":0,"danger":5}
+  {"id":28,"parent":14,"kind":"landmark","name":"Old Saltery","built":1,"danger":3}
+  {"id":29,"parent":1,"kind":"market","name":"Fish Market","built":1,"danger":3}
+  {"id":30,"parent":1,"kind":"building","name":"Weigh House","built":1,"danger":3}
+  {"id":31,"parent":1,"kind":"building","name":"Bonded Warehouse","built":0,"danger":3}
+  {"id":32,"parent":1,"kind":"room","name":"Tallyman's Office","built":0,"danger":3}
+  {"id":33,"parent":14,"kind":"other","name":"The Sarn","built":1,"danger":3}
+  {"id":34,"parent":14,"kind":"room","name":"Salt Vaults","built":1,"danger":3}
+  {"id":35,"parent":13,"kind":"waypoint","name":"The trail between Marsh Edge and Old Saltery","built":1,"danger":4}
+  {"id":36,"parent":13,"kind":"road","name":"Hidden Reed-Walk","built":0,"danger":8}
+  {"id":37,"parent":1,"kind":"landmark","name":"The Watch House","built":1,"danger":5}
+  {"id":38,"parent":1,"kind":"street","name":"The Back Alley","built":1,"danger":5}
+  {"id":39,"parent":29,"kind":"building","name":"A house for sale","built":1,"danger":0}
+  {"id":40,"parent":1,"kind":"building","name":"Mab Vetch's Warehouse","built":0,"danger":5}
+-- routes
+  {"id":1,"a":2,"b":3,"terrain":"door","km":0.01,"concealment":0}
+  {"id":2,"a":2,"b":4,"terrain":"door","km":0.01,"concealment":0}
+  {"id":3,"a":2,"b":5,"terrain":"road","km":0.2,"concealment":0}
+  {"id":4,"a":4,"b":6,"terrain":"door","km":0.01,"concealment":0}
+  {"id":5,"a":4,"b":5,"terrain":"trail","km":0.5,"concealment":0}
+  {"id":6,"a":4,"b":7,"terrain":"door","km":0.01,"concealment":0}
+  {"id":7,"a":3,"b":8,"terrain":"door","km":0.01,"concealment":0}
+  {"id":8,"a":3,"b":9,"terrain":"door","km":0.01,"concealment":0}
+  {"id":9,"a":5,"b":10,"terrain":"door","km":0.01,"concealment":0}
+  {"id":10,"a":9,"b":8,"terrain":"road","km":0.2,"concealment":0}
+  {"id":11,"a":9,"b":2,"terrain":"door","km":0.01,"concealment":0}
+  {"id":12,"a":8,"b":2,"terrain":"road","km":0.2,"concealment":0}
+  {"id":13,"a":8,"b":7,"terrain":"road","km":0.2,"concealment":0}
+  {"id":14,"a":8,"b":5,"terrain":"road","km":0.3,"concealment":0}
+  {"id":15,"a":10,"b":2,"terrain":"road","km":0.2,"concealment":0}
+  {"id":16,"a":10,"b":4,"terrain":"door","km":0.01,"concealment":0}
+  {"id":17,"a":10,"b":11,"terrain":"passage","km":0.05,"concealment":7}
+  {"id":18,"a":7,"b":12,"terrain":"trail","km":0.5,"concealment":0}
+  {"id":19,"a":7,"b":3,"terrain":"trail","km":0.5,"concealment":0}
+  {"id":20,"a":1,"b":14,"terrain":"trail","km":8,"concealment":0}
+  {"id":21,"a":14,"b":11,"terrain":"trail","km":4,"concealment":0}
+  {"id":22,"a":11,"b":13,"terrain":"trail","km":2,"concealment":0}
+  {"id":23,"a":15,"b":1,"terrain":"trail","km":4,"concealment":0}
+  {"id":24,"a":15,"b":14,"terrain":"trail","km":4,"concealment":0}
+  {"id":25,"a":14,"b":13,"terrain":"road","km":1,"concealment":0}
+  {"id":26,"a":14,"b":16,"terrain":"trail","km":0.5,"concealment":4}
+  {"id":27,"a":13,"b":17,"terrain":"road","km":0.2,"concealment":0}
+  {"id":28,"a":13,"b":18,"terrain":"trail","km":0.5,"concealment":0}
+  {"id":29,"a":14,"b":18,"terrain":"trail","km":2,"concealment":0}
+  {"id":30,"a":18,"b":10,"terrain":"trail","km":1,"concealment":0}
+  {"id":31,"a":18,"b":11,"terrain":"road","km":1,"concealment":0}
+  {"id":32,"a":18,"b":19,"terrain":"trail","km":0.5,"concealment":0}
+  {"id":33,"a":18,"b":20,"terrain":"trail","km":0.5,"concealment":5}
+  {"id":34,"a":11,"b":21,"terrain":"door","km":0.01,"concealment":0}
+  {"id":35,"a":11,"b":22,"terrain":"door","km":0.01,"concealment":2}
+  {"id":36,"a":11,"b":23,"terrain":"passage","km":0.05,"concealment":5}
+  {"id":37,"a":17,"b":24,"terrain":"door","km":0.01,"concealment":0}
+  {"id":38,"a":17,"b":25,"terrain":"door","km":0.01,"concealment":0}
+  {"id":39,"a":17,"b":14,"terrain":"road","km":0.2,"concealment":0}
+  {"id":40,"a":17,"b":26,"terrain":"passage","km":0.05,"concealment":3}
+  {"id":41,"a":16,"b":27,"terrain":"passage","km":0.05,"concealment":4}
+  {"id":42,"a":16,"b":28,"terrain":"trail","km":0.5,"concealment":0}
+  {"id":43,"a":16,"b":13,"terrain":"trail","km":0.5,"concealment":0}
+  {"id":44,"a":2,"b":29,"terrain":"door","km":0.01,"concealment":0}
+  {"id":45,"a":2,"b":30,"terrain":"door","km":0.01,"concealment":0}
+  {"id":46,"a":30,"b":31,"terrain":"door","km":0.01,"concealment":0}
+  {"id":47,"a":30,"b":32,"terrain":"door","km":0.01,"concealment":0}
+  {"id":48,"a":1,"b":20,"terrain":"trail","km":1,"concealment":0}
+  {"id":49,"a":20,"b":28,"terrain":"trail","km":0.5,"concealment":0}
+  {"id":50,"a":28,"b":33,"terrain":"passage","km":0.05,"concealment":4}
+  {"id":51,"a":28,"b":34,"terrain":"door","km":0.01,"concealment":0}
+  {"id":52,"a":20,"b":23,"terrain":"trail","km":2,"concealment":0}
+  {"id":53,"a":35,"b":20,"terrain":"trail","km":0.25,"concealment":0}
+  {"id":54,"a":35,"b":28,"terrain":"trail","km":0.25,"concealment":0}
+  {"id":55,"a":1,"b":6,"terrain":"road","km":0.3,"concealment":0}
+  {"id":56,"a":6,"b":33,"terrain":"door","km":0.01,"concealment":0}
+  {"id":57,"a":20,"b":13,"terrain":"road","km":1,"concealment":0}
+  {"id":58,"a":20,"b":36,"terrain":"passage","km":0.05,"concealment":7}
+  {"id":59,"a":33,"b":14,"terrain":"door","km":0.01,"concealment":0}
+  {"id":60,"a":33,"b":22,"terrain":"door","km":0.01,"concealment":0}
+  {"id":61,"a":33,"b":21,"terrain":"door","km":0.01,"concealment":0}
+  {"id":62,"a":34,"b":14,"terrain":"door","km":0.01,"concealment":0}
+  {"id":63,"a":34,"b":22,"terrain":"door","km":0.01,"concealment":0}
+  {"id":64,"a":34,"b":21,"terrain":"door","km":0.01,"concealment":0}
+  {"id":65,"a":6,"b":2,"terrain":"road","km":0.3,"concealment":0}
+  {"id":66,"a":6,"b":37,"terrain":"road","km":0.3,"concealment":0}
+  {"id":67,"a":37,"b":2,"terrain":"door","km":0.01,"concealment":0}
+  {"id":68,"a":37,"b":5,"terrain":"trail","km":0.5,"concealment":0}
+  {"id":69,"a":37,"b":12,"terrain":"road","km":0.3,"concealment":0}
+  {"id":70,"a":12,"b":38,"terrain":"door","km":0.01,"concealment":3}
+  {"id":71,"a":29,"b":39,"terrain":"door","km":0.05,"concealment":0}
+  {"id":72,"a":38,"b":2,"terrain":"passage","km":0.05,"concealment":0}
+  {"id":73,"a":38,"b":7,"terrain":"door","km":0.01,"concealment":0}
+  {"id":74,"a":38,"b":40,"terrain":"door","km":0.01,"concealment":7}
+-- entities
+  {"id":1,"kind":"fallen","name":"Sefa Marren","loc":5,"tier":2,"health":0,"alive":0,"hostile":0,"aware":0,"count":1}
+  {"id":2,"kind":"npc","name":"Gaffman 1","loc":2,"tier":2,"health":100,"alive":1,"hostile":1,"aware":1,"count":1}
+  {"id":3,"kind":"npc","name":"Gaffman 2","loc":3,"tier":2,"health":92,"alive":1,"hostile":1,"aware":1,"count":1}
+  {"id":4,"kind":"npc","name":"Fish Seller","loc":4,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":5,"kind":"npc","name":"Weathered pilot","loc":4,"tier":3,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":6,"kind":"npc","name":"Marl","loc":6,"tier":3,"health":100,"alive":1,"hostile":1,"aware":1,"count":1}
+  {"id":7,"kind":"npc","name":"Harlen","loc":3,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":8,"kind":"npc","name":"Mallow","loc":3,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":9,"kind":"npc","name":"Garrick","loc":3,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":10,"kind":"npc","name":"Otho","loc":3,"tier":4,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+  {"id":11,"kind":"npc","name":"Kester","loc":3,"tier":4,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+  {"id":12,"kind":"npc","name":"Junior clerk for the","loc":5,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":13,"kind":"npc","name":"Weary toll collector","loc":5,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":14,"kind":"npc","name":"Local fisherman","loc":5,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":15,"kind":"npc","name":"Mother Ock","loc":9,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":16,"kind":"npc","name":"Pip","loc":9,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":17,"kind":"npc","name":"Old Gallow","loc":9,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":18,"kind":"npc","name":"Middle-aged chandler","loc":8,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":19,"kind":"npc","name":"Tilly","loc":8,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":20,"kind":"npc","name":"Old Galt","loc":8,"tier":3,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":21,"kind":"npc","name":"Joss","loc":5,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":22,"kind":"npc","name":"Ellyn","loc":9,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":23,"kind":"npc","name":"Young ferryman","loc":10,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":24,"kind":"npc","name":"Weathered barge-hauler","loc":10,"tier":3,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":25,"kind":"npc","name":"Thatcher","loc":10,"tier":1,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+  {"id":26,"kind":"npc","name":"Harlen","loc":7,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":27,"kind":"npc","name":"Street vendor","loc":7,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":28,"kind":"npc","name":"Garrick","loc":7,"tier":3,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+  {"id":29,"kind":"npc","name":"Kester","loc":7,"tier":3,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+  {"id":30,"kind":"group","name":"Pilots","loc":2,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":3}
+  {"id":31,"kind":"npc","name":"Bruna Hallow","loc":5,"tier":2,"health":100,"alive":1,"hostile":0,"aware":1,"count":1}
+  {"id":32,"kind":"npc","name":"A traveling peddler","loc":15,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":33,"kind":"npc","name":"Weary carter","loc":14,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":34,"kind":"npc","name":"Stout weaver","loc":13,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":35,"kind":"npc","name":"Mila","loc":13,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":36,"kind":"npc","name":"Garrick","loc":13,"tier":2,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+  {"id":37,"kind":"npc","name":"Local washerwoman","loc":18,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":38,"kind":"npc","name":"Thatcher","loc":18,"tier":3,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+  {"id":39,"kind":"npc","name":"Mick","loc":18,"tier":3,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+  {"id":40,"kind":"npc","name":"Wiry man","loc":11,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":41,"kind":"npc","name":"Stout woman","loc":11,"tier":3,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":42,"kind":"npc","name":"Hunched figure","loc":11,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":43,"kind":"npc","name":"Stern cloth inspector","loc":17,"tier":3,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":44,"kind":"npc","name":"Milo","loc":17,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":45,"kind":"npc","name":"Garrick","loc":17,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":46,"kind":"npc","name":"Hester","loc":17,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":47,"kind":"npc","name":"Spindly","loc":16,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":48,"kind":"player","name":"Tansy Grebe","loc":3,"tier":2,"health":0,"alive":0,"hostile":0,"aware":0,"count":1}
+  {"id":49,"kind":"npc","name":"Grease-stained man","loc":2,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":50,"kind":"npc","name":"Olaf the Gutting-Man","loc":29,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":51,"kind":"npc","name":"Mina","loc":29,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":52,"kind":"npc","name":"Weathered dockhand","loc":29,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":53,"kind":"npc","name":"A hooded figure","loc":29,"tier":3,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":54,"kind":"npc","name":"Weary clerk for the","loc":30,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":55,"kind":"npc","name":"Marda","loc":30,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":56,"kind":"npc","name":"Young apprentice tallyman","loc":30,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":57,"kind":"npc","name":"Weary-eyed scavenger","loc":28,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":58,"kind":"npc","name":"Scarred smuggler","loc":28,"tier":3,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+  {"id":59,"kind":"npc","name":"Scarred man","loc":28,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":60,"kind":"group","name":"A pair of weary carters","loc":35,"tier":4,"health":100,"alive":1,"hostile":0,"aware":0,"count":2}
+  {"id":61,"kind":"npc","name":"Harlen","loc":1,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":62,"kind":"npc","name":"Senior pilot","loc":6,"tier":3,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":63,"kind":"npc","name":"Milo","loc":6,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":64,"kind":"npc","name":"Solitary reed-cutter","loc":20,"tier":3,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":65,"kind":"npc","name":"Mace","loc":33,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":66,"kind":"npc","name":"Sharp-eyed warehouse runner","loc":33,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":67,"kind":"npc","name":"Rat-Face","loc":33,"tier":2,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+  {"id":68,"kind":"npc","name":"Heavy-set enforcer","loc":33,"tier":2,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+  {"id":69,"kind":"npc","name":"Stout","loc":34,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":70,"kind":"npc","name":"Miri","loc":34,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":71,"kind":"npc","name":"Caleb","loc":34,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":72,"kind":"npc","name":"Officer Harl","loc":37,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":73,"kind":"npc","name":"Local informant","loc":37,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":74,"kind":"npc","name":"Mace","loc":37,"tier":3,"health":100,"alive":1,"hostile":1,"aware":0,"count":1}
+  {"id":75,"kind":"npc","name":"Mother Ock","loc":12,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":76,"kind":"npc","name":"Pip","loc":12,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":77,"kind":"npc","name":"Market Keeper","loc":29,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":78,"kind":"npc","name":"Lanky","loc":38,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":79,"kind":"npc","name":"Sela","loc":38,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":80,"kind":"npc","name":"Nervous-looking runner for the","loc":38,"tier":2,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+  {"id":81,"kind":"npc","name":"Mute Pip","loc":38,"tier":1,"health":100,"alive":1,"hostile":0,"aware":0,"count":1}
+-- vendors
+  {"entity_id":4,"trades":"[\"food\"]"}
+  {"entity_id":5,"trades":"[\"service\"]"}
+  {"entity_id":7,"trades":"[\"drink\",\"food\",\"lodging\"]"}
+  {"entity_id":12,"trades":"[\"service\"]"}
+  {"entity_id":15,"trades":"[\"food\",\"drink\"]"}
+  {"entity_id":18,"trades":"[\"tools\",\"materials\",\"other\"]"}
+  {"entity_id":23,"trades":"[\"service\"]"}
+  {"entity_id":26,"trades":"[\"materials\",\"tools\"]"}
+  {"entity_id":27,"trades":"[\"food\"]"}
+  {"entity_id":33,"trades":"[\"materials\"]"}
+  {"entity_id":34,"trades":"[\"clothing\"]"}
+  {"entity_id":40,"trades":"[\"food\"]"}
+  {"entity_id":41,"trades":"[\"service\"]"}
+  {"entity_id":43,"trades":"[\"service\"]"}
+  {"entity_id":45,"trades":"[\"service\"]"}
+  {"entity_id":46,"trades":"[\"food\",\"drink\"]"}
+  {"entity_id":47,"trades":"[\"materials\"]"}
+  {"entity_id":50,"trades":"[\"food\"]"}
+  {"entity_id":51,"trades":"[\"food\"]"}
+  {"entity_id":54,"trades":"[\"service\"]"}
+  {"entity_id":55,"trades":"[\"service\"]"}
+  {"entity_id":57,"trades":"[\"materials\"]"}
+  {"entity_id":62,"trades":"[\"service\"]"}
+  {"entity_id":64,"trades":"[\"materials\"]"}
+  {"entity_id":65,"trades":"[\"food\",\"other\"]"}
+  {"entity_id":66,"trades":"[\"service\"]"}
+  {"entity_id":69,"trades":"[\"materials\"]"}
+  {"entity_id":70,"trades":"[\"tools\",\"materials\"]"}
+  {"entity_id":73,"trades":"[\"service\"]"}
+  {"entity_id":75,"trades":"[\"food\",\"drink\"]"}
+  {"entity_id":79,"trades":"[\"food\"]"}
+-- skills
+  {"entity_id":1,"skill":"athletics","level":0}
+  {"entity_id":1,"skill":"insight","level":0}
+  {"entity_id":1,"skill":"deception","level":0}
+  {"entity_id":1,"skill":"survival","level":0}
+  {"entity_id":1,"skill":"lore","level":0}
+  {"entity_id":1,"skill":"swimming","level":0}
+  {"entity_id":1,"skill":"persuasion","level":0}
+  {"entity_id":48,"skill":"stealth","level":0}
+  {"entity_id":48,"skill":"perception","level":0}
+  {"entity_id":48,"skill":"insight","level":0}
+  {"entity_id":48,"skill":"deception","level":0}
+  {"entity_id":48,"skill":"crafting","level":0}
+  {"entity_id":48,"skill":"lore","level":0}
+  {"entity_id":48,"skill":"athletics","level":0}
+-- abilities
+  {"entity_id":1,"name":"temper"}
+  {"entity_id":6,"name":"Marl"}
+  {"entity_id":20,"name":"Sea-Sense"}
+  {"entity_id":28,"name":"Garrick"}
+  {"entity_id":29,"name":"Kester"}
+  {"entity_id":74,"name":"Brute Strength"}
+-- items
+  {"id":2,"name":"boohook","owner":18,"loc":null,"equipped":0,"for_sale":1,"category":"weapons","value":1500,"tier":2}
+  {"id":3,"name":"tinderbox","owner":null,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":4,"name":"whetstone","owner":null,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":5,"name":"hemp line","owner":null,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":6,"name":"tarred canvas bag","owner":null,"loc":2,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":7,"name":"boathook","owner":null,"loc":2,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":8,"name":"Pilot's Log","owner":5,"loc":null,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":9,"name":"Iron Spikes","owner":null,"loc":4,"equipped":0,"for_sale":0,"category":"tools","value":36,"tier":0}
+  {"id":10,"name":"Small Ale","owner":7,"loc":null,"equipped":0,"for_sale":1,"category":"drink","value":1,"tier":0}
+  {"id":11,"name":"Salted Herring","owner":7,"loc":null,"equipped":0,"for_sale":1,"category":"food","value":2,"tier":0}
+  {"id":12,"name":"Rough Wool Blanket","owner":7,"loc":null,"equipped":0,"for_sale":1,"category":"lodging","value":50,"tier":0}
+  {"id":13,"name":"Tarnwick Coin","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"other","value":15,"tier":0}
+  {"id":14,"name":"Iron Key","owner":7,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":15,"name":"Toll Ledger","owner":12,"loc":null,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":16,"name":"Brass Seal","owner":12,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":480,"tier":0}
+  {"id":17,"name":"Inkwell","owner":12,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":36,"tier":0}
+  {"id":18,"name":"Small Iron Key","owner":13,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":36,"tier":0}
+  {"id":19,"name":"Dried Salted Cod","owner":14,"loc":null,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":20,"name":"Hearty Stew","owner":null,"loc":9,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":21,"name":"Small Ale","owner":null,"loc":9,"equipped":0,"for_sale":0,"category":"drink","value":1,"tier":0}
+  {"id":22,"name":"Hard Crust","owner":null,"loc":9,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":23,"name":"Silver Thimble","owner":15,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":24,"name":"Dried Herbs","owner":null,"loc":9,"equipped":0,"for_sale":0,"category":"materials","value":18,"tier":0}
+  {"id":25,"name":"Coil of Tarred Hemp","owner":18,"loc":null,"equipped":0,"for_sale":1,"category":"materials","value":60,"tier":0}
+  {"id":26,"name":"Small Jar of Pine Tar","owner":18,"loc":null,"equipped":0,"for_sale":1,"category":"materials","value":18,"tier":0}
+  {"id":27,"name":"Brass Compass","owner":null,"loc":8,"equipped":0,"for_sale":0,"category":"tools","value":480,"tier":0}
+  {"id":28,"name":"Hardtack Biscuit","owner":19,"loc":null,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":29,"name":"Iron Caulking Mallet","owner":18,"loc":null,"equipped":0,"for_sale":1,"category":"tools","value":120,"tier":0}
+  {"id":30,"name":"iron key","owner":null,"loc":null,"equipped":0,"for_sale":0,"category":"","value":0,"tier":0}
+  {"id":31,"name":"golden-brown pastry","owner":null,"loc":null,"equipped":0,"for_sale":0,"category":"","value":0,"tier":0}
+  {"id":32,"name":"iron anchor hook","owner":null,"loc":10,"equipped":0,"for_sale":0,"category":"tools","value":36,"tier":0}
+  {"id":33,"name":"half-eaten hardtack","owner":24,"loc":null,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":34,"name":"tallow candle","owner":null,"loc":10,"equipped":0,"for_sale":0,"category":"other","value":15,"tier":0}
+  {"id":35,"name":"river-soaked hemp rope","owner":null,"loc":10,"equipped":0,"for_sale":0,"category":"materials","value":60,"tier":0}
+  {"id":36,"name":"Coil of Hemp Rope","owner":26,"loc":null,"equipped":0,"for_sale":1,"category":"materials","value":60,"tier":0}
+  {"id":37,"name":"Tar Bucket","owner":26,"loc":null,"equipped":0,"for_sale":1,"category":"materials","value":18,"tier":0}
+  {"id":38,"name":"Dried Sprats","owner":27,"loc":null,"equipped":0,"for_sale":1,"category":"food","value":2,"tier":0}
+  {"id":39,"name":"Iron Marlinspike","owner":null,"loc":7,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":40,"name":"Small Pouch of Salt","owner":null,"loc":7,"equipped":0,"for_sale":0,"category":"materials","value":18,"tier":0}
+  {"id":41,"name":"Salted Cod","owner":33,"loc":null,"equipped":0,"for_sale":1,"category":"food","value":2,"tier":0}
+  {"id":42,"name":"Iron Spanner","owner":33,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":43,"name":"Bolt of Grey Wool","owner":34,"loc":null,"equipped":0,"for_sale":1,"category":"materials","value":60,"tier":0}
+  {"id":44,"name":"Wooden Shuttle","owner":34,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":36,"tier":0}
+  {"id":45,"name":"Dried Salted Fish","owner":35,"loc":null,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":46,"name":"small billet of good ash wood","owner":null,"loc":null,"equipped":0,"for_sale":0,"category":"clothing","value":150,"tier":0}
+  {"id":47,"name":"handful of long iron nails","owner":null,"loc":null,"equipped":0,"for_sale":0,"category":"clothing","value":150,"tier":0}
+  {"id":48,"name":"small billet of good ash wood","owner":null,"loc":null,"equipped":0,"for_sale":0,"category":"","value":0,"tier":0}
+  {"id":49,"name":"handful of long iron nails","owner":null,"loc":null,"equipped":0,"for_sale":0,"category":"","value":0,"tier":0}
+  {"id":50,"name":"toggles","owner":null,"loc":null,"equipped":0,"for_sale":0,"category":"","value":0,"tier":0}
+  {"id":51,"name":"makeshift tool","owner":null,"loc":null,"equipped":0,"for_sale":0,"category":"","value":0,"tier":0}
+  {"id":52,"name":"Wet Wool","owner":null,"loc":18,"equipped":0,"for_sale":0,"category":"materials","value":18,"tier":0}
+  {"id":53,"name":"Iron Spindle","owner":null,"loc":18,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":54,"name":"Salted Cod","owner":40,"loc":null,"equipped":0,"for_sale":1,"category":"food","value":2,"tier":0}
+  {"id":55,"name":"Iron Hook","owner":null,"loc":11,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":56,"name":"Small Cask of Ale","owner":null,"loc":11,"equipped":0,"for_sale":0,"category":"drink","value":1,"tier":0}
+  {"id":57,"name":"Tallow Candle","owner":null,"loc":11,"equipped":0,"for_sale":0,"category":"other","value":15,"tier":0}
+  {"id":58,"name":"Silver Thimble","owner":null,"loc":11,"equipped":0,"for_sale":0,"category":"luxury","value":3200,"tier":0}
+  {"id":59,"name":"Bolt of Fine Blue Wool","owner":null,"loc":17,"equipped":0,"for_sale":0,"category":"materials","value":240,"tier":0}
+  {"id":60,"name":"Heavy Wool Sack","owner":44,"loc":null,"equipped":0,"for_sale":0,"category":"materials","value":60,"tier":0}
+  {"id":61,"name":"Small Tin of Spices","owner":46,"loc":null,"equipped":0,"for_sale":1,"category":"food","value":2,"tier":0}
+  {"id":62,"name":"Iron Weighing Scale","owner":null,"loc":17,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":63,"name":"Engraved Silver Thimble","owner":null,"loc":17,"equipped":0,"for_sale":0,"category":"luxury","value":16000,"tier":0}
+  {"id":64,"name":"Rusted Iron Hook","owner":null,"loc":16,"equipped":0,"for_sale":0,"category":"tools","value":36,"tier":0}
+  {"id":65,"name":"Small Sack of Dried Salted Fish","owner":47,"loc":null,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":66,"name":"Sefa Marren's coins","owner":null,"loc":null,"equipped":0,"for_sale":0,"category":"coins","value":676,"tier":0}
+  {"id":67,"name":"courier's tube","owner":31,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":68,"name":"straw and twine","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":69,"name":"folding knife","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"weapons","value":1500,"tier":2}
+  {"id":70,"name":"clay charm of Saint Ferris","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":71,"name":"tunic","owner":31,"loc":null,"equipped":1,"for_sale":0,"category":"clothing","value":150,"tier":0}
+  {"id":72,"name":"Fresh Bass","owner":50,"loc":null,"equipped":0,"for_sale":1,"category":"food","value":2,"tier":0}
+  {"id":73,"name":"Salted Herring","owner":51,"loc":null,"equipped":0,"for_sale":1,"category":"food","value":8,"tier":0}
+  {"id":74,"name":"Iron Scaling Knife","owner":50,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":75,"name":"Small Pouch of Salt","owner":51,"loc":null,"equipped":0,"for_sale":1,"category":"materials","value":18,"tier":0}
+  {"id":76,"name":"Silver Scale","owner":null,"loc":29,"equipped":0,"for_sale":0,"category":"other","value":15,"tier":0}
+  {"id":77,"name":"Iron Scale","owner":null,"loc":30,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":78,"name":"Tally Ledger","owner":54,"loc":null,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":79,"name":"Ink Pot","owner":54,"loc":null,"equipped":0,"for_sale":0,"category":"materials","value":18,"tier":0}
+  {"id":80,"name":"Small Brass Bell","owner":54,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":36,"tier":0}
+  {"id":81,"name":"Dried Salted Cod","owner":55,"loc":null,"equipped":0,"for_sale":1,"category":"food","value":2,"tier":0}
+  {"id":82,"name":"hemp line","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"","value":0,"tier":0}
+  {"id":83,"name":"whetstone","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"","value":0,"tier":0}
+  {"id":84,"name":"iron tinderbox","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"","value":0,"tier":0}
+  {"id":85,"name":"a quart of lamp oil","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":86,"name":"ceramic jug of oil","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"","value":0,"tier":0}
+  {"id":87,"name":"some tools","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":88,"name":"Salt-crusted crate","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"materials","value":18,"tier":0}
+  {"id":89,"name":"Rusty hook","owner":58,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":36,"tier":0}
+  {"id":90,"name":"Small vial of brine","owner":57,"loc":null,"equipped":0,"for_sale":1,"category":"materials","value":60,"tier":0}
+  {"id":91,"name":"Salt-crusted crate","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"","value":0,"tier":0}
+  {"id":92,"name":"Pilot's Compass","owner":62,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":480,"tier":0}
+  {"id":93,"name":"Guild Ledger","owner":62,"loc":null,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":94,"name":"Dried Salt-Cod","owner":63,"loc":null,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":95,"name":"bundle of dried reeds","owner":64,"loc":null,"equipped":0,"for_sale":1,"category":"materials","value":18,"tier":0}
+  {"id":96,"name":"iron-tipped harvesting knife","owner":64,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":120,"tier":0}
+  {"id":97,"name":"Salted Cod","owner":65,"loc":null,"equipped":0,"for_sale":1,"category":"food","value":2,"tier":0}
+  {"id":98,"name":"Rusty Hook","owner":null,"loc":33,"equipped":0,"for_sale":0,"category":"tools","value":36,"tier":0}
+  {"id":99,"name":"Damp Ledger","owner":null,"loc":33,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":100,"name":"Small Flask","owner":67,"loc":null,"equipped":0,"for_sale":0,"category":"drink","value":1,"tier":0}
+  {"id":101,"name":"Silver Thimble","owner":null,"loc":33,"equipped":0,"for_sale":0,"category":"luxury","value":800,"tier":0}
+  {"id":102,"name":"Salt Crate","owner":null,"loc":34,"equipped":0,"for_sale":0,"category":"materials","value":18,"tier":0}
+  {"id":103,"name":"Dried Cod","owner":69,"loc":null,"equipped":0,"for_sale":1,"category":"food","value":2,"tier":0}
+  {"id":104,"name":"Iron Hook","owner":70,"loc":null,"equipped":0,"for_sale":1,"category":"tools","value":120,"tier":0}
+  {"id":105,"name":"Small Flask","owner":71,"loc":null,"equipped":0,"for_sale":0,"category":"drink","value":1,"tier":0}
+  {"id":106,"name":"Tallow Candle","owner":null,"loc":34,"equipped":0,"for_sale":0,"category":"other","value":15,"tier":0}
+  {"id":107,"name":"Toll Ledger","owner":72,"loc":null,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":108,"name":"Brass Seal","owner":72,"loc":null,"equipped":0,"for_sale":0,"category":"tools","value":480,"tier":0}
+  {"id":109,"name":"Stale Hardtack","owner":74,"loc":null,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":110,"name":"Salted Cod Stew","owner":null,"loc":12,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":111,"name":"Small Ale","owner":null,"loc":12,"equipped":0,"for_sale":0,"category":"drink","value":1,"tier":0}
+  {"id":112,"name":"Silver Thimble","owner":75,"loc":null,"equipped":0,"for_sale":0,"category":"other","value":50,"tier":0}
+  {"id":113,"name":"jar of oil","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"","value":0,"tier":0}
+  {"id":114,"name":"Tansy Grebe's coins","owner":null,"loc":3,"equipped":0,"for_sale":0,"category":"coins","value":199,"tier":0}
+  {"id":115,"name":"Broken crate","owner":null,"loc":38,"equipped":0,"for_sale":0,"category":"materials","value":18,"tier":0}
+  {"id":116,"name":"Stale crust","owner":81,"loc":null,"equipped":0,"for_sale":0,"category":"food","value":2,"tier":0}
+  {"id":117,"name":"Rusty nail","owner":null,"loc":38,"equipped":0,"for_sale":0,"category":"materials","value":18,"tier":0}
+  {"id":118,"name":"Small pouch of salt","owner":79,"loc":null,"equipped":0,"for_sale":1,"category":"materials","value":60,"tier":0}
+  {"id":119,"name":"Tarnwick coin","owner":null,"loc":38,"equipped":0,"for_sale":0,"category":"other","value":15,"tier":0}
+-- money
+  {"id":0,"owner_kind":"world","owner_id":null,"name":"World","balance":-75374}
+  {"id":1,"owner_kind":"entity","owner_id":1,"name":"Purse","balance":0}
+  {"id":2,"owner_kind":"entity","owner_id":4,"name":"Purse","balance":3501}
+  {"id":3,"owner_kind":"entity","owner_id":5,"name":"Purse","balance":3438}
+  {"id":4,"owner_kind":"entity","owner_id":7,"name":"Purse","balance":3466}
+  {"id":5,"owner_kind":"entity","owner_id":12,"name":"Purse","balance":2543}
+  {"id":6,"owner_kind":"entity","owner_id":15,"name":"Purse","balance":2497}
+  {"id":7,"owner_kind":"entity","owner_id":18,"name":"Purse","balance":2177}
+  {"id":8,"owner_kind":"entity","owner_id":23,"name":"Purse","balance":2475}
+  {"id":9,"owner_kind":"entity","owner_id":26,"name":"Purse","balance":2051}
+  {"id":10,"owner_kind":"entity","owner_id":27,"name":"Purse","balance":3702}
+  {"id":11,"owner_kind":"entity","owner_id":33,"name":"Purse","balance":726}
+  {"id":12,"owner_kind":"entity","owner_id":34,"name":"Purse","balance":2848}
+  {"id":13,"owner_kind":"entity","owner_id":40,"name":"Purse","balance":1978}
+  {"id":14,"owner_kind":"entity","owner_id":41,"name":"Purse","balance":2694}
+  {"id":15,"owner_kind":"entity","owner_id":43,"name":"Purse","balance":2612}
+  {"id":16,"owner_kind":"entity","owner_id":45,"name":"Purse","balance":2925}
+  {"id":17,"owner_kind":"entity","owner_id":46,"name":"Purse","balance":3075}
+  {"id":18,"owner_kind":"entity","owner_id":47,"name":"Purse","balance":808}
+  {"id":19,"owner_kind":"entity","owner_id":48,"name":"Purse","balance":0}
+  {"id":20,"owner_kind":"entity","owner_id":50,"name":"Purse","balance":3672}
+  {"id":21,"owner_kind":"entity","owner_id":51,"name":"Purse","balance":3274}
+  {"id":22,"owner_kind":"entity","owner_id":54,"name":"Purse","balance":2923}
+  {"id":23,"owner_kind":"entity","owner_id":55,"name":"Purse","balance":2211}
+  {"id":24,"owner_kind":"entity","owner_id":57,"name":"Purse","balance":1041}
+  {"id":25,"owner_kind":"entity","owner_id":62,"name":"Purse","balance":2807}
+  {"id":26,"owner_kind":"entity","owner_id":63,"name":"Purse","balance":12}
+  {"id":27,"owner_kind":"entity","owner_id":64,"name":"Purse","balance":4061}
+  {"id":28,"owner_kind":"entity","owner_id":65,"name":"Purse","balance":945}
+  {"id":29,"owner_kind":"entity","owner_id":66,"name":"Purse","balance":877}
+  {"id":30,"owner_kind":"entity","owner_id":69,"name":"Purse","balance":787}
+  {"id":31,"owner_kind":"entity","owner_id":70,"name":"Purse","balance":776}
+  {"id":32,"owner_kind":"entity","owner_id":73,"name":"Purse","balance":2466}
+  {"id":33,"owner_kind":"entity","owner_id":75,"name":"Purse","balance":3180}
+  {"id":34,"owner_kind":"holding","owner_id":1,"name":"A house for sale","balance":266}
+  {"id":35,"owner_kind":"entity","owner_id":79,"name":"Purse","balance":2560}
+-- ledger
+  {"turn":"","from_acct":0,"to_acct":1,"amount":111,"memo":"starting money"}
+  {"turn":"","from_acct":0,"to_acct":2,"amount":3501,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":3,"amount":3438,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":4,"amount":3405,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":5,"amount":2529,"memo":"till"}
+  {"turn":"01140702-5ab2-486a-9772-85479edaff42","from_acct":1,"to_acct":4,"amount":5,"memo":"bought eel pie and a small beer"}
+  {"turn":"","from_acct":0,"to_acct":6,"amount":2488,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":7,"amount":2718,"memo":"till"}
+  {"turn":"0727cc1f-969d-4591-83bf-388a533d08ea","from_acct":1,"to_acct":4,"amount":56,"memo":"bought loft bed"}
+  {"turn":"a6b45117-29c1-45e8-95cc-61c95aee25f3","from_acct":0,"to_acct":1,"amount":137,"memo":"day wages as a laborer"}
+  {"turn":"64aa72cc-ee51-465b-b18f-bc728a6bc8dd","from_acct":7,"to_acct":1,"amount":819,"memo":"sold boohook"}
+  {"turn":"461d969b-1bfa-48a5-9297-a06abb2801b7","from_acct":1,"to_acct":6,"amount":9,"memo":"bought hot fish pie"}
+  {"turn":"","from_acct":0,"to_acct":8,"amount":2475,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":9,"amount":2051,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":10,"amount":3702,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":11,"amount":726,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":12,"amount":2527,"memo":"till"}
+  {"turn":"a34afe1d-b1f7-4622-960f-ec34709bf7e7","from_acct":1,"to_acct":12,"amount":163,"memo":"bought small billet of good ash wood"}
+  {"turn":"a34afe1d-b1f7-4622-960f-ec34709bf7e7","from_acct":1,"to_acct":12,"amount":150,"memo":"bought handful of long iron nails"}
+  {"turn":"de636893-6d9e-4386-b1cc-d3f0a7cc1e3a","from_acct":1,"to_acct":12,"amount":8,"memo":"bought hot supper and a bed"}
+  {"turn":"","from_acct":0,"to_acct":13,"amount":1978,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":14,"amount":2694,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":15,"amount":2612,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":16,"amount":2925,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":17,"amount":3075,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":18,"amount":808,"memo":"till"}
+  {"turn":"2c2786cc-3948-4c88-b078-a3c05a0de70e","from_acct":1,"to_acct":0,"amount":676,"memo":"left on the body"}
+  {"turn":"","from_acct":0,"to_acct":19,"amount":775,"memo":"starting money"}
+  {"turn":"","from_acct":0,"to_acct":20,"amount":3665,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":21,"amount":3274,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":22,"amount":2923,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":23,"amount":2211,"memo":"till"}
+  {"turn":"91ae3345-3229-4542-9bf3-7c25ecdb611d","from_acct":19,"to_acct":5,"amount":7,"memo":"bought fish stew"}
+  {"turn":"91ae3345-3229-4542-9bf3-7c25ecdb611d","from_acct":19,"to_acct":5,"amount":7,"memo":"bought bread"}
+  {"turn":"6551b1aa-b4b2-4129-aa47-ab0deadbced7","from_acct":0,"to_acct":19,"amount":12,"memo":"day wages as a clerk"}
+  {"turn":"c6a13f63-fb82-4440-8d2b-0d13733e3fa3","from_acct":19,"to_acct":7,"amount":136,"memo":"bought a quart of lamp oil"}
+  {"turn":"81495f68-6dbd-46c1-8f1b-de7dbe162d11","from_acct":19,"to_acct":7,"amount":142,"memo":"bought some tools"}
+  {"turn":"","from_acct":0,"to_acct":24,"amount":1041,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":25,"amount":2819,"memo":"till"}
+  {"turn":"2db95bf1-043d-48f6-b7b1-c38054e8cb3b","from_acct":0,"to_acct":19,"amount":12,"memo":"day wages as a laborer"}
+  {"turn":"acd1d9bb-6579-4aea-b2e3-f962b4417240","from_acct":25,"to_acct":26,"amount":12,"memo":"paid"}
+  {"turn":"","from_acct":0,"to_acct":27,"amount":4061,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":28,"amount":945,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":29,"amount":877,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":30,"amount":787,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":31,"amount":776,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":32,"amount":2466,"memo":"till"}
+  {"turn":"","from_acct":0,"to_acct":33,"amount":3174,"memo":"till"}
+  {"turn":"43d12571-ca5a-4d1d-bb6e-8e9c7d8b1600","from_acct":19,"to_acct":33,"amount":6,"memo":"bought big bowl of eel stew and bread"}
+  {"turn":"e2a69b62-39ca-447b-a1ad-20e7935d5358","from_acct":19,"to_acct":34,"amount":266,"memo":"rent for A house for sale"}
+  {"turn":"4b437ed0-4cea-46e3-ae85-e55d32845b04","from_acct":0,"to_acct":19,"amount":30,"memo":"day wages as a laborer"}
+  {"turn":"4b437ed0-4cea-46e3-ae85-e55d32845b04","from_acct":19,"to_acct":0,"amount":59,"memo":"pickpocketed"}
+  {"turn":"76cc5c3f-37ed-415c-9dd8-6f0e89767496","from_acct":19,"to_acct":20,"amount":7,"memo":"bought a meal"}
+  {"turn":"b7eda508-1f04-40f1-9bce-fac89632a42d","from_acct":19,"to_acct":0,"amount":199,"memo":"left on the body"}
+  {"turn":"","from_acct":0,"to_acct":35,"amount":2560,"memo":"till"}
+-- rolls
+  {"turn":"2e15d387-567d-4039-b7f9-9a58eeead945","key":"ev:wander","chance":0.773,"roll":0.321,"degree":"success"}
+  {"turn":"aa463003-5d14-4014-8ea3-58d6236e7a8d","key":"a0","chance":0.5,"roll":0.152,"degree":"success"}
+  {"turn":"aa463003-5d14-4014-8ea3-58d6236e7a8d","key":"ev:wander","chance":0.01,"roll":0.653,"degree":"failure"}
+  {"turn":"aa463003-5d14-4014-8ea3-58d6236e7a8d","key":"ev:pickpocket","chance":0.005,"roll":0.991,"degree":"failure"}
+  {"turn":"5f0127ad-65ca-4471-9f48-3f06c93b1063","key":"ev:wander","chance":0.01,"roll":0.718,"degree":"failure"}
+  {"turn":"5f0127ad-65ca-4471-9f48-3f06c93b1063","key":"ev:pickpocket","chance":0.005,"roll":0.347,"degree":"failure"}
+  {"turn":"8d943d5f-26a8-499f-bed7-a0d340e07874","key":"ev:wander","chance":0.01,"roll":0.322,"degree":"failure"}
+  {"turn":"8d943d5f-26a8-499f-bed7-a0d340e07874","key":"ev:pickpocket","chance":0.005,"roll":0.344,"degree":"failure"}
+  {"turn":"91ae3345-3229-4542-9bf3-7c25ecdb611d","key":"ev:wander","chance":0.01,"roll":0.71,"degree":"failure"}
+  {"turn":"91ae3345-3229-4542-9bf3-7c25ecdb611d","key":"ev:pickpocket","chance":0.005,"roll":0.761,"degree":"failure"}
+  {"turn":"b99acba6-507f-4a00-9bb3-2ad723dcfa56","key":"ev:wander","chance":0.01,"roll":0.847,"degree":"failure"}
+  {"turn":"b99acba6-507f-4a00-9bb3-2ad723dcfa56","key":"ev:pickpocket","chance":0.005,"roll":0.203,"degree":"failure"}
+  {"turn":"5a1456a0-497d-451c-81ba-18cc19d7d8ce","key":"ev:wander","chance":0.01,"roll":0.514,"degree":"failure"}
+  {"turn":"5a1456a0-497d-451c-81ba-18cc19d7d8ce","key":"ev:pickpocket","chance":0.005,"roll":0.049,"degree":"failure"}
+  {"turn":"bc25fc8d-76b5-4fa2-8568-98ea19e1228c","key":"ev:wander","chance":0.01,"roll":0.114,"degree":"failure"}
+  {"turn":"bc25fc8d-76b5-4fa2-8568-98ea19e1228c","key":"ev:pickpocket","chance":0.005,"roll":0.106,"degree":"failure"}
+  {"turn":"6551b1aa-b4b2-4129-aa47-ab0deadbced7","key":"a0","chance":0.583,"roll":0.697,"degree":"failure"}
+  {"turn":"6551b1aa-b4b2-4129-aa47-ab0deadbced7","key":"ev:wander","chance":0.39,"roll":0.682,"degree":"failure"}
+  {"turn":"6551b1aa-b4b2-4129-aa47-ab0deadbced7","key":"ev:pickpocket","chance":0.229,"roll":0.682,"degree":"failure"}
+  {"turn":"c6a13f63-fb82-4440-8d2b-0d13733e3fa3","key":"ev:wander","chance":0.01,"roll":0.088,"degree":"failure"}
+  {"turn":"c6a13f63-fb82-4440-8d2b-0d13733e3fa3","key":"ev:pickpocket","chance":0.005,"roll":0.399,"degree":"failure"}
+  {"turn":"81495f68-6dbd-46c1-8f1b-de7dbe162d11","key":"ev:wander","chance":0.01,"roll":0.905,"degree":"failure"}
+  {"turn":"81495f68-6dbd-46c1-8f1b-de7dbe162d11","key":"ev:pickpocket","chance":0.005,"roll":0.281,"degree":"failure"}
+  {"turn":"ed52c1b5-6e1d-4834-a025-10ba4024be6a","key":"ev:wander","chance":0.014,"roll":0.064,"degree":"failure"}
+  {"turn":"3a000955-dc71-41dc-9996-18dba6d3c09e","key":"ev:pickpocket","chance":0.005,"roll":0.834,"degree":"failure"}
+  {"turn":"b41f1ae8-2ed3-4621-b07a-2de1e91642ac","key":"ev:wander","chance":0.017,"roll":0.738,"degree":"failure"}
+  {"turn":"b41f1ae8-2ed3-4621-b07a-2de1e91642ac","key":"ev:pickpocket","chance":0.005,"roll":0.286,"degree":"failure"}
+  {"turn":"2db95bf1-043d-48f6-b7b1-c38054e8cb3b","key":"a0","chance":0.542,"roll":0.89,"degree":"failure"}
+  {"turn":"2db95bf1-043d-48f6-b7b1-c38054e8cb3b","key":"ev:wander","chance":0.57,"roll":0.429,"degree":"success"}
+  {"turn":"a9125132-4d33-4463-a7aa-bb762f9771a9","key":"foe6:use","chance":0.4,"roll":0.455,"degree":"failure"}
+  {"turn":"99862312-9289-4fe9-950e-2e7fac0c4f5f","key":"foe6:use","chance":0.4,"roll":0.959,"degree":"failure"}
+  {"turn":"99862312-9289-4fe9-950e-2e7fac0c4f5f","key":"foe6:injury:48","chance":0.19,"roll":0.284,"degree":"failure"}
+  {"turn":"99862312-9289-4fe9-950e-2e7fac0c4f5f","key":"ev:wander","chance":0.017,"roll":0.655,"degree":"failure"}
+  {"turn":"43d12571-ca5a-4d1d-bb6e-8e9c7d8b1600","key":"ev:wander","chance":0.017,"roll":0.257,"degree":"failure"}
+  {"turn":"43d12571-ca5a-4d1d-bb6e-8e9c7d8b1600","key":"ev:pickpocket","chance":0.005,"roll":0.298,"degree":"failure"}
+  {"turn":"e2a69b62-39ca-447b-a1ad-20e7935d5358","key":"ev:wander","chance":0.01,"roll":0.078,"degree":"failure"}
+  {"turn":"e2a69b62-39ca-447b-a1ad-20e7935d5358","key":"ev:pickpocket","chance":0.005,"roll":0.568,"degree":"failure"}
+  {"turn":"4b437ed0-4cea-46e3-ae85-e55d32845b04","key":"a0","chance":0.417,"roll":0.112,"degree":"success"}
+  {"turn":"4b437ed0-4cea-46e3-ae85-e55d32845b04","key":"ev:wander","chance":0.39,"roll":0.853,"degree":"failure"}
+  {"turn":"4b437ed0-4cea-46e3-ae85-e55d32845b04","key":"ev:pickpocket","chance":0.229,"roll":0.084,"degree":"success"}
+  {"turn":"4b437ed0-4cea-46e3-ae85-e55d32845b04","key":"ev:pickpocket:check","chance":0.269,"roll":0.173,"degree":"success"}
+  {"turn":"250438d2-78f7-41e4-8808-e0f938a0b5ed","key":"ev:wander","chance":0.01,"roll":0.556,"degree":"failure"}
+  {"turn":"250438d2-78f7-41e4-8808-e0f938a0b5ed","key":"ev:pickpocket","chance":0.005,"roll":0.702,"degree":"failure"}
+  {"turn":"e593976b-e448-4962-9973-3e3ee27f758e","key":"ev:wander","chance":0.01,"roll":0.244,"degree":"failure"}
+  {"turn":"e593976b-e448-4962-9973-3e3ee27f758e","key":"ev:pickpocket","chance":0.005,"roll":0.542,"degree":"failure"}
+  {"turn":"76cc5c3f-37ed-415c-9dd8-6f0e89767496","key":"ev:wander","chance":0.01,"roll":0.933,"degree":"failure"}
+  {"turn":"76cc5c3f-37ed-415c-9dd8-6f0e89767496","key":"ev:pickpocket","chance":0.005,"roll":0.155,"degree":"failure"}
+-- checkpoints
+-- journal by turn
+  {"turn":"c85f2479-f9ab-4d66-b93a-7f4444ddccbe","variant":"7d12d689d845d8d","changes":28}
+  {"turn":"2e15d387-567d-4039-b7f9-9a58eeead945","variant":"","changes":18}
+  {"turn":"71243153-cd01-49b9-a388-add5d1e4a7ae","variant":"fd9892d591e2013c","changes":2}
+  {"turn":"aa463003-5d14-4014-8ea3-58d6236e7a8d","variant":"","changes":42}
+  {"turn":"7bc2b1a9-3fb9-4f76-90f6-2caf9adcd877","variant":"2fb6edef364313f8","changes":5}
+  {"turn":"5f0127ad-65ca-4471-9f48-3f06c93b1063","variant":"","changes":10}
+  {"turn":"58005380-c9df-472b-a420-344f447004c3","variant":"90f2365e7d30e5a6","changes":8}
+  {"turn":"8d943d5f-26a8-499f-bed7-a0d340e07874","variant":"","changes":6}
+  {"turn":"a6ac3839-a296-42e2-ad9c-64f35f04a44d","variant":"3e4a28a7faf40747","changes":6}
+  {"turn":"91ae3345-3229-4542-9bf3-7c25ecdb611d","variant":"","changes":10}
+  {"turn":"5165eb63-bcc0-4445-827c-e78356c337e4","variant":"eb1836e1ec2402e6","changes":7}
+  {"turn":"b99acba6-507f-4a00-9bb3-2ad723dcfa56","variant":"","changes":6}
+  {"turn":"7eddf5f7-9174-4101-a1a4-689a4ad53a6b","variant":"ae54eb17360eafd","changes":9}
+  {"turn":"5a1456a0-497d-451c-81ba-18cc19d7d8ce","variant":"","changes":6}
+  {"turn":"18c98ea9-3b98-42dc-abda-a657a76a3dec","variant":"406677e4ff97c7b2","changes":7}
+  {"turn":"bc25fc8d-76b5-4fa2-8568-98ea19e1228c","variant":"","changes":7}
+  {"turn":"bb218b12-f4f6-41b2-90f0-6294f918cbce","variant":"ad1f8b9241775f25","changes":7}
+  {"turn":"6551b1aa-b4b2-4129-aa47-ab0deadbced7","variant":"","changes":23}
+  {"turn":"0c3946fb-b489-4a8b-8275-9dbfa2bda445","variant":"bc5c3ab38f97adf","changes":5}
+  {"turn":"c6a13f63-fb82-4440-8d2b-0d13733e3fa3","variant":"","changes":27}
+  {"turn":"5cf3204f-80c9-4a8f-b83c-d8d4cfd2f411","variant":"e62c38a683a435f8","changes":6}
+  {"turn":"81495f68-6dbd-46c1-8f1b-de7dbe162d11","variant":"","changes":8}
+  {"turn":"19474c91-b58b-48c9-bcda-619b178ce214","variant":"4bbe77d597f6fd8d","changes":5}
+  {"turn":"48facd18-e7fd-40d1-bc4f-5f9fc67f0236","variant":"","changes":68}
+  {"turn":"2986faa9-50ee-4359-a6ff-23fa6bc7f4cc","variant":"c870aeaa908983dc","changes":9}
+  {"turn":"df1fbe91-368c-4062-983d-4c2c89d49262","variant":"","changes":17}
+  {"turn":"23681f15-2733-4ab2-97a3-b11917eea780","variant":"33eee64fb28ed7a1","changes":4}
+  {"turn":"ed52c1b5-6e1d-4834-a025-10ba4024be6a","variant":"","changes":25}
+  {"turn":"9a7318f1-d632-4f7f-94e6-ca3ab7204f18","variant":"5d90d48bf8e9f6d0","changes":2}
+  {"turn":"ce4dc8a7-1174-45ad-8c6c-ec0e0828f20e","variant":"","changes":37}
+  {"turn":"426bf8ad-69ff-4027-be11-62162d8efe01","variant":"5e464a0f3477b1a6","changes":1}
+  {"turn":"3a000955-dc71-41dc-9996-18dba6d3c09e","variant":"","changes":6}
+  {"turn":"8b4f00df-23c1-4aa9-878b-9660e626e98e","variant":"8d1c8c93ada1d963","changes":4}
+  {"turn":"b41f1ae8-2ed3-4621-b07a-2de1e91642ac","variant":"","changes":22}
+  {"turn":"244a2016-6783-4fca-bbbf-d8c560bac75f","variant":"f2e738440e523446","changes":6}
+  {"turn":"2db95bf1-043d-48f6-b7b1-c38054e8cb3b","variant":"","changes":25}
+  {"turn":"acd1d9bb-6579-4aea-b2e3-f962b4417240","variant":"362edc1c9f333ed1","changes":16}
+  {"turn":"a9125132-4d33-4463-a7aa-bb762f9771a9","variant":"","changes":12}
+  {"turn":"6911a208-7c79-4049-a9d6-e42bba07dd35","variant":"90b3658dd86129f3","changes":6}
+  {"turn":"99862312-9289-4fe9-950e-2e7fac0c4f5f","variant":"","changes":30}
+  {"turn":"b6e7c907-5c31-48bc-8fce-f9b777aaba36","variant":"5164112906e9c35e","changes":8}
+  {"turn":"43d12571-ca5a-4d1d-bb6e-8e9c7d8b1600","variant":"","changes":27}
+  {"turn":"aecf5e7e-9d8c-4c32-9ff3-96ee60e22cef","variant":"581739b054908dbb","changes":5}
+  {"turn":"e2a69b62-39ca-447b-a1ad-20e7935d5358","variant":"","changes":38}
+  {"turn":"1fafb8e7-939a-4c7a-9a1d-e03c61c55625","variant":"33314af81605181e","changes":9}
+  {"turn":"4b437ed0-4cea-46e3-ae85-e55d32845b04","variant":"","changes":27}
+  {"turn":"fcf48442-42da-4ee6-8e9b-3d50567264b5","variant":"cad1b877d9c0d261","changes":1}
+  {"turn":"250438d2-78f7-41e4-8808-e0f938a0b5ed","variant":"","changes":6}
+  {"turn":"c6ac1926-b9cb-4dee-b317-088645a82b18","variant":"b603c5a2f894f3cf","changes":1}
+  {"turn":"e593976b-e448-4962-9973-3e3ee27f758e","variant":"","changes":3}
+  {"turn":"4fb74ae5-54e3-47c2-b012-856dd9c6eeaf","variant":"abce41187850c264","changes":1}
+  {"turn":"76cc5c3f-37ed-415c-9dd8-6f0e89767496","variant":"","changes":7}
+  {"turn":"43da2b57-5f58-49ee-960e-e71cff900017","variant":"e5e51a0afc4f1b07","changes":8}
+  {"turn":"533f6e2e-4dcf-485a-8270-192f91b7b049","variant":"","changes":31}
+  {"turn":"67b6772f-7809-450a-80f9-0f1cc92127d3","variant":"1a3de168ed3c3808","changes":5}
+  {"turn":"b7eda508-1f04-40f1-9bce-fac89632a42d","variant":"","changes":34}
+  {"turn":"afd14fcc-ebe9-4a04-8e5e-c3f3b9d2523a","variant":"6ce71ce4610383a","changes":5}
+  {"turn":"e3755b35-19ac-479b-a5a6-bafda2b88ced","variant":"","changes":8}
+  {"turn":"cf9f59f7-ae92-419f-9fd3-55726373ffa4","variant":"e7300ffeb11974da","changes":6}

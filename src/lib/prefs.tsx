@@ -1,24 +1,94 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
-export const ACCENTS = [
-  { id: "pink", label: "Pink", value: "var(--pastel-pink)" },
-  { id: "lavender", label: "Lavender", value: "var(--pastel-lavender)" },
-  { id: "sky", label: "Sky", value: "var(--pastel-sky)" },
-  { id: "mint", label: "Mint", value: "var(--pastel-mint)" },
-  { id: "peach", label: "Peach", value: "var(--pastel-peach)" },
-  { id: "butter", label: "Butter", value: "var(--pastel-butter)" },
-] as const;
-
-export type AccentId = (typeof ACCENTS)[number]["id"];
-
 export const PRONOUNS = ["He/Him", "She/Her", "They/Them"] as const;
 
 export type Tone = "light" | "balanced" | "dark";
 export type Perspective = "first" | "second" | "third";
 export type ResponseLength = "short" | "medium" | "long";
 export type ChatStyle = "story" | "bubbles";
+export type TextSize = "small" | "medium" | "large";
 
-/** Who the user is and how they like their stories. Lives in Settings > Profile and saves as it changes. */
+/**
+ * Which systems run beyond the narrator (Settings > Systems), sent with every story. All off is
+ * the narrator alone with memory and Codex. Mirrors src-tauri/src/ai/systems.rs.
+ */
+export interface Systems {
+  engineNarrator: boolean;
+  world: boolean;
+  referee: boolean;
+  economy: boolean;
+  tactics: boolean;
+  tracker: boolean;
+  performer: boolean;
+  rumors: boolean;
+  events: boolean;
+  time: boolean;
+  archivist: boolean;
+  scenario: boolean;
+  offscreen: boolean;
+  developer: boolean;
+  recap: boolean;
+}
+
+export const SYSTEMS_OFF: Systems = {
+  engineNarrator: false,
+  world: false,
+  referee: false,
+  economy: false,
+  tactics: false,
+  tracker: false,
+  performer: false,
+  rumors: false,
+  events: false,
+  time: false,
+  archivist: false,
+  scenario: false,
+  offscreen: false,
+  developer: false,
+  recap: false,
+};
+
+/** How much the story's text grows or shrinks for each Text Size. */
+export const TEXT_SCALE: Record<TextSize, number> = { small: 0.92, medium: 1, large: 1.12 };
+
+/* Appearance. The accent is the user's own color: buttons, toggles, focus rings, the player's
+   side of a story. Each section keeps its own pastel for its icon and the sky. */
+export type Accent = "pink" | "magenta" | "lavender" | "periwinkle" | "sky" | "mint" | "peach" | "butter";
+export const ACCENTS: { id: Accent; label: string; color: string }[] = [
+  { id: "pink", label: "Pink", color: "var(--pastel-pink)" },
+  { id: "magenta", label: "Magenta", color: "oklch(0.76 0.17 338)" },
+  { id: "lavender", label: "Lavender", color: "var(--pastel-lavender)" },
+  { id: "periwinkle", label: "Periwinkle", color: "var(--pastel-periwinkle)" },
+  { id: "sky", label: "Sky", color: "var(--pastel-sky)" },
+  { id: "mint", label: "Mint", color: "var(--pastel-mint)" },
+  { id: "peach", label: "Peach", color: "var(--pastel-peach)" },
+  { id: "butter", label: "Butter", color: "var(--pastel-butter)" },
+];
+/** The color of a story's prose (index.css, --story-text). */
+export type StoryText = "soft" | "bright" | "warm" | "cool" | "tinted";
+export const STORY_TEXTS: { id: StoryText; label: string; color: string }[] = [
+  { id: "soft", label: "Soft", color: "oklch(0.92 0.01 300)" },
+  { id: "bright", label: "Bright", color: "oklch(0.985 0 0)" },
+  { id: "warm", label: "Warm", color: "oklch(0.93 0.035 80)" },
+  { id: "cool", label: "Cool", color: "oklch(0.93 0.03 235)" },
+  { id: "tinted", label: "Tinted", color: "color-mix(in oklab, var(--primary) 30%, oklch(0.95 0.005 300))" },
+];
+/** Spoken lines in a story: the card's color, the accent, or the same as the prose. */
+export type Dialogue = "card" | "accent" | "plain";
+export const DIALOGUES: { id: Dialogue; label: string }[] = [
+  { id: "card", label: "Card Color" },
+  { id: "accent", label: "Accent" },
+  { id: "plain", label: "Plain" },
+];
+/** The sky behind everything: darker, as it is, or livelier. */
+export type Background = "dim" | "normal" | "vivid";
+export const BACKGROUNDS: { id: Background; label: string }[] = [
+  { id: "dim", label: "Dim" },
+  { id: "normal", label: "Normal" },
+  { id: "vivid", label: "Vivid" },
+];
+
+/** Who the user is and how they like their stories. Lives in Settings and saves as it changes. */
 export interface Profile {
   /** What WUPI calls the user. */
   callName: string;
@@ -29,14 +99,20 @@ export interface Profile {
 }
 
 export interface Prefs extends Profile {
-  accent: AccentId;
   reduceMotion: boolean;
   /** Assistant cat tucked away at the bottom right edge. */
   assistantHidden: boolean;
   /** Play screen: narrator as prose (story) or both sides in bubbles. */
   chatStyle: ChatStyle;
-  /** Play screen: the choices drawer is open. Closed means no choices are generated. */
-  choicesOpen: boolean;
+  /** Play screen: how big the story's text is. */
+  textSize: TextSize;
+  accentColor: Accent;
+  storyText: StoryText;
+  dialogue: Dialogue;
+  background: Background;
+  /** The sky behind everything follows the time: the story's clock while playing, the real one elsewhere. Off keeps it night. */
+  livingSky: boolean;
+  systems: Systems;
 }
 
 const DEFAULTS: Prefs = {
@@ -45,12 +121,22 @@ const DEFAULTS: Prefs = {
   tone: "balanced",
   perspective: "second",
   length: "medium",
-  accent: "pink",
   reduceMotion: false,
   assistantHidden: false,
   chatStyle: "story",
-  choicesOpen: false,
+  textSize: "medium",
+  accentColor: "pink",
+  storyText: "soft",
+  dialogue: "card",
+  background: "normal",
+  livingSky: true,
+  systems: SYSTEMS_OFF,
 };
+
+/** A saved value only counts when it's still one of the choices. */
+function oneOf<T extends string>(v: unknown, list: readonly { id: T }[], fallback: T): T {
+  return list.find((x) => x.id === v)?.id ?? fallback;
+}
 
 const KEY = "wupi.prefs.v1";
 
@@ -58,15 +144,36 @@ function load(): Prefs {
   try {
     const raw = localStorage.getItem(KEY);
     if (raw) {
-      // Drop fields older versions stored that no longer exist.
-      const { about: _a, genres: _g, avoid: _v, difficulty: _d, description: _s, ...saved } = JSON.parse(raw) as Partial<Prefs> & {
+      // Drop fields older versions stored that no longer exist: the first accent picker (the
+      // current one is accentColor), and the Suggest Choices switch, which each story now keeps
+      // for itself (Chat.choicesOpen).
+      const {
+        about: _a,
+        genres: _g,
+        avoid: _v,
+        difficulty: _d,
+        description: _s,
+        accent: _c,
+        choicesOpen: _o,
+        ...saved
+      } = JSON.parse(raw) as Partial<Prefs> & {
         about?: string;
         description?: string;
         genres?: string[];
         avoid?: string;
         difficulty?: string;
+        accent?: string;
+        choicesOpen?: boolean;
       };
-      return { ...DEFAULTS, ...saved };
+      return {
+        ...DEFAULTS,
+        ...saved,
+        accentColor: oneOf(saved.accentColor, ACCENTS, DEFAULTS.accentColor),
+        storyText: oneOf(saved.storyText, STORY_TEXTS, DEFAULTS.storyText),
+        dialogue: oneOf(saved.dialogue, DIALOGUES, DEFAULTS.dialogue),
+        background: oneOf(saved.background, BACKGROUNDS, DEFAULTS.background),
+        systems: { ...SYSTEMS_OFF, ...saved.systems },
+      };
     }
   } catch {
     /* storage unavailable */
@@ -91,9 +198,13 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
       /* storage unavailable */
     }
     const root = document.documentElement;
-    const accent = ACCENTS.find((a) => a.id === prefs.accent) ?? ACCENTS[0];
-    root.style.setProperty("--primary", accent.value);
     root.classList.toggle("reduce-motion", prefs.reduceMotion);
+    // Appearance is plain CSS from here (index.css): the accent as --primary, the story's prose
+    // as --story-text, the rest as attributes the stylesheet reads.
+    root.style.setProperty("--primary", (ACCENTS.find((a) => a.id === prefs.accentColor) ?? ACCENTS[0]).color);
+    root.style.setProperty("--story-text", (STORY_TEXTS.find((t) => t.id === prefs.storyText) ?? STORY_TEXTS[0]).color);
+    root.dataset.dialogue = prefs.dialogue;
+    root.dataset.bg = prefs.background;
   }, [prefs]);
 
   const setPrefs = (patch: Partial<Prefs>) => setState((p) => ({ ...p, ...patch }));

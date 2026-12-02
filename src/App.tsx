@@ -3,11 +3,12 @@ import { Backdrop } from "@/components/shell/Backdrop";
 import { QuickHub } from "@/components/shell/QuickHub";
 import { AssistantChat } from "@/components/shell/AssistantChat";
 import { PawMenu } from "@/components/shell/PawMenu";
-import type { PageId } from "@/lib/nav";
+import { NAV_BY_ID, type PageId } from "@/lib/nav";
 import { installLockdown } from "@/lib/lockdown";
 import { ChatsProvider } from "@/lib/chats";
 import { LibraryProvider } from "@/lib/library";
-import { PrefsProvider } from "@/lib/prefs";
+import { PrefsProvider, usePrefs } from "@/lib/prefs";
+import { clockPhase, setSkyPhase, setSkyTint } from "@/lib/sky";
 import { CardsPage, type CardsIntent } from "@/pages/CardsPage";
 import { CodexPage } from "@/pages/CodexPage";
 import { ExplorePage } from "@/pages/ExplorePage";
@@ -52,16 +53,36 @@ function Shell() {
     setPlaying(chatId);
     setVisit((v) => v + 1);
   }, []);
+  /** Cards, opened straight into something: a new card of a kind, or one card's editor. */
+  const openCards = useCallback((intent: CardsIntent) => {
+    setCardsIntent(intent);
+    setPlaying(null);
+    setPage("cards");
+    setVisit((v) => v + 1);
+  }, []);
 
   // No browser shortcuts, right click, zoom or dragging. Text boxes still edit normally.
   useEffect(() => installLockdown(), []);
 
+  // The sky takes the color of the section on screen and, outside a story, the real time of
+  // day. A story sets both itself while it's open (ChatScreen): its card's color, its own clock.
+  const { prefs } = usePrefs();
+  const livingSky = prefs.livingSky;
+  useEffect(() => {
+    if (playing) return;
+    setSkyTint(NAV_BY_ID[page].color);
+    const tell = () => setSkyPhase(livingSky ? clockPhase() : "night");
+    tell();
+    const t = window.setInterval(tell, 5 * 60 * 1000);
+    return () => window.clearInterval(t);
+  }, [page, playing, livingSky]);
+
   return (
     <>
-      <Backdrop />
+      <Backdrop matte={!!playing} reroll={playing ? `play-${playing}` : `${page}-${visit}`} />
       <PawMenu />
       <QuickHub current={playing ? null : page} onNavigate={go} />
-      <AssistantChat />
+      <AssistantChat page={page} playing={playing} go={go} play={play} openCards={openCards} />
 
       {playing ? (
         <main className="h-full" key={`play-${playing}-${visit}`}>
@@ -69,7 +90,7 @@ function Shell() {
         </main>
       ) : (
         <main className="scroll-area h-full" key={`${page}-${visit}`}>
-          {page === "home" && <HomePage go={go} play={play} />}
+          {page === "home" && <HomePage go={go} play={play} openCards={openCards} />}
           {page === "explore" && <ExplorePage />}
           {page === "cards" && <CardsPage intent={cardsIntent} onPlay={play} />}
           {page === "codex" && <CodexPage />}

@@ -1,7 +1,7 @@
 import { get, set } from "idb-keyval";
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Card, PlayerCard } from "@/lib/cards";
-import { smartQuotes } from "@/lib/chatText";
+import { fillNames, smartQuotes } from "@/lib/chatText";
 import { storyDeleted } from "@/lib/narrator";
 
 /**
@@ -24,8 +24,10 @@ export interface ChatMessage {
   intro?: boolean;
   /** Choices made for each version, keyed by versionKey(text), so cycling back doesn't regenerate them. */
   choices?: Record<string, string[]>;
-  /** The epilogue written after the player died and gave up. The story is over from here. */
+  /** The epilogue written after the player died and gave up, or after an ending. The story is over from here. */
   epilogue?: boolean;
+  /** That epilogue closes a story that reached one of its endings. */
+  finale?: boolean;
   /** Sent after the epilogue, outside the story. */
   afterword?: boolean;
   /** The first message of a New Life. */
@@ -60,6 +62,10 @@ export interface Chat {
   messages: ChatMessage[];
   /** Set when this story is a New Life after a previous hero died. */
   legacy?: Legacy;
+  /** The ending the player chose to play on past. */
+  endingSeen?: string;
+  /** The choices drawer is open in this story. New stories start with it closed. */
+  choicesOpen?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -75,9 +81,14 @@ export function withText(m: ChatMessage, text: string): ChatMessage {
   return { ...m, versions };
 }
 
-export function newChat(card: Card, player: PlayerCard | null): Chat {
+/** `userName` is who plays when there's no Player Card: the Name in Settings, or Traveler. */
+export function newChat(card: Card, player: PlayerCard | null, userName = "Traveler"): Chat {
   const now = Date.now();
-  const intros = card.introductions.map((t) => t.trim()).filter(Boolean).map(smartQuotes);
+  const who = player?.name.trim() || userName.trim() || "Traveler";
+  const intros = card.introductions
+    .map((t) => fillNames(t, card.name.trim(), who).trim())
+    .filter(Boolean)
+    .map(smartQuotes);
   return {
     id: crypto.randomUUID(),
     cardId: card.id,
@@ -113,13 +124,23 @@ const Ctx = createContext<ChatsCtx | null>(null);
 export function ChatsProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [chats, setChats] = useState<Chat[]>([]);
+  // Written back only once they loaded: after a failed read the list is empty, and saving it
+  // would wipe every story.
+  const [loaded, setLoaded] = useState(false);
+  // Stories deleted this session. A story screen closing a moment later (WUPI deleting the open
+  // story) saves its last state on the way out, and that must not bring it back.
+  const deleted = useRef(new Set<string>());
 
   useEffect(() => {
     let alive = true;
     get<Chat[]>(CHATS_KEY)
-      .then((c) => alive && setChats(c ?? []))
-      .catch(() => {
-        /* storage unavailable, start empty */
+      .then((c) => {
+        if (!alive) return;
+        setChats(c ?? []);
+        setLoaded(true);
+      })
+      .catch((e) => {
+        console.error("stories couldn't be read, so nothing will be saved this session", e);
       })
       .finally(() => alive && setReady(true));
     return () => {
@@ -128,14 +149,16 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (ready) set(CHATS_KEY, chats).catch(() => {});
-  }, [chats, ready]);
+    if (loaded) set(CHATS_KEY, chats).catch((e) => console.error("stories couldn't be saved", e));
+  }, [chats, loaded]);
 
   const saveChat = useCallback((chat: Chat) => {
+    if (deleted.current.has(chat.id)) return;
     const next = { ...tidy(chat), updatedAt: Date.now() };
     setChats((list) => [next, ...list.filter((c) => c.id !== chat.id)]);
   }, []);
   const deleteChat = useCallback((id: string) => {
+    deleted.current.add(id);
     setChats((list) => list.filter((c) => c.id !== id));
     storyDeleted(id);
   }, []);

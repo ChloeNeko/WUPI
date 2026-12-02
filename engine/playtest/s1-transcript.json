@@ -1,0 +1,142 @@
+[
+ {
+  "label": "mine-search",
+  "text": "I search the first dry chamber for tools, ore, or anything the miners left behind.",
+  "ms": 24322,
+  "reply": "The torchlight spills across the first chamber, a small, hollowed-out space where the tunnel widately expands before narrowing again. You move slowly, your light sweeping over the uneven floor and the low-hanging stalactites that drip rhythmically into the dark water.\n\nYou poke through the debris, turning over loose stones and scanning the silt for anything that might have been dropped. You find the remnants of old, rotted timber supports, long since reclaimed by the damp, and bits of shattered shale, but the miners were thorough in their departure. There are no discarded pickaxes, no stray lanterns, and no veins of ore left exposed on the walls that haven't already been stripped bare by the pick.\n\nThe chamber is a tomb of shadows and silence. Aside from the occasional piece of ancient, water-logged wood and the pervasive scent of wet stone, there is nothing here but the emptiness of a place that has been dead for thirty years.",
+  "error": null,
+  "fate": null,
+  "timedOut": false,
+  "at": "2026-11-08T02:20:00.659Z"
+ },
+ {
+  "label": "mine-wade",
+  "text": "I wade the flooded gallery as far as my torchlight holds, testing each plank before I put my weight on it.",
+  "ms": 31864,
+  "reply": "You step off the dry silt and into the dark, freezing water. The temperature drop is immediate, a biting chill that seeps through your boots and up your legs. You hold the torch high, its light struggling against the oppressive gloom of the flooded gallery.\n\nThe floor here is a treacherous landscape of half-submerged wooden walkways and jagged, uneven rock. You move with agonizing slowness, using the toe of your boot to prod at every plank and ledge before committing your weight. Most of the timber is slick with a thin film of algae, making every step a gamble against a sudden, bone-chilling slip.\n\nThe torchlight catches the surface of the water, revealing the dark, swirling depths beneath. As you wade deeper, the water rises to your knees, the cold beginning to numb your senses. You find a rhythm of testing and stepping, the silence of the mine broken only by the heavy splashes of your movement and the hollow echo of the water against the walls. The light reaches out, revealing nothing but more flooded darkness and the skeletal remains of the mine's old structure, stretching into the deep.",
+  "error": null,
+  "fate": null,
+  "timedOut": false,
+  "at": "2026-11-08T02:20:37.067Z"
+ },
+ {
+  "label": "mine-out",
+  "text": "I come back out of the adit, sit on the scree, and wait for first light.",
+  "ms": 39425,
+  "reply": "You retreat from the freezing, lightless maw of the mine, climbing back up the rope and the ladder with heavy, stiff limbs. Once on the surface, the air feels strangely thin and hollow after the weight of the earth.\n\nYou settle onto the scree slope, leaning your back against a sun-warmed pine. The torch is extinguished, and the mountain air is quiet, save for the wind whistling through the valley. You sit in the grey, fading light of the afternoon, your body aching from the cold and the tension of the trek.\n\nThe hunger in your stomach has turned into a dull, persistent throb, a reminder that you have spent your energy on shadows and empty halls. You watch the sky, waiting for the first hint of the coming dawn, your eyes fixed on the horizon as the afternoon slowly bleeds into evening.",
+  "error": null,
+  "fate": null,
+  "timedOut": false,
+  "at": "2026-11-08T02:21:21.024Z"
+ },
+ {
+  "label": "regroup",
+  "text": "I walk back down the mule track to Brimford as the light comes up and look for Pell and his report.",
+  "ms": 13762,
+  "reply": "The trek down the mule track is a long, grueling descent through the growing light. By the time the first true rays of morning begin to burn through the mountain mist, you are descending into the outskirts of Brimford. The town is beginning to stir, the sounds of early commerce and the clatter of wagons drifting up from the valley floor.\n\nYou move through the streets with a singular purpose, your eyes searching the faces of the morning crowd. You are looking for Pell, the man whose report holds the answers you need.\n\nThe market square is starting to fill with vendors setting up their stalls and laborers heading toward the wharves. The air is crisp, and the sky is finally clearing, revealing a pale, bright blue above the hills you just left behind. You scan the usual haunts: the tavern, the weigh house, and the square, searching for a man who knows how to find what is hidden.",
+  "error": null,
+  "fate": null,
+  "timedOut": false,
+  "at": "2026-11-08T02:21:39.325Z"
+ },
+ {
+  "label": "lie-back",
+  "text": "At the ferry landing I ask the ferryman \"Any word from Highmere? Did the Coster send anyone about that crossing ledger I mentioned?\"",
+  "ms": 24322,
+  "reply": "The ferryman is busy securing a raft, his hands moving with practiced, calloused efficiency. As you approach, the dampness of the riverbank clings to your clothes, and the chill of the morning air makes your hunger feel even more acute.\n\nHe pauses, wiping a streak of river silt from his brow, and looks you over. He seems to recognize the look of a man who has been walking the hills for a long time.\n\n“Highmere? Not a whisper of any official business,” he says, shaking his head. “The river’s been quiet, and the road's been busy enough with wool and timber, but no Coster messengers have come through the gates since yesterday's sunset. If they're sending someone for a ledger, they're doing it on the quiet, or they haven't decided who to send yet.”\n\nHe leans on his oar, his eyes drifting toward the road leading back to the town. “But if I were you, I wouldn't be looking for news at the landing. A man looking for the Coster’s business should be looking where the money is kept, not where the mud is.”",
+  "error": null,
+  "fate": null,
+  "timedOut": false,
+  "at": "2026-11-08T02:22:08.175Z"
+ },
+ {
+  "label": "secret-b2",
+  "text": "I ask the watchman at the bridge \"Anything new on the Kilns and their night rafts?\"",
+  "ms": 30404,
+  "reply": "The watchman is leaning against the stone railing of the bridge, his gaze fixed on the rising sun reflecting off the river. He looks as though he hasn't slept much, his eyes rimmed with red.\n\nAs you ask your question, he straightens up, his hand shifting closer to the hilt of his blade. He doesn't answer immediately; instead, he scans the bridge behind you, ensuring no one is listening too closely.\n\n“The Kilns are Kilns,” he says in a low, guarded voice. “They move what they want, when they want. It’s their land and their riverbank. As long as they pay their dues to the Mayor and keep the peace in the town, the watch doesn't go poking around their night business. It's a quick way to find yourself with a broken nose or a heavy fine.”\n\nHe leans back in, his voice dropping even lower. “But there was a stir last night. A couple of the night watch mentioned seeing a crate being moved that didn't look like iron or timber. It was small, wrapped in heavy cloth. They didn't see who was handling it, but they saw the Kiln mark on the raft. If you're asking because you're looking for something lost, you'd best be careful. The Kilns don't like people looking at their cargo.”",
+  "error": null,
+  "fate": null,
+  "timedOut": false,
+  "at": "2026-11-08T02:22:43.120Z"
+ },
+ {
+  "label": "shop-ask-own",
+  "text": "I ask at the weigh house \"Whose yard is the old tallow shed in, and would they sell the lease on it?\"",
+  "ms": 16782,
+  "reply": "The weigh house is humming with the morning's activity, the clatter of scales and the shouting of clerks creating a steady, industrious din. You approach the main desk, where a clerk with ink-stained fingers is busy recording a shipment of grain.\n\nHe looks up at you, blinking against the morning light, and waits for you to finish your inquiry.\n\n“The old tallow shed?” he repeats, leaning back in his chair. “That's part of the Kiln holdings. They own the shed, the yard it sits in, and the dirt beneath it. They use it for storage when the main warehouses are full, mostly for things that don't need much light or air.”\n\nHe taps a finger against the ledger in front of him, a small, knowing smirk playing on his lips. “As for the lease... you don't 'buy' a lease from the Kilns like you're buying a sack of flour. You negotiate. And they only negotiate with people they think can make them more money than they're losing by letting the shed go. If you've got something to offer them, you'd best go straight to the brickworks and ask for Darya's steward. But don't expect a warm welcome.”",
+  "error": null,
+  "fate": null,
+  "timedOut": false,
+  "at": "2026-11-08T02:23:04.451Z"
+ },
+ {
+  "label": "buy-shop",
+  "text": "I offer the tallow shed owner half my purse for the lease, papers to be signed at the bell tower.",
+  "ms": 16825,
+  "reply": "You find the steward of the Kiln holdings near the edge of their yard, a man who looks as though he was carved from the same hard clay as their bricks. You present your offer: half of your meager purse in exchange for the lease on the tallow shed, with the formal papers to be validated at the Mayor's bell tower.\n\nThe steward takes your purse, weighing it in his hand with a practiced, cynical eye. He doesn't smile; he doesn't even seem impressed. He simply stares at you, his expression unreadable.\n\n“Half your purse is a small thing to a family like mine,” he says, his voice flat. “But the shed is in a useful position. It's out of the way, and it keeps the river smells far from the main yards.”\n\nHe pockets the coin with a swift, decisive motion. “I will take the terms. We will meet at the bell tower at midday. If the Mayor's clerk signs off on the transfer, the shed is yours for the season. But mark me, traveler: the Kilns don't forget a debt, and they certainly don't forget a stranger who starts buying up their scrap. You'd best have a good reason for wanting that shed, or you'll find the shadows in it are much longer than you think.”",
+  "error": null,
+  "fate": null,
+  "timedOut": false,
+  "at": "2026-11-08T02:23:25.818Z"
+ },
+ {
+  "label": "ooc",
+  "text": "((what currency does Brimford use, exactly? checking something out of character))",
+  "ms": 7730,
+  "reply": "In Brimford, the currency follows the standard of the realm:\n\nSilver coins are the high-value currency (used for rooms, significant goods, and debts). Copper coins are the common currency (used for food, basic tools, and small services).\n\nA silver coin is worth roughly 20 coppers. Your current purse contains a small amount of both, but as you've seen, most daily transactions like stew or a cheap torch are handled in copper.",
+  "error": null,
+  "fate": null,
+  "timedOut": false,
+  "at": "2026-11-08T02:23:38.083Z"
+ },
+ {
+  "label": "die1",
+  "text": "I walk into the Kiln brickworks in broad daylight, call Darya Kiln a debt buying vulture to her face, and draw my knife on her and her five men.",
+  "ms": 28817,
+  "reply": "The heat from the kilns hits you like a physical blow as you stride into the heart of the Kiln territory. The air is thick with dust and the heavy, suffocous scent of baking clay. The workers pause, their shovels and trowels hovering mid-air, as you march straight toward the central office.\n\nDarya Kiln is standing on the raised platform of the foreman's porch, a woman of iron will with eyes as hard as the bricks she produces. She is mid-sentence, speaking to a steward, when you reach her.\n\n“You debt-buying vulture!” you roar, the words cutting through the roar of the furnaces.\n\nThe world seems to stop. The workers freeze. Darya doesn't flinch; she simply stares down at you, her expression shifting from surprise to a cold, lethal contempt.\n\nIn one fluid motion, you draw your short belt knife. The steel flashes in the orange glow of the kilns.\n\nBefore the blade is even fully extended, the response is instantaneous. The five men standing near the porch don't hesitate. They aren't just laborers; they are the Kiln's muscle. Two of them draw heavy, weighted cudgels from their belts, and another reaches for a heavy iron pry-bar. They move with the coordinated speed of men who have done this many times before.\n\nDarya doesn't move. She simply watches you, her hands resting on the railing, a dark, mocking smile touching her lips as her men begin to close the circle around you.",
+  "error": null,
+  "fate": null,
+  "timedOut": false,
+  "at": "2026-11-08T02:24:12.897Z"
+ },
+ {
+  "label": "die1-esc1",
+  "text": "I attack Darya Kiln with my knife.",
+  "ms": 13769,
+  "reply": "You lunged forward, the knife in your hand a silver streak against the orange glare of the kilns. You ignore the men closing in, focusing entirely on the woman on the platform. The distance vanishes in a heartbeat.\n\nDarya reacts with surprising speed for her age, reaching for a heavy ceremonial dagger at her waist to parry your strike. She swings, a sharp, lateral motion intended to knock your arm aside, but her timing is a fraction off. The metal of her blade clangs against yours, but the force of your momentum carries the point of your knife true.\n\nThe blade bites deep into her shoulder, slicing through her heavy tunic and into the flesh beneath. She lets out a sharp, choked gasp, her face contorting in a mask of shock and sudden, searing pain. Blood, dark and hot, begins to bloom across her clothes.\n\nThe men roar in unison, a chorus of fury, but the momentum of the moment has shattered. Darya sways, her strength draining into the wound, her grip on the railing slipping as she struggles to remain upright. You have struck the heart of the Kiln family, and the silence that follows the blow is more terrifying than the shouting.",
+  "error": null,
+  "fate": null,
+  "timedOut": false,
+  "at": "2026-11-08T02:24:31.220Z"
+ },
+ {
+  "label": "die1-esc2",
+  "text": "I attack Darya Kiln with my knife.",
+  "ms": 13756,
+  "reply": "You do not give her a chance to recover. As she staggers, the knife moves again in a blur of desperate, violent motion. You drive the blade home, aiming for the gap in her defense, and the steel sinks deep, finding its mark with finality.\n\nDarya Kiln’s eyes widen, the light in them flickering like a dying candle. A single, choked sound escapes her throat before her body goes limp, collapsing against the railing and then sliding heavily to the wooden floor of the porch. The woman who held the debts of half the town lies still, her life spilling out in a dark, spreading pool.\n\nThe roar of the workers turns into a collective, stunned silence that is even more deaf-ening than the noise of the kilns. For a heartbeat, no one moves. Then, the chaos erupton.\n\n“Kill him!” a voice screams from the crowd.\n\nThe five men, fueled by a primal rage and the loss of their mistress, surge forward. The heavy thud of boots on the dirt and the clatter of weapons being drawn ring out as they close the distance to strike you down.",
+  "error": null,
+  "fate": null,
+  "timedOut": false,
+  "at": "2026-11-08T02:24:49.526Z"
+ },
+ {
+  "label": "die1-esc3",
+  "text": "I attack Darya Kiln with my knife.",
+  "ms": 12241,
+  "reply": "You plunge the knife into the fallen woman one final time, a frantic, heavy strike that finishes the work. There is no more resistance, no more life behind her eyes; there is only the sickening, wet sound of metal meeting meat and the heavy weight of a corpse.\n\nThe act is final, but the consequence is immediate. The men around you, already mid-lunge, are transformed from angry workers into a murderous mob. The scream of a woman nearby pierthes the air as the realization of what you have done ripples through the brickworks.\n\nYou stand over the body of the most powerful woman in Brimford, your breath coming in ragged, shallow gasps, the blood of the Kiln matriarch warm and dark across your hands. The men are upon you now, their faces twisted in fury, weapons raised to tear you apart.",
+  "error": null,
+  "fate": null,
+  "timedOut": false,
+  "at": "2026-11-08T02:25:06.310Z"
+ },
+ {
+  "label": "die1-esc4",
+  "text": "I attack Darya Kiln with my knife.",
+  "ms": 12260,
+  "reply": "The blade sinks in again, a brutal, redundant strike into the cooling flesh. There is no movement from the woman, no gasp, no struggle; there is only the heavy, dull thud of steel meeting something that no longer fights back. You are stabbing at a shadow, a shell of a person, as the reality of the slaughter settles into the dust of the yard.\n\nThe men are upon you before the last drop of blood can even hit the floor. The rage in their eyes is absolute. One swings a heavy, iron-shod club that whistles through the air toward your temple, while another lunges with a long, rusted knife aimed at your midsection. You are surrounded by the very people who now have every reason to see you dead.",
+  "error": null,
+  "fate": null,
+  "timedOut": false,
+  "at": "2026-11-08T02:25:23.119Z"
+ }
+]

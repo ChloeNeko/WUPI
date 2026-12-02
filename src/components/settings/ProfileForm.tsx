@@ -2,12 +2,12 @@ import { useState, type ReactNode } from "react";
 import { Chips } from "@/components/common/Chips";
 import { Input } from "@/components/common/Field";
 import { Segmented } from "@/components/common/Segmented";
-import { PRONOUNS, usePrefs, type Profile } from "@/lib/prefs";
+import { PRONOUNS, usePrefs } from "@/lib/prefs";
 
 /** One question: label on top, answer below, divider between. */
 function Question({ label, htmlFor, children }: { label: string; htmlFor?: string; children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-3 border-b border-[var(--border)] py-5 first:pt-0 last:border-b-0">
+    <div className="flex flex-col gap-3 border-b border-[var(--border)] py-5 last:border-b-0">
       <label htmlFor={htmlFor} className="font-display text-[15px] font-semibold tracking-wide">
         {label}
       </label>
@@ -16,25 +16,23 @@ function Question({ label, htmlFor, children }: { label: string; htmlFor?: strin
   );
 }
 
-/** Who the user is and how they like their stories. Changes save as you go. */
+/** Who the user is. Changes save as you go. */
 export function ProfileForm({ color }: { color: string }) {
-  const { prefs: draft, setPrefs } = usePrefs();
+  const { prefs, setPrefs } = usePrefs();
   const [otherPronouns, setOtherPronouns] = useState(
-    () => draft.pronouns !== "" && !(PRONOUNS as readonly string[]).includes(draft.pronouns),
+    () => prefs.pronouns !== "" && !(PRONOUNS as readonly string[]).includes(prefs.pronouns),
   );
-  const patch = (p: Partial<Profile>) => setPrefs(p);
-
-  const pronounChoice = otherPronouns ? "Other" : draft.pronouns;
+  const pronounChoice = otherPronouns ? "Other" : prefs.pronouns;
 
   return (
-    <div className="pt-4 pb-2">
+    <>
       <Question label="Name" htmlFor="profile-name">
         <Input
           id="profile-name"
-          value={draft.callName}
+          value={prefs.callName}
           placeholder="Traveler"
           maxLength={40}
-          onChange={(e) => patch({ callName: e.target.value })}
+          onChange={(e) => setPrefs({ callName: e.target.value })}
         />
       </Question>
 
@@ -46,23 +44,34 @@ export function ProfileForm({ color }: { color: string }) {
           onToggle={(o) => {
             if (o === "Other") {
               setOtherPronouns(true);
-              patch({ pronouns: "" });
+              setPrefs({ pronouns: "" });
             } else {
               setOtherPronouns(false);
-              patch({ pronouns: draft.pronouns === o ? "" : o });
+              setPrefs({ pronouns: prefs.pronouns === o ? "" : o });
             }
           }}
         />
         {otherPronouns && (
-          <Input aria-label="Pronouns" value={draft.pronouns} maxLength={30} autoFocus onChange={(e) => patch({ pronouns: e.target.value })} />
+          <Input aria-label="Pronouns" value={prefs.pronouns} maxLength={30} autoFocus onChange={(e) => setPrefs({ pronouns: e.target.value })} />
         )}
       </Question>
+    </>
+  );
+}
 
+/**
+ * How the narrator writes for this player: sent with every story as its <style>, so a change
+ * here takes effect from the next message on.
+ */
+export function StoryForm({ color }: { color: string }) {
+  const { prefs, setPrefs } = usePrefs();
+  return (
+    <>
       <Question label="Perspective">
         <Segmented
           className="self-start"
-          value={draft.perspective}
-          onChange={(perspective) => patch({ perspective })}
+          value={prefs.perspective}
+          onChange={(perspective) => setPrefs({ perspective })}
           options={[
             { id: "first", label: "First Person", color },
             { id: "second", label: "Second Person", color },
@@ -74,8 +83,8 @@ export function ProfileForm({ color }: { color: string }) {
       <Question label="Tone">
         <Segmented
           className="self-start"
-          value={draft.tone}
-          onChange={(tone) => patch({ tone })}
+          value={prefs.tone}
+          onChange={(tone) => setPrefs({ tone })}
           options={[
             { id: "light", label: "Lighthearted", color },
             { id: "balanced", label: "Balanced", color },
@@ -87,8 +96,8 @@ export function ProfileForm({ color }: { color: string }) {
       <Question label="Response Length">
         <Segmented
           className="self-start"
-          value={draft.length}
-          onChange={(length) => patch({ length })}
+          value={prefs.length}
+          onChange={(length) => setPrefs({ length })}
           options={[
             { id: "short", label: "Short", color },
             { id: "medium", label: "Medium", color },
@@ -96,7 +105,6 @@ export function ProfileForm({ color }: { color: string }) {
           ]}
         />
       </Question>
-
-    </div>
+    </>
   );
 }

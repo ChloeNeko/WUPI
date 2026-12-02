@@ -8,6 +8,8 @@ interface ArtCardProps {
   icon: LucideIcon;
   color: string;
   badge?: string;
+  /** Small lines under the name, like who a save is played as and where it stands. */
+  caption?: ReactNode;
   onClick: () => void;
   /** A control in the top right corner, like Play. Sits beside the card button, not inside it. */
   action?: ReactNode;
@@ -24,7 +26,7 @@ export function ArtCard({ action, ...props }: ArtCardProps) {
   );
 }
 
-function ArtCardFace({ name, image, icon: Icon, color, badge, onClick }: Omit<ArtCardProps, "action">) {
+function ArtCardFace({ name, image, icon: Icon, color, badge, caption, onClick }: Omit<ArtCardProps, "action">) {
   return (
     <button
       type="button"
@@ -60,8 +62,9 @@ function ArtCardFace({ name, image, icon: Icon, color, badge, onClick }: Omit<Ar
         </span>
       )}
 
-      <span className="absolute inset-x-4 bottom-4 truncate font-display text-lg font-semibold tracking-wide">
-        {name || "Untitled"}
+      <span className="absolute inset-x-4 bottom-4 flex flex-col gap-1.5">
+        <span className="truncate font-display text-lg font-semibold tracking-wide">{name || "Untitled"}</span>
+        {caption}
       </span>
     </button>
   );

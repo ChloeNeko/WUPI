@@ -3,12 +3,17 @@ import {
   ChevronRight,
   ChevronUp,
   CircleUser,
+  Crown,
+  Feather,
   Flag,
+  History,
   Pencil,
+  Play,
   RefreshCw,
   RotateCcw,
   Save,
   Skull,
+  Sparkles,
   Sprout,
   Trash2,
   TriangleAlert,
@@ -17,6 +22,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -40,6 +46,7 @@ import {
   newLife,
   opening,
   prewarm,
+  recap,
   rewritePassage,
   storyClosed,
   suggestChoices,
@@ -47,7 +54,8 @@ import {
   type NarratorContext,
   withRetries,
 } from "@/lib/narrator";
-import { usePrefs } from "@/lib/prefs";
+import { TEXT_SCALE, usePrefs } from "@/lib/prefs";
+import { phaseOf, setSkyPhase, setSkyTint } from "@/lib/sky";
 import { cn, composing } from "@/lib/utils";
 
 export interface ChatPlayer {
@@ -69,6 +77,20 @@ type Selection = { id: string; start: number; end: number; x: number; y: number;
 type Pending = { id: string; fresh: boolean } | null;
 
 const POP_HALF = 176;
+
+/* A typo or a rephrase, not a different deed: a few characters changed, at most about a twelfth
+   of the message. Those keep what happened without asking. */
+function smallEdit(a: string, b: string) {
+  if (Math.abs(a.length - b.length) > 20) return false;
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  const d = row[b.length];
+  return d <= Math.min(20, Math.max(3, Math.round(Math.max(a.length, b.length) / 12)));
+}
 
 function lastIndexWhere<T>(list: T[], test: (x: T) => boolean) {
   for (let i = list.length - 1; i >= 0; i--) if (test(list[i])) return i;
@@ -93,7 +115,14 @@ function Dots() {
   );
 }
 
-function Paragraphs({ text, speech, marks }: { text: string; speech: string; marks?: Mark[] }) {
+/* Splitting a message into styled runs walks it letter by letter, and every streamed word
+   re-renders the whole story: in a long story that was every message parsed again per token.
+   A message only parses again when its own text or highlights change. */
+const sameMarks = (a: Mark[] | undefined, b: Mark[] | undefined) =>
+  (a?.length ?? 0) === (b?.length ?? 0) && (a ?? []).every((m, i) => m.start === b![i].start && m.end === b![i].end && m.className === b![i].className);
+const Paragraphs = memo(ParagraphsInner, (p, n) => p.text === n.text && p.speech === n.speech && sameMarks(p.marks, n.marks));
+
+function ParagraphsInner({ text, speech, marks }: { text: string; speech: string; marks?: Mark[] }) {
   return (
     <>
       {toParagraphs(text, marks).map((segs, i) => (
@@ -119,7 +148,7 @@ function ToolButton({ label, onClick, className, children }: { label: string; on
 
 /** The play screen: the story so far, the choices drawer and the message box. */
 export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
-  const { prefs, setPrefs } = usePrefs();
+  const { prefs } = usePrefs();
   const { saveChat } = useChats();
   const { cards, codex, players } = useLibrary();
   const kind = KIND_BY_ID[card.kind];
@@ -136,6 +165,9 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const [sel, setSel] = useState<Selection | null>(null);
   const [fresh, setFresh] = useState<{ id: string; start: number; end: number } | null>(null);
   const [trashAsk, setTrashAsk] = useState<number | null>(null);
+  /* An answered message of the player's was edited: keep what happened, or replay from it. */
+  const [editAsk, setEditAsk] = useState<{ i: number; text: string } | null>(null);
+  const [replayHot, setReplayHot] = useState(false);
   const [armed, setArmed] = useState<string | null>(null);
   const [fate, setFate] = useState<Fate | null>(null);
   /* Something failed three times in a row: an error card with a retry. */
@@ -143,19 +175,31 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const [choicesNonce, setChoicesNonce] = useState(0);
   const [lifeMenu, setLifeMenu] = useState(false);
   const [starting, setStarting] = useState(false);
+  /* "Previously": shown when coming back to a story after time away, until dismissed or the story moves on. */
+  const [previously, setPreviously] = useState<{ text: string; at: number } | null>(null);
 
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
   const abortRef = useRef<AbortController | null>(null);
+  // A narrator run is under way. Set and cleared synchronously, unlike `busy`, so two clicks
+  // landing before a render (New Life, Give Up) can't both start one.
+  const running = useRef(false);
   const mimicRef = useRef<number | null>(null);
+  // The whole choice being typed into the box, while it's still typing.
+  const mimicFull = useRef<string | null>(null);
   const followRef = useRef(0);
   const baseline = useRef(initial);
   const latest = useRef(chat);
   latest.current = chat;
+  // Messages already there when the story opened, all but the newest two: they appear at once.
+  // Each message fades in with a blur, and a long story starting a thousand of those together
+  // stalled the screen on opening.
+  const settled = useRef(new Set(initial.messages.slice(0, -2).map((m) => m.id)));
 
-  const drawerOpen = prefs.choicesOpen;
+  // Each story keeps its own drawer: closed in a new story, as it was left in an old one.
+  const drawerOpen = !!chat.choicesOpen;
   const story = prefs.chatStyle !== "bubbles";
   const busy = thinking || stream !== null || starting;
   const messages = chat.messages;
@@ -165,6 +209,9 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
      epilogue; after it the player can keep talking, outside the story. */
   const ended = messages.some((m) => m.epilogue);
   const dead = !!fate?.dead && !ended;
+  /* An ending the story reached: the player keeps playing in the world, or lets it close with an
+     epilogue (then afterword, as after giving up). */
+  const ending = fate?.ending && !ended && !dead && chat.endingSeen !== fate.ending.name ? fate.ending : null;
 
   /* Saving: quietly after changes settle, and once more when leaving. */
   useEffect(() => {
@@ -187,7 +234,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   );
 
   const chatId = chat.id;
-  const { pronouns, tone, perspective, length } = prefs;
+  const { pronouns, tone, perspective, length, systems } = prefs;
   const legacy = chat.legacy;
   const ctxFor = useCallback(
     (history: ChatMessage[], rerollOf?: string): NarratorContext => ({
@@ -202,19 +249,29 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       player: { name: player.name, description: player.description },
       codex: codex.filter((x) => card.codex.includes(x.id)).flatMap((x) => x.entries),
       profile: { pronouns, tone, perspective, length },
+      systems,
       history: history
-        .map((m) => ({ id: m.id, role: m.role, text: messageText(m), afterword: m.afterword, epilogue: m.epilogue, opening: m.opening }))
+        .map((m) => ({ id: m.id, role: m.role, text: messageText(m), afterword: m.afterword, epilogue: m.epilogue, finale: m.finale, opening: m.opening }))
         .filter((h) => h.text.trim()),
     }),
-    [chatId, legacy, card, cards, codex, player.name, player.description, pronouns, tone, perspective, length],
+    [chatId, legacy, card, cards, codex, player.name, player.description, pronouns, tone, perspective, length, systems],
   );
 
   /* Whenever the story changes without the narrator writing, the backend brings the world in line
-     (undoing deleted turns, swapping reroll versions), readies the next turn, and reports fate. */
+     (undoing deleted turns, swapping reroll versions), readies the next turn, and reports fate.
+     With `resume` (the story just opened), a newest message of the player's that never got its
+     answer gets it now: a turn cut off by the screen reloading or the story being left mid
+     reply once sat unanswered with no way forward but deleting it (playtest 3, B04). */
   const resync = useCallback(
-    (history: ChatMessage[]) => {
+    (history: ChatMessage[], resume = false) => {
       prewarm(ctxFor(history))
-        .then((f) => f && setFate(f))
+        .then((f) => {
+          if (!f) return;
+          setFate(f);
+          const now = latest.current.messages;
+          const tail = now[now.length - 1];
+          if (resume && !f.dead && !running.current && now === history && tail?.role === "player" && !tail.intro) actions.current.send();
+        })
         .catch(() => setFailure({ title: "Couldn't Update the World", retry: () => actions.current.resync() }));
     },
     [ctxFor],
@@ -227,11 +284,36 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   useEffect(() => {
     // A New Life story starts by having the narrator open it.
     if (latest.current.legacy && latest.current.messages.length === 0) actions.current.opening();
-    else resync(latest.current.messages);
-    return () => storyClosed(chatId);
+    else resync(latest.current.messages, true);
+    // Back after time away: a short recap, for the player only.
+    setPreviously(null);
+    const opened = latest.current.messages;
+    let live = true;
+    if (opened.length) {
+      void recap(ctxFor(opened)).then((text) => {
+        if (live && text && latest.current.id === chatId) setPreviously({ text, at: opened.length });
+      });
+    }
+    return () => {
+      live = false;
+      storyClosed(chatId);
+    };
     // Only when the story itself changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatId]);
+
+  /* The sky behind the story: the card's color, and the hour it is in the story's world. */
+  const skyPart = fate?.sky;
+  const livingSky = prefs.livingSky;
+  useEffect(() => {
+    setSkyTint(kind.color);
+    setSkyPhase(livingSky ? phaseOf(skyPart) : "night");
+  }, [kind.color, skyPart, livingSky]);
+
+  /* The recap goes once the story moves on (a message sent, deleted or rerolled). */
+  useEffect(() => {
+    if (previously && (messages.length !== previously.at || busy)) setPreviously(null);
+  }, [previously, messages.length, busy]);
 
   /* Dev builds: window.__wupiDevKill() pretends the player died, to try the death flow. */
   useEffect(() => {
@@ -309,15 +391,19 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     setSel({ ...sel, x, y: r.top - w.top, placed: true });
   }, [sel]);
 
-  /* Esc closes the delete warning. */
+  /* Esc closes the delete warning and the edit question. */
   useEffect(() => {
-    if (trashAsk === null) return;
+    if (trashAsk === null && editAsk === null) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setTrashAsk(null);
+      if (e.key === "Escape") {
+        setTrashAsk(null);
+        setEditAsk(null);
+        setReplayHot(false);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [trashAsk]);
+  }, [trashAsk, editAsk]);
 
   const clearTransient = () => {
     setSel(null);
@@ -332,10 +418,12 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       window.clearTimeout(mimicRef.current);
       mimicRef.current = null;
     }
+    mimicFull.current = null;
   };
   const mimic = (full: string) => {
     stopMimic();
     setDraft("");
+    mimicFull.current = full;
     let i = 0;
     const step = () => {
       i += 1;
@@ -344,6 +432,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       if (el) el.scrollTop = el.scrollHeight;
       if (i >= full.length) {
         mimicRef.current = null;
+        mimicFull.current = null;
         if (el) {
           el.focus();
           el.setSelectionRange(full.length, full.length);
@@ -359,6 +448,19 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     mimicRef.current = window.setTimeout(step, 200);
   };
 
+  /* WUPI writing a move for the player (its write_turn tool): typed into the box like a choice,
+     for the player to read and send themselves. */
+  const typeForWupi = useRef(mimic);
+  typeForWupi.current = mimic;
+  useEffect(() => {
+    const onTurn = (e: Event) => {
+      const text = (e as CustomEvent<unknown>).detail;
+      if (typeof text === "string" && text.trim()) typeForWupi.current(text.trim());
+    };
+    window.addEventListener("wupi:turn", onTurn);
+    return () => window.removeEventListener("wupi:turn", onTurn);
+  }, []);
+
   /* The narrator writes into a new message, or into a new version of an existing one.
      job "epilogue" writes the epilogue after the player gives up. Returns the finished text
      with the message list it belongs to, so callers needn't wait for a render to see it. */
@@ -367,8 +469,13 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     target: { id: string; fresh: boolean },
     opts: { job?: "reply" | "epilogue" | "opening"; rerollOf?: string; flags?: Partial<ChatMessage>; onFail?: () => void } = {},
   ): Promise<{ text: string; list: ChatMessage[] } | null> => {
+    // Only one narrator run at a time. A second one started before the screen caught up (a
+    // double click on New Life) cuts the first off, and the first must then count as cancelled,
+    // never as finished: its few words once became an epilogue and a New Life of their own.
+    abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    running.current = true;
     stick.current = true;
     setFailure(null);
     setPending(target);
@@ -400,7 +507,12 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       if (text.trim()) break;
       if (attempt < 3 && !ctrl.signal.aborted) await new Promise((r) => setTimeout(r, 400 * attempt));
     }
-    if (ctrl.signal.aborted) return null;
+    if (abortRef.current === ctrl) running.current = false;
+    if (ctrl.signal.aborted) {
+      // Cut off: whatever it wrote so far goes, and so does the message it opened.
+      if (target.fresh && created) setChat((c) => ({ ...c, messages: c.messages.filter((m) => m.id !== target.id) }));
+      return null;
+    }
     const final = smartQuotes(text.trim());
     setThinking(false);
     setStream(null);
@@ -431,12 +543,17 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
 
   const send = () => {
     if (busy || dead) return;
-    const text = smartQuotes(draft.trim());
+    // Sent while a picked choice is still typing itself in: the whole choice goes, not the part
+    // typed so far (a half-typed "I'll take the deal. I" once went out on its own).
+    const text = smartQuotes((mimicRef.current !== null && mimicFull.current ? mimicFull.current : draft).trim());
     const flags = ended ? { afterword: true } : {};
     let history = messages;
     if (text) {
       history = [...messages, { id: crypto.randomUUID(), role: "player", versions: [text], current: 0, ...flags }];
       setChat((c) => ({ ...c, messages: history }));
+      // Saved at once, not after the reply: if the screen reloads mid reply, the message is
+      // still there to be answered when the story opens again.
+      saveChat({ ...latest.current, messages: history });
       setDraft("");
     } else if (!last || last.role !== "player") {
       return;
@@ -486,22 +603,39 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     const text = messageText(messages[i]);
     setFate(null);
     cutFrom(i);
+    // The move goes back in the box to change, after the cut has rendered, with the box ready.
     setDraft(text);
+    window.setTimeout(() => {
+      setDraft((d) => d || text);
+      inputRef.current?.focus();
+    }, 0);
   };
 
   /* Give Up: the narrator writes what happens after the player's death. */
   const giveUp = () => {
-    if (busy) return;
+    if (busy || running.current) return;
     stopMimic();
     clearTransient();
     void runNarrator(messages, { id: crypto.randomUUID(), fresh: true }, { job: "epilogue", flags: { epilogue: true }, onFail: giveUp });
+  };
+
+  const keepPlaying = () => {
+    if (!ending) return;
+    const name = ending.name;
+    setChat((c) => ({ ...c, endingSeen: name }));
+  };
+  const closeStory = () => {
+    if (busy || running.current) return;
+    stopMimic();
+    clearTransient();
+    void runNarrator(messages, { id: crypto.randomUUID(), fresh: true }, { job: "epilogue", flags: { epilogue: true, finale: true }, onFail: closeStory });
   };
 
   /* New Life: the epilogue is written (covering however much time the story calls for), then
      a new character starts in the same world that much later, as a new save. */
   const newLifeName = (p: PlayerCard | null) => p?.name.trim() || prefs.callName.trim() || "Traveler";
   const startNewLife = async (p: PlayerCard | null) => {
-    if (busy) return;
+    if (busy || running.current) return;
     setLifeMenu(false);
     stopMimic();
     clearTransient();
@@ -555,9 +689,55 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const saveEdit = () => {
     if (!editing) return;
     const text = smartQuotes(editing.draft.trim());
-    if (text) setChat((c) => ({ ...c, messages: c.messages.map((m) => (m.id === editing.id ? withText(m, text) : m)) }));
-    setEditing(null);
+    const i = messages.findIndex((m) => m.id === editing.id);
+    const before = messages[i];
+    if (!text || !before || text === messageText(before)) {
+      setEditing(null);
+      return;
+    }
+    // A move of the player's the story already answered: the story after it was written from
+    // what those words did. New words that may do something else ask first: keep what happened
+    // and change only the words, or replay from here. A typo fix just keeps it.
+    const answered = before.role === "player" && !before.afterword && !before.intro && i < messages.length - 1;
+    if (answered && !smallEdit(messageText(before), text)) {
+      setEditAsk({ i, text });
+      return;
+    }
+    keepWording(before.id, text);
   };
+  /* The words change and what happened stays: the turn keeps the outcome it was resolved with. */
+  const keepWording = (id: string, text: string) => {
+    const next = messages.map((m) => (m.id === id ? withText(m, text) : m));
+    setChat((c) => ({ ...c, messages: next }));
+    // The story changed without the narrator writing, so the backend hears about it now:
+    // it rereads the story from the edit on while the player carries on (left for the next
+    // Send, that reread was a silent wait of many seconds after editing an old message),
+    // tracks the newest narrator message again as its own version, and starts the world
+    // over when it was the introduction that changed before the first turn.
+    resync(next);
+    setEditing(null);
+    setEditAsk(null);
+    setReplayHot(false);
+  };
+  /* Replay from the edited move: everything after it goes (the world undoes it), the edited move
+     is resolved again from its new words with fresh dice, and the narrator answers it. */
+  const replayFrom = (i: number, text: string) => {
+    if (busy || running.current) return;
+    const m = messages[i];
+    if (!m) return;
+    const next = [...messages.slice(0, i), withText(m, text)];
+    setChat((c) => ({ ...c, messages: next }));
+    saveChat({ ...latest.current, messages: next });
+    setEditAsk(null);
+    setReplayHot(false);
+    setFate(null);
+    stopMimic();
+    setPicked(-1);
+    clearTransient();
+    void runNarrator(next, { id: crypto.randomUUID(), fresh: true }, { flags: m.afterword ? { afterword: true } : {}, onFail: () => actions.current.send() });
+  };
+  /* Messages the open question would remove: below a delete, or below a replay being pointed at. */
+  const doomed = (i: number) => (trashAsk !== null && i >= trashAsk) || (editAsk !== null && replayHot && i > editAsk.i);
   const onEditKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (composing(e)) return;
     if (e.key === "Escape") {
@@ -645,22 +825,38 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       return;
     }
     const out = full.slice(0, s.start) + rep + full.slice(s.end);
-    setChat((c) => ({ ...c, messages: c.messages.map((x) => (x.id === s.id ? withText(x, out) : x)) }));
+    const next = latest.current.messages.map((x) => (x.id === s.id ? withText(x, out) : x));
+    setChat((c) => ({ ...c, messages: next }));
+    // A rewritten passage is a new version of the message: the backend rereads and tracks it.
+    if (rep !== selected) resync(next);
     setSel(null);
     const mark = { id: s.id, start: s.start, end: s.start + rep.length };
     setFresh(mark);
     window.setTimeout(() => setFresh((f) => (f === mark ? null : f)), 2500);
   };
 
-  /* Choices drawer */
-  const toggleDrawer = () => {
-    if (drawerOpen) {
+  /* Choices drawer: opened and closed per story, and remembered with it. */
+  const setDrawer = (open: boolean) => {
+    if (open === !!latest.current.choicesOpen) return;
+    if (!open) {
       stopMimic();
       setPicked(-1);
     }
-    setPrefs({ choicesOpen: !drawerOpen });
+    setChat((c) => ({ ...c, choicesOpen: open }));
     follow(600);
   };
+  const toggleDrawer = () => setDrawer(!drawerOpen);
+  /* WUPI switching Suggest Choices for the open story (its change_settings tool). */
+  const drawerForWupi = useRef(setDrawer);
+  drawerForWupi.current = setDrawer;
+  useEffect(() => {
+    const onChoices = (e: Event) => {
+      const open = (e as CustomEvent<unknown>).detail;
+      if (typeof open === "boolean") drawerForWupi.current(open);
+    };
+    window.addEventListener("wupi:choices", onChoices);
+    return () => window.removeEventListener("wupi:choices", onChoices);
+  }, []);
   const pick = (i: number) => {
     if (busy || choices.status !== "ready") return;
     setPicked(i);
@@ -744,7 +940,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     return (
       <article
         key={m.id}
-        className={cn("chat-msg chat-ai", mode, trashAsk !== null && i >= trashAsk && "is-doomed", isEditing && "is-editing")}
+        className={cn("chat-msg chat-ai", mode, settled.current.has(m.id) && "is-settled", doomed(i) && "is-doomed", isEditing && "is-editing")}
       >
         <Portrait image={card.image} icon={kind.icon} className="is-narrator" />
         <div className="chat-body">
@@ -820,7 +1016,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     return (
       <article
         key={m.id}
-        className={cn("chat-msg chat-player", mode, trashAsk !== null && i >= trashAsk && "is-doomed", isEditing && "is-editing")}
+        className={cn("chat-msg chat-player", mode, settled.current.has(m.id) && "is-settled", doomed(i) && "is-doomed", isEditing && "is-editing")}
       >
         <div className="chat-tools">{tools(m, i)}</div>
         {isEditing ? (
@@ -838,7 +1034,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   };
 
   return (
-    <div className="chat-root" style={{ "--c": kind.color } as CSSProperties}>
+    <div className="chat-root" style={{ "--c": kind.color, "--chat-scale": TEXT_SCALE[prefs.textSize] ?? 1 } as CSSProperties}>
       <div
         ref={listRef}
         className="chat-scroll"
@@ -850,6 +1046,18 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       >
         <div className="chat-thread">
           {messages.map((m, i) => (m.role === "narrator" ? renderNarrator(m, i) : renderPlayer(m, i)))}
+          {previously && !busy && !dead && (
+            <aside className="chat-recap" aria-label="Previously">
+              <div className="chat-recap-head">
+                <History strokeWidth={2.4} aria-hidden />
+                Previously
+              </div>
+              <p className="chat-recap-text">{previously.text}</p>
+              <button type="button" className="chat-db" aria-label="Dismiss" onClick={() => setPreviously(null)}>
+                <X strokeWidth={2.4} />
+              </button>
+            </aside>
+          )}
           {dead && !busy && (
             <div className="chat-fate" role="group" aria-label="You Have Fallen">
               <Skull className="chat-fate-icon" strokeWidth={2} aria-hidden />
@@ -878,6 +1086,28 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
                 <button type="button" className="chat-fate-btn is-end" onClick={giveUp}>
                   <Flag strokeWidth={2.4} />
                   Give Up
+                </button>
+              </div>
+            </div>
+          )}
+          {ending && !busy && (
+            <div className={cn("chat-fate", ending.kind === "bad" || ending.kind === "failure" ? "is-lost" : "is-ending")} role="group" aria-label={ending.name}>
+              {ending.kind === "bad" || ending.kind === "failure" ? (
+                <Skull className="chat-fate-icon" strokeWidth={2} aria-hidden />
+              ) : ending.kind === "secret" ? (
+                <Sparkles className="chat-fate-icon" strokeWidth={2} aria-hidden />
+              ) : (
+                <Crown className="chat-fate-icon" strokeWidth={2} aria-hidden />
+              )}
+              <div className="chat-fate-title">{ending.name}</div>
+              <div className="chat-fate-row">
+                <button type="button" className="chat-fate-btn is-again" onClick={keepPlaying}>
+                  <Play strokeWidth={2.4} />
+                  Keep Playing
+                </button>
+                <button type="button" className="chat-fate-btn is-life" onClick={closeStory}>
+                  <Feather strokeWidth={2.4} />
+                  Epilogue
                 </button>
               </div>
             </div>
@@ -992,6 +1222,45 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
               </button>
               <button type="button" className="chat-db is-danger" aria-label="Delete" onClick={() => cutFrom(trashAsk)}>
                 <Trash2 />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editAsk !== null && (
+        <div className="chat-modal" onMouseDown={() => setEditAsk(null)}>
+          <div className="chat-dialog" role="dialog" aria-modal="true" aria-label="Edit Message" onMouseDown={(e) => e.stopPropagation()}>
+            <Pencil className="chat-dialog-icon is-calm" strokeWidth={2} aria-hidden />
+            <div className="chat-dialog-title">Change Only the Words, or What Happened?</div>
+            <div className="chat-dialog-row">
+              <button
+                type="button"
+                className="chat-db"
+                aria-label="Cancel"
+                autoFocus
+                onClick={() => {
+                  setEditAsk(null);
+                  setReplayHot(false);
+                }}
+              >
+                <X strokeWidth={2.4} />
+              </button>
+              <button type="button" className="chat-fate-btn" onClick={() => keepWording(messages[editAsk.i].id, editAsk.text)}>
+                <Pencil strokeWidth={2.2} />
+                Fix Wording
+              </button>
+              <button
+                type="button"
+                className="chat-fate-btn is-again"
+                onMouseEnter={() => setReplayHot(true)}
+                onMouseLeave={() => setReplayHot(false)}
+                onFocus={() => setReplayHot(true)}
+                onBlur={() => setReplayHot(false)}
+                onClick={() => replayFrom(editAsk.i, editAsk.text)}
+              >
+                <RotateCcw strokeWidth={2.2} />
+                Replay From Here
               </button>
             </div>
           </div>
