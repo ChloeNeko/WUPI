@@ -1,0 +1,146 @@
+/**
+ * Makes a WUPI release in one command, from the repo root:
+ *
+ *   bun release                 0.1.0 -> 0.1.1, build, publish
+ *   bun release --minor         0.1.0 -> 0.2.0
+ *   bun release --major         0.1.0 -> 1.0.0
+ *   bun release --no-release    bump and build, but don't publish (the files stay in the bundle folder)
+ *   bun release --notes "Faster stories and a new sky."
+ *
+ * It sets the version everywhere, builds the signed 64 bit installer, publishes WupiSetup.exe and
+ * latest.json as a GitHub release on ChloeNeko/WUPI, and commits and tags the version locally.
+ * Every installed WUPI finds the update the next time it starts. The source is never pushed.
+ *
+ * Needs the GitHub CLI signed in once (winget install GitHub.cli, then gh auth login) and the
+ * signing key at %USERPROFILE%\.tauri\wupi.key.
+ */
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const REPO = "ChloeNeko/WUPI";
+const ROOT = join(import.meta.dir, "..");
+const KEY = join(homedir(), ".tauri", "wupi.key");
+const BUNDLE = join(ROOT, "src-tauri", "target", "release", "bundle", "nsis");
+
+const pink = (s: string) => `\x1b[95m${s}\x1b[0m`;
+const red = (s: string) => `\x1b[91m${s}\x1b[0m`;
+const green = (s: string) => `\x1b[92m${s}\x1b[0m`;
+
+function fail(why: string): never {
+  console.error(`\n  ${red(why)}\n`);
+  process.exit(1);
+}
+
+function step(what: string) {
+  console.log(`\n${pink("==>")} ${what}`);
+}
+
+/** Runs a command; quiet ones hand back their output instead of printing it. */
+function run(cmd: string, args: string[], opts: { quiet?: boolean; env?: Record<string, string> } = {}) {
+  const r = spawnSync(cmd, args, {
+    cwd: ROOT,
+    stdio: opts.quiet ? "pipe" : "inherit",
+    env: { ...process.env, ...opts.env },
+    encoding: "utf8",
+  });
+  return { ok: r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
+}
+
+// What was asked.
+const args = process.argv.slice(2);
+const flag = (f: string) => args.includes(f);
+const notesAt = args.indexOf("--notes");
+const publish = !flag("--no-release");
+const known = ["--major", "--minor", "--patch", "--no-release", "--notes"];
+const unknown = args.filter((a, i) => a.startsWith("--") && !known.includes(a) && args[i - 1] !== "--notes");
+if (unknown.length) fail(`Unknown option ${unknown[0]}. Use --major, --minor, --no-release or --notes "..."`);
+
+// The next version.
+const files = {
+  conf: join(ROOT, "src-tauri", "tauri.conf.json"),
+  pkg: join(ROOT, "package.json"),
+  cargo: join(ROOT, "src-tauri", "Cargo.toml"),
+};
+const before = Object.fromEntries(Object.entries(files).map(([k, f]) => [k, readFileSync(f, "utf8")])) as Record<keyof typeof files, string>;
+const current = /"version":\s*"(\d+)\.(\d+)\.(\d+)"/.exec(before.conf);
+if (!current) fail("Couldn't read the version in tauri.conf.json");
+let [major, minor, patch] = current.slice(1).map(Number);
+if (flag("--major")) [major, minor, patch] = [major + 1, 0, 0];
+else if (flag("--minor")) [minor, patch] = [minor + 1, 0];
+else patch += 1;
+const version = `${major}.${minor}.${patch}`;
+const tag = `v${version}`;
+const notes = notesAt >= 0 && args[notesAt + 1] ? args[notesAt + 1] : `WUPI ${version}`;
+
+// Checks, before anything changes.
+if (!existsSync(KEY)) fail(`The signing key isn't at ${KEY}`);
+if (publish) {
+  if (!run("gh", ["--version"], { quiet: true }).ok) fail("The GitHub CLI isn't installed. Run: winget install GitHub.cli (then open a new terminal)");
+  if (!run("gh", ["auth", "status"], { quiet: true }).ok) fail("Sign the GitHub CLI in first: gh auth login");
+  if (run("gh", ["release", "view", tag, "--repo", REPO], { quiet: true }).ok) fail(`${tag} is already released.`);
+}
+
+console.log(`\n  WUPI ${current.slice(1).join(".")} ${pink("->")} ${version}${publish ? "" : " (not published)"}`);
+
+// The version, everywhere it's written.
+step(`Setting the version to ${version}`);
+writeFileSync(files.conf, before.conf.replace(/"version":\s*"[^"]*"/, `"version": "${version}"`));
+writeFileSync(files.pkg, before.pkg.replace(/"version":\s*"[^"]*"/, `"version": "${version}"`));
+writeFileSync(files.cargo, before.cargo.replace(/^version\s*=\s*"[^"]*"/m, `version = "${version}"`));
+const undo = () => Object.entries(files).forEach(([k, f]) => writeFileSync(f, before[k as keyof typeof files]));
+
+// The installer, signed for the updater.
+step("Building the installer (a few minutes)");
+const built = join(BUNDLE, `WUPI_${version}_x64-setup.exe`);
+const sig = `${built}.sig`;
+rmSync(built, { force: true });
+rmSync(sig, { force: true });
+run("bun", ["tauri", "build"], { env: { TAURI_SIGNING_PRIVATE_KEY: readFileSync(KEY, "utf8"), TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "" } });
+if (!existsSync(built) || !existsSync(sig)) {
+  undo();
+  fail("The build failed, so the version was put back. Nothing was released.");
+}
+
+// What goes on GitHub: the installer under a name that never changes, and what the updater reads.
+const setup = join(BUNDLE, "WupiSetup.exe");
+const latest = join(BUNDLE, "latest.json");
+copyFileSync(built, setup);
+writeFileSync(
+  latest,
+  JSON.stringify(
+    {
+      version,
+      notes,
+      pub_date: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+      platforms: {
+        "windows-x86_64": {
+          signature: readFileSync(sig, "utf8").trim(),
+          url: `https://github.com/${REPO}/releases/download/${tag}/WupiSetup.exe`,
+        },
+      },
+    },
+    null,
+    2,
+  ),
+);
+
+if (publish) {
+  step(`Publishing ${tag} to GitHub`);
+  if (!run("gh", ["release", "create", tag, setup, latest, "--repo", REPO, "--title", `WUPI ${version}`, "--notes", notes, "--latest"]).ok) {
+    undo();
+    fail(`GitHub didn't take the release, so the version was put back. Run it again once that's sorted.`);
+  }
+}
+
+// The version change, kept in the local history only.
+run("git", ["add", "src-tauri/tauri.conf.json", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock", "package.json"], { quiet: true });
+run("git", ["commit", "-m", `WUPI ${version}`], { quiet: true });
+run("git", ["tag", tag], { quiet: true });
+
+console.log(
+  publish
+    ? `\n  ${green(`WUPI ${version} is out.`)} Installed copies update on their next start.\n  New users: https://github.com/${REPO}/releases/latest/download/WupiSetup.exe\n`
+    : `\n  ${green(`WUPI ${version} is built.`)} WupiSetup.exe and latest.json are in ${BUNDLE}\n`,
+);
