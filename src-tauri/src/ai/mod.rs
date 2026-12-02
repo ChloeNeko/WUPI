@@ -24,8 +24,6 @@ pub mod api;
 mod compose;
 mod gguf;
 mod interpret;
-#[cfg(test)]
-mod lab;
 mod llama;
 mod names;
 mod profiles;

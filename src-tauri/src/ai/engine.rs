@@ -59,13 +59,6 @@ pub struct Server {
 }
 
 impl Server {
-    /// A server someone else started (the prompt lab's), for live tests.
-    #[cfg(test)]
-    pub fn external(port: u16) -> Server {
-        let (_tx, rx) = watch::channel(State::Ready);
-        Server { name: "external", port, state: rx, child: Arc::new(Mutex::new(None)), stopping: Arc::new(AtomicBool::new(true)), relaunches: Arc::new(AtomicU64::new(0)) }
-    }
-
     pub fn state(&self) -> State {
         self.state.borrow().clone()
     }

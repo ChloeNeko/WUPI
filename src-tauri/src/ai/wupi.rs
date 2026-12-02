@@ -655,34 +655,6 @@ pub async fn ai_wupi_tool(ai: State<'_, AiState>, chat_id: String, tool: String,
     Ok(out)
 }
 
-/// The prompt lab's WUPI requests, each a message that needs tools, in a library with a few
-/// things in it: one about the library ("wupi"), one about the open story's world ("wupi-story").
-#[cfg(test)]
-pub(super) fn lab_requests(bans: &[u32]) -> Vec<(&'static str, Value)> {
-    let refs = || RefsIn {
-        cards: vec!["card1".into(), "card2".into()],
-        solo: vec!["card2".into()],
-        codex: vec!["codex1".into()],
-        entries: vec!["entry1".into()],
-        stories: vec!["story1".into()],
-        ..Default::default()
-    };
-    let ask = |text: &str, now: NowIn| {
-        let input = WupiIn { messages: vec![MsgIn { role: "user".into(), text: text.into(), now: Some(now), ..Default::default() }], refs: refs(), last_step: false };
-        profiles::data_prose(engine::SLOT_WUPI, &format!("{}{}", wupi_prompt(&input), compose::MODEL_OPEN), ANSWER_TOKENS, 0.7, schema(&input.refs, false), bans)
-    };
-    vec![
-        ("wupi", ask("hiii wupi! can you make my world's magic system something the AI always knows about? it runs on debts owed to the river gods", NowIn { page: "cards".into(), user: "Wren".into(), ..Default::default() })),
-        (
-            "wupi-story",
-            ask(
-                "oda the innkeeper is way too nice to me for someone i robbed. make her hold a grudge and remember that i stole from her till",
-                NowIn { page: "story".into(), user: "Wren".into(), story: Some("story1".into()), story_card: Some("Harrowmere".into()), playing_as: Some("Wren".into()) },
-            ),
-        ),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

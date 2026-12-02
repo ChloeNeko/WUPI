@@ -14,8 +14,8 @@ export default defineConfig(() => ({
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
   },
-  // public/ holds the llama.cpp and stable-diffusion.cpp tool homes, not web assets.
-  // Without this, every build copies all ~5.5 GB of them into dist/.
+  // public/ holds the stable-diffusion.cpp tool home, not web assets.
+  // Without this, every build copies all ~3 GB of it into dist/.
   publicDir: false as const,
   resolve: {
     alias: {
