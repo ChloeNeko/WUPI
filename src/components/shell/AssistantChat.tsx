@@ -262,6 +262,7 @@ export function AssistantChat({ page, playing, go, play, openCards }: AssistantC
       <section
         aria-label="WUPI Assistant"
         data-open={open}
+        inert={!open}
         className="chat-panel glass-strong fixed right-[26px] bottom-[110px] z-40 flex h-[560px] w-[390px] flex-col overflow-hidden rounded-[28px]"
       >
         <header className="flex items-center gap-1.5 border-b border-[var(--border)] py-3 pr-3 pl-4">

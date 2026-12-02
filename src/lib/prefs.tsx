@@ -48,6 +48,10 @@ export const SYSTEMS_OFF: Systems = {
   recap: false,
 };
 
+/** A new install starts with the whole engine on: that's the game. Switches already saved stay
+ *  as the user left them. */
+export const SYSTEMS_ON: Systems = Object.fromEntries(Object.keys(SYSTEMS_OFF).map((k) => [k, true])) as unknown as Systems;
+
 /** How much the story's text grows or shrinks for each Text Size. */
 export const TEXT_SCALE: Record<TextSize, number> = { small: 0.92, medium: 1, large: 1.12 };
 
@@ -112,6 +116,8 @@ export interface Prefs extends Profile {
   background: Background;
   /** The sky behind everything follows the time: the story's clock while playing, the real one elsewhere. Off keeps it night. */
   livingSky: boolean;
+  /** Play screen: a small notice of what the engine read from each reply, with Undo. */
+  changeNotices: boolean;
   systems: Systems;
 }
 
@@ -130,7 +136,8 @@ const DEFAULTS: Prefs = {
   dialogue: "card",
   background: "normal",
   livingSky: true,
-  systems: SYSTEMS_OFF,
+  changeNotices: true,
+  systems: SYSTEMS_ON,
 };
 
 /** A saved value only counts when it's still one of the choices. */

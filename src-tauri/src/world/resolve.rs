@@ -136,13 +136,31 @@ pub fn price_subject(text: &str) -> Option<String> {
     None
 }
 
-/// Words for taking on a place of business or a home rather than buying goods.
-pub fn property_deal(words: &str) -> bool {
-    let renting = super::words::any(words, &["rent", "lease", "let", "renting", "leasing"]);
-    let place = super::words::any(words, &["stall", "shop", "storefront", "house", "cottage", "warehouse", "workshop", "plot", "field", "farm", "shed"]);
-    let pitch = super::words::any(words, &["pitch"]) && super::words::any(words, &["market", "stall", "selling", "trade"]);
-    let lodging = super::words::any(words, &["night", "nights", "bed", "bunk", "room", "loft"]);
-    (place || pitch || (renting && !lodging && super::words::any(words, &["space", "spot", "corner", "berth"]))) && !lodging
+/// The word a thing is named by: the last word before any "of", "from", "at" and the like.
+/// "A pint of house ale" is a pint, "eggs from the farm" are eggs, "cottage cheese" is cheese,
+/// "the empty stall on the west side" is a stall.
+fn head_word(name: &str) -> String {
+    const SPLIT: &[&str] = &["of", "from", "at", "on", "in", "inside", "near", "by", "beside", "behind", "for", "with", "to", "off", "out", "outside", "under", "over", "past", "that", "which", "where"];
+    let lower = name.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '-')).filter(|w| !w.is_empty()).collect();
+    let end = words.iter().position(|w| SPLIT.contains(w)).unwrap_or(words.len());
+    words[..end].last().map(|w| w.trim_end_matches("'s").trim_matches('\'').to_string()).unwrap_or_default()
+}
+
+/// Taking on a place of business or a home rather than buying goods: only when the place is
+/// what's named ("a house", "the empty stall"), never when it only describes goods ("a pint of
+/// house ale", "rope at the shop"). The interpreter's own "acquire" catches the rest. `how` is
+/// read for renting and lodging, and for the thing itself when no name came with it.
+pub fn property_deal(thing: &str, how: &str) -> bool {
+    let all = format!("{thing} {how}");
+    let head = head_word(if thing.trim().is_empty() { how } else { thing });
+    let is = |list: &[&str]| list.iter().any(|w| head == *w || head == format!("{w}s"));
+    let renting = super::words::any(&all, &["rent", "lease", "let", "renting", "leasing"]);
+    let lodging = super::words::any(&all, &["night", "nights", "bed", "bunk", "room", "loft"]);
+    let place = is(&["stall", "shop", "storefront", "house", "cottage", "warehouse", "workshop", "plot", "field", "farm", "shed"]);
+    let pitch = is(&["pitch"]) && super::words::any(&all, &["market", "stall", "selling", "trade"]);
+    let space = renting && is(&["space", "spot", "corner", "berth"]);
+    (place || pitch || space) && !lodging
 }
 
 /* The scene the interpreter is shown */
@@ -537,7 +555,7 @@ impl Intent {
         // buying goods: playtest 4 "bought" the empty stall from a fishwife for 9 coppers and
         // got nothing at all.
         for a in &mut self.actions {
-            if a.kind == "buy" && property_deal(&format!("{} {}", a.target_name.clone().unwrap_or_default(), a.how)) {
+            if a.kind == "buy" && property_deal(a.target_name.as_deref().unwrap_or_default(), &a.how) {
                 a.kind = "acquire".into();
             }
         }
@@ -547,7 +565,7 @@ impl Intent {
         // Asked as talk to someone ("what does the loft bunk cost?"): the question is also
         // the price of the thing, from them, so the story and the purse agree on the number.
         if !self.actions.iter().any(|a| matches!(a.kind.as_str(), "buy" | "price")) {
-            if let (Some(thing), Some(to)) = (price_subject(text).filter(|t| !property_deal(t)), self.actions.iter().find(|a| a.kind == "talk").map(|a| a.target)) {
+            if let (Some(thing), Some(to)) = (price_subject(text).filter(|t| !property_deal(t, "")), self.actions.iter().find(|a| a.kind == "talk").map(|a| a.target)) {
                 self.actions.push(Action { kind: "price".into(), target: to, target_name: Some(thing), ..Default::default() });
             }
         }
@@ -1342,16 +1360,31 @@ impl World {
         // feel the way they showed (or as before, if they didn't show it).
         self.set_resting("")?;
         self.set_mood(&intent.mood)?;
-        self.set_meta("cured_ok", "0")?;
-        // Which turn the narration about to be written answers: the tracker won't add money to
-        // the player's purse on top of what this turn already settled (delta::player_paid_this_turn).
+        // A turn that travels is resolved in passes: what's done here, then what's done where it
+        // arrives. Only the first pass starts the turn over; a later one keeps what the first
+        // settled (a rest taken, a cure allowed, a fight fought, when the turn began), and rolls
+        // under keys of its own so its checks never reuse the first pass's dice. A turn resolved
+        // again from scratch (an edited message) has had all of it undone first, so it starts at
+        // the first pass again.
         let turn = self.turn.clone();
-        self.set_meta("resolved_turn", &turn)?;
-        self.set_meta("turn_began", &self.now()?.to_string())?;
-        let mut held: std::collections::HashSet<i64> = std::collections::HashSet::new();
-        if self.meta("rested")?.as_deref() == Some("1") {
-            self.set_meta("rested", "0")?;
+        let pass: i64 = if !turn.is_empty() && self.meta("resolved_turn")?.as_deref() == Some(turn.as_str()) {
+            self.meta("resolve_pass")?.and_then(|v| v.parse().ok()).unwrap_or(0) + 1
+        } else {
+            0
+        };
+        let first = pass == 0;
+        self.set_meta("resolve_pass", &pass.to_string())?;
+        if first {
+            self.set_meta("cured_ok", "0")?;
+            // Which turn the narration about to be written answers: the tracker won't add money to
+            // the player's purse on top of what this turn already settled (delta::player_paid_this_turn).
+            self.set_meta("resolved_turn", &turn)?;
+            self.set_meta("turn_began", &self.now()?.to_string())?;
+            if self.meta("rested")?.as_deref() == Some("1") {
+                self.set_meta("rested", "0")?;
+            }
         }
+        let mut held: std::collections::HashSet<i64> = std::collections::HashSet::new();
         let mut me = self.body(pid)?;
         let pname = me.name.clone();
         let mut fought = false;
@@ -1411,7 +1444,7 @@ impl World {
             // Rain, fog and storms outdoors hide people as well as darkness does.
             let cover = stealthy && here.map(|l| self.location_kind(l).map(|k| matches!(k.as_str(), "wilds" | "road" | "waypoint" | "region" | "settlement" | "district" | "street" | "square" | "market" | "dock" | "yard")).unwrap_or(false)).unwrap_or(false) && self.weather_cover()?;
             let bonus = if surprise { 3.0 } else { 0.0 } + if unseen && stealthy { 2.0 } else { 0.0 } + if claims("darkness") && dark && stealthy { 2.0 } else { 0.0 } + if cover { 1.5 } else { 0.0 };
-            let key = format!("a{i}");
+            let key = if first { format!("a{i}") } else { format!("p{pass}a{i}") };
 
             match a.kind.as_str() {
                 "move" => {
@@ -1483,14 +1516,14 @@ impl World {
                     }
                 }
                 "drop" => {
-                    let item = target.filter(|t| t.kind == Kind::Carried).or_else(|| a.with.and_then(|w| scene.thing(w)));
+                    let item = target.filter(|t| t.kind == Kind::Carried).or_else(|| a.with.and_then(|w| scene.thing(w)).filter(|t| t.kind == Kind::Carried));
                     if let (Some(t), Some(l)) = (item, here) {
                         self.db.execute("UPDATE items SET owner_id = NULL, location_id = ?2, equipped = 0 WHERE id = ?1", params![t.id, l]).map_err(err)?;
                         out.lines.push(format!("{pname} drops the {}.", t.name));
                     }
                 }
                 "give" => {
-                    let item = a.with.and_then(|w| scene.thing(w)).or_else(|| target.filter(|t| t.kind == Kind::Carried));
+                    let item = a.with.and_then(|w| scene.thing(w)).filter(|t| t.kind == Kind::Carried).or_else(|| target.filter(|t| t.kind == Kind::Carried));
                     if let (Some(it), Some(b)) = (item, person) {
                         self.db.execute("UPDATE items SET owner_id = ?2, equipped = 0 WHERE id = ?1", params![it.id, b.id]).map_err(err)?;
                         out.lines.push(format!("{pname} gives the {} to {}.", it.name, b.name));
@@ -1523,7 +1556,7 @@ impl World {
                 }
                 "equip" | "unequip" => {
                     let on = a.kind == "equip";
-                    if let Some(t) = target.filter(|t| t.kind == Kind::Carried).or_else(|| a.with.and_then(|w| scene.thing(w))) {
+                    if let Some(t) = target.filter(|t| t.kind == Kind::Carried).or_else(|| a.with.and_then(|w| scene.thing(w)).filter(|t| t.kind == Kind::Carried)) {
                         self.db.execute("UPDATE items SET equipped = ?2 WHERE id = ?1", params![t.id, on]).map_err(err)?;
                     }
                 }
@@ -1541,7 +1574,7 @@ impl World {
                 "defend" => defending = true,
                 "use" => {
                     // Eating and drinking what they carry; anything else is the narrator's to play.
-                    let Some(t) = a.with.and_then(|w| scene.thing(w)).or_else(|| target.filter(|t| t.kind == Kind::Carried)) else { continue };
+                    let Some(t) = a.with.and_then(|w| scene.thing(w)).filter(|t| t.kind == Kind::Carried).or_else(|| target.filter(|t| t.kind == Kind::Carried)) else { continue };
                     let (category, _, _) = self.item_price_basis(t.id)?;
                     if matches!(category.as_str(), "food" | "drink" | "medicine") {
                         let qty: i64 = self.db.query_row("SELECT quantity FROM items WHERE id = ?1", params![t.id], |r| r.get(0)).map_err(err)?;
@@ -2458,7 +2491,10 @@ impl World {
         // enemies walking in): those once started already "in combat" and saved no checkpoint,
         // so Try Again rewound to somewhere the same ambush still killed them (playtest 3).
         // Deaths in a fight the player is in are the referee's to settle (delta.rs).
-        self.set_meta("fought", if fought { "1" } else { "0" })?;
+        // A later pass of a travelling turn adds to what the first fought; it never clears it.
+        if first || fought {
+            self.set_meta("fought", if fought { "1" } else { "0" })?;
+        }
         if fought && (!scene.in_combat || self.meta("fight_mark")?.is_none()) {
             self.mark_checkpoint("a fight started")?;
             self.set_meta("fight_mark", "1")?;
@@ -2913,7 +2949,10 @@ mod tests {
         let i = Intent { actions: vec![Action { kind: "deceive".into(), target: Some(local(&s, "Oda")), how: "with a bored smile".into(), ..Default::default() }], ..Default::default() };
         let a = w.resolve_turn(&mut Referee::new(), &s, &i).unwrap();
         assert!(a.lines[0].starts_with("Wren tries to deceive Oda (with a bored smile): "), "{}", a.lines[0]);
+        // The same pass of the same turn resolved again (not a later pass of a travelling turn)
+        // reads the dice it already rolled.
         for _ in 0..5 {
+            w.set_meta("resolved_turn", "").unwrap();
             assert_eq!(w.resolve_turn(&mut Referee::new(), &s, &i).unwrap().lines, a.lines);
         }
     }
@@ -3002,6 +3041,45 @@ mod tests {
             }
         }
         assert!(caught > 0 && clean > 0, "caught {caught}, clean {clean}");
+    }
+
+    #[test]
+    fn a_travelling_turns_second_pass_rolls_its_own_dice_and_keeps_what_the_first_settled() {
+        // "I pick Oda's pocket, then head out and pick another": each half rolls its own check.
+        let (mut w, ..) = tavern();
+        w.set_turn("m1", "").unwrap();
+        let s = w.scene().unwrap();
+        let steal = Intent { actions: vec![Action { kind: "steal".into(), target: Some(local(&s, "Oda")), ..Default::default() }], ..Default::default() };
+        w.resolve_turn(&mut Referee::seeded(3), &s, &steal).unwrap();
+        let s = w.scene().unwrap();
+        let steal = Intent { actions: vec![Action { kind: "steal".into(), target: Some(local(&s, "Oda")), ..Default::default() }], ..Default::default() };
+        w.resolve_turn(&mut Referee::seeded(4), &s, &steal).unwrap();
+        let keys: Vec<String> = w.db.prepare("SELECT key FROM rolls WHERE turn = 'm1' ORDER BY key").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(keys, ["a0", "p1a0"]);
+
+        // "I go for Oda, then walk off": the fight, the rest and the turn's start stay as the first
+        // pass left them.
+        let (mut w, ..) = tavern();
+        w.set_turn("m2", "").unwrap();
+        let s = w.scene().unwrap();
+        let hit = Intent { actions: vec![Action { kind: "attack".into(), target: Some(local(&s, "Oda")), ..Default::default() }], ..Default::default() };
+        w.resolve_turn(&mut Referee::seeded(1), &s, &hit).unwrap();
+        assert_eq!(w.meta("fought").unwrap().as_deref(), Some("1"));
+        w.set_meta("rested", "1").unwrap();
+        let began = w.meta("turn_began").unwrap();
+        w.advance(120).unwrap();
+        let s = w.scene().unwrap();
+        let wait = Intent { actions: vec![Action { kind: "wait".into(), ..Default::default() }], ..Default::default() };
+        w.resolve_turn(&mut Referee::seeded(2), &s, &wait).unwrap();
+        assert_eq!(w.meta("fought").unwrap().as_deref(), Some("1"), "still fought");
+        assert_eq!(w.meta("rested").unwrap().as_deref(), Some("1"), "still rested");
+        assert_eq!(w.meta("turn_began").unwrap(), began, "the turn began when it began");
+
+        // The next turn starts over.
+        w.set_turn("m3", "").unwrap();
+        w.resolve_turn(&mut Referee::seeded(5), &s, &wait).unwrap();
+        assert_eq!(w.meta("resolve_pass").unwrap().as_deref(), Some("0"));
+        assert_eq!(w.meta("rested").unwrap().as_deref(), Some("0"));
     }
 
     #[test]
@@ -3343,9 +3421,42 @@ mod tests {
         let mut i = Intent { actions: vec![Action { kind: "buy".into(), target_name: Some("the empty stall on the west side".into()), how: "rent it at the rate she names".into(), ..Default::default() }], ..Default::default() };
         i.hold_price_questions("I rent the empty stall on the west side, paying the rate she names.");
         assert_eq!(i.actions[0].kind, "acquire");
-        assert!(!property_deal("a loft bunk for the night"));
-        assert!(!property_deal("a small pot of pitch"));
-        assert!(property_deal("a pitch at the market"));
+        assert!(!property_deal("a loft bunk for the night", ""));
+        assert!(!property_deal("a small pot of pitch", ""));
+        assert!(property_deal("a pitch at the market", ""));
+    }
+
+    #[test]
+    fn an_ability_id_is_never_used_as_an_item() {
+        // Ids of items and abilities are counted apart: Wren's Ember and Oda's loaf share 77.
+        let (w, p, _, _, oda) = tavern();
+        w.db.execute("INSERT INTO items (id, name, owner_id) VALUES (77, 'loaf of bread', ?1)", params![oda]).unwrap();
+        w.db.execute("INSERT INTO abilities (id, entity_id, name, kind, fuel, power) VALUES (77, ?1, 'Ember', 'other', 'furious', 'moderate')", params![p]).unwrap();
+        let s = w.scene().unwrap();
+        let ember = local(&s, "Ember");
+        for kind in ["use", "drop", "give", "equip"] {
+            let target = (kind == "give").then(|| local(&s, "Oda"));
+            let i = Intent { actions: vec![Action { kind: kind.into(), target, with: Some(ember), ..Default::default() }], ..Default::default() };
+            w.resolve_turn(&mut Referee::seeded(1), &s, &i).unwrap();
+            let (owner, place, equipped): (Option<i64>, Option<i64>, bool) =
+                w.db.query_row("SELECT owner_id, location_id, equipped FROM items WHERE id = 77", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+            assert_eq!((owner, place, equipped), (Some(oda), None, false), "{kind}");
+        }
+    }
+
+    #[test]
+    fn goods_named_after_a_place_are_still_goods() {
+        for goods in ["pint of house ale", "eggs from the farm", "cottage cheese", "field mushrooms", "rope at the shop", "the shop's best rope", "a jar of farm honey"] {
+            assert!(!property_deal(goods, "buy it"), "{goods}");
+        }
+        for place in ["the empty stall", "a house", "the empty stall on the west side", "the old cottage by the mill", "a plot of land", "the baker's shop", "two sheds"] {
+            assert!(property_deal(place, "buy it"), "{place}");
+        }
+        assert!(property_deal("", "buy the old cottage by the mill"));
+        assert!(!property_deal("", "buy eggs from the farm"));
+        assert!(property_deal("a corner of the market", "rent it by the week"));
+        assert!(!property_deal("a corner of the market", "stand there a while"));
+        assert!(!property_deal("a house room", "for the night"), "lodging is lodging");
     }
 
     #[test]

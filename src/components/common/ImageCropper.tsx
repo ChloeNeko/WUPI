@@ -47,7 +47,7 @@ export function ImageCropper({ src, aspect = 3 / 4, color, onCancel, onSave }: I
   };
 
   return createPortal(
-    <div data-open={shown} className="cropper-overlay fixed inset-0 z-[60] grid place-items-center p-8">
+    <div data-open={shown} inert={!shown} className="cropper-overlay fixed inset-0 z-[60] grid place-items-center p-8">
       <div className="absolute inset-0 bg-[oklch(0.1_0.012_295/70%)] backdrop-blur-sm" onClick={onCancel} />
 
       <div className="cropper-panel glass-strong relative flex w-[min(560px,100%)] flex-col gap-5 rounded-[2rem] p-5">

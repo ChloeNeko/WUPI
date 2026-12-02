@@ -94,6 +94,27 @@ pub(super) fn install(db: &Connection) -> Result<()> {
     db.execute_batch(&sql).map_err(err)
 }
 
+/// The table and row one journal entry's SQL acts on, as `install` writes it: `INSERT INTO "t"
+/// (rowid,...) VALUES(N,...)`, `UPDATE "t" SET ... WHERE rowid=N` or `DELETE FROM "t" WHERE
+/// rowid=N`. None for anything else.
+fn touched_row(sql: &str) -> Option<(String, i64)> {
+    let open = sql.find('"')?;
+    let close = open + 1 + sql[open + 1..].find('"')?;
+    let table = sql[open + 1..close].to_string();
+    let digits = |s: &str| -> Option<i64> {
+        let n: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+        n.parse().ok()
+    };
+    let row = if sql.starts_with("INSERT INTO") {
+        digits(&sql[sql.find("VALUES(")? + "VALUES(".len()..])?
+    } else if sql.starts_with("UPDATE") || sql.starts_with("DELETE FROM") {
+        digits(&sql[sql.rfind("WHERE rowid=")? + "WHERE rowid=".len()..])?
+    } else {
+        return None;
+    };
+    Some((table, row))
+}
+
 /// A message still in the story. `variant` identifies the version on screen for narrator
 /// messages (empty for player messages).
 #[derive(Clone, Debug)]
@@ -126,6 +147,19 @@ pub struct Fate {
     /// The part of the story's day (night, dawn, morning, midday, afternoon, evening), so the
     /// sky behind the story can follow its clock.
     pub sky: String,
+    /// What the tracker just read from the newest reply, for the change notice. Only on the
+    /// sync that tracked it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes: Option<TrackedChanges>,
+}
+
+/// What the tracker changed after one reply, in the player's words (delta::notice_lines).
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackedChanges {
+    /// The reply it read: the notice's Undo names it (ai_untrack).
+    pub reply: String,
+    pub lines: Vec<String>,
 }
 
 impl World {
@@ -175,7 +209,7 @@ impl World {
             .map_err(err)?;
         let ending = self.meta("ending")?.and_then(|j| serde_json::from_str(&j).ok());
         let sky = format!("{:?}", super::clock::part(self.now()?)).to_lowercase();
-        Ok(Fate { dead: death_turn.is_some(), death_turn, checkpoint, ending, sky })
+        Ok(Fate { dead: death_turn.is_some(), death_turn, checkpoint, ending, sky, changes: None })
     }
 
     /// Empties the world so story setup can build it again from a different opening. Only for a
@@ -331,6 +365,67 @@ impl World {
             .map_err(err)
     }
 
+    /// The newest journal entry's position, 0 when the journal is empty. Taken before and after a
+    /// batch of changes, it marks which entries that batch wrote (`untrack`).
+    pub fn journal_end(&self) -> Result<i64> {
+        self.db.query_row("SELECT COALESCE(MAX(seq), 0) FROM undo_log", [], |r| r.get(0)).map_err(err)
+    }
+
+    /// Takes back one batch of a turn's changes: the entries after `from` up to `to`, written
+    /// under `turn` (what the tracker read from a reply, for the change notice's Undo). False,
+    /// changing nothing, when they're gone or another turn has journaled anything since (the
+    /// story moved on, and only the newest reply's reading can be taken back).
+    ///
+    /// Changes made after the batch under the same turn (people's reactions to the same reply)
+    /// stay, unless they touched a row the batch touched: then everything from the batch on is
+    /// undone together, as deleting the reply would, so no change is left resting on one that's
+    /// gone.
+    pub fn untrack(&mut self, turn: &str, from: i64, to: i64) -> Result<bool> {
+        self.quietly(|w| {
+            let others: i64 = w
+                .db
+                .query_row("SELECT COUNT(*) FROM undo_log WHERE seq > ?1 AND turn != ?2", params![to, turn], |r| r.get(0))
+                .map_err(err)?;
+            if others > 0 {
+                return Ok(false);
+            }
+            let mine: Vec<(i64, String)> = {
+                let mut stmt = w.db.prepare("SELECT seq, sql FROM undo_log WHERE seq > ?1 AND seq <= ?2 AND turn = ?3 ORDER BY seq DESC").map_err(err)?;
+                let rows = stmt.query_map(params![from, to, turn], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+                rows.collect::<std::result::Result<_, _>>().map_err(err)?
+            };
+            if mine.is_empty() {
+                return Ok(false);
+            }
+            let later: HashSet<(String, i64)> = {
+                let mut stmt = w.db.prepare("SELECT sql FROM undo_log WHERE seq > ?1").map_err(err)?;
+                let rows = stmt.query_map(params![to], |r| r.get::<_, String>(0)).map_err(err)?;
+                let sqls: Vec<String> = rows.collect::<std::result::Result<_, _>>().map_err(err)?;
+                sqls.iter().filter_map(|s| touched_row(s)).collect()
+            };
+            let clash = mine.iter().any(|(_, s)| touched_row(s).is_none_or(|k| later.contains(&k)));
+            if clash {
+                let first = mine.iter().map(|(seq, _)| *seq).min().unwrap_or(from + 1);
+                let steps: Vec<String> = {
+                    let mut stmt = w.db.prepare("SELECT sql FROM undo_log WHERE seq >= ?1 ORDER BY seq DESC").map_err(err)?;
+                    let rows = stmt.query_map(params![first], |r| r.get(0)).map_err(err)?;
+                    rows.collect::<std::result::Result<_, _>>().map_err(err)?
+                };
+                for s in &steps {
+                    w.db.execute_batch(s).map_err(|e| format!("undo step failed: {e} ({s})"))?;
+                }
+                w.db.execute("DELETE FROM undo_log WHERE seq >= ?1", params![first]).map_err(err)?;
+            } else {
+                for (seq, s) in &mine {
+                    w.db.execute_batch(s).map_err(|e| format!("undo step failed: {e} ({s})"))?;
+                    w.db.execute("DELETE FROM undo_log WHERE seq = ?1", params![seq]).map_err(err)?;
+                }
+            }
+            w.prune_orphans()?;
+            Ok(true)
+        })
+    }
+
     /// True when nothing from any other turn was journaled after this turn started.
     fn is_suffix(&self, turn: &str) -> Result<bool> {
         let n: i64 = self
@@ -425,6 +520,64 @@ mod tests {
 
     fn live(ids: &[(&str, &str)]) -> Vec<Live> {
         ids.iter().map(|(i, v)| Live { id: i.to_string(), variant: v.to_string() }).collect()
+    }
+
+    #[test]
+    fn what_was_read_from_a_reply_can_be_taken_back_on_its_own() {
+        assert_eq!(touched_row("INSERT INTO \"items\" (rowid,\"id\") VALUES(12,12)"), Some(("items".into(), 12)));
+        assert_eq!(touched_row("UPDATE \"meta\" SET \"value\"='WHERE rowid=9' WHERE rowid=3"), Some(("meta".into(), 3)));
+        assert_eq!(touched_row("DELETE FROM \"entities\" WHERE rowid=7"), Some(("entities".into(), 7)));
+        assert_eq!(touched_row("VACUUM"), None);
+
+        let mut w = World::in_memory().unwrap();
+        let town = w.add_location(None, "settlement", "Ashford", 0, "authored").unwrap();
+        let p = w.add_entity("player", "Rook", Some(town), 1).unwrap();
+        let oda = w.add_entity("npc", "Oda", Some(town), 1).unwrap();
+        let t0 = w.now().unwrap();
+
+        // The reply's reading: time passes and a stranger arrives. Then, under the same reply,
+        // someone's feelings move (the Performer), on a row the reading never touched.
+        w.set_turn("r1", "v1").unwrap();
+        let from = w.journal_end().unwrap();
+        w.advance(90).unwrap();
+        let stranger = w.add_entity("npc", "Stranger", Some(town), 1).unwrap();
+        let to = w.journal_end().unwrap();
+        w.db.execute("UPDATE entities SET health = 80 WHERE id = ?1", params![oda]).unwrap();
+        w.set_turn("", "").unwrap();
+
+        assert!(w.untrack("r1", from, to).unwrap());
+        assert_eq!(w.now().unwrap(), t0, "the time it read is taken back");
+        assert_eq!(count(&w, &format!("SELECT COUNT(*) FROM entities WHERE id = {stranger}")), 0, "so is the stranger");
+        assert_eq!(count(&w, &format!("SELECT health FROM entities WHERE id = {oda}")), 80, "the reaction stays");
+        assert!(!w.untrack("r1", from, to).unwrap(), "once");
+
+        // Deleting the reply still undoes what stayed.
+        w.sync(&live(&[]), None).unwrap();
+        assert_eq!(count(&w, &format!("SELECT health FROM entities WHERE id = {oda}")), 100);
+
+        // A later change to the same row goes with it, rather than resting on what's undone.
+        w.set_turn("r2", "v1").unwrap();
+        let from = w.journal_end().unwrap();
+        w.move_entity(p, town).unwrap();
+        w.db.execute("UPDATE entities SET health = 50 WHERE id = ?1", params![p]).unwrap();
+        let to = w.journal_end().unwrap();
+        w.db.execute("UPDATE entities SET health = 40 WHERE id = ?1", params![p]).unwrap();
+        w.set_turn("", "").unwrap();
+        assert!(w.untrack("r2", from, to).unwrap());
+        assert_eq!(count(&w, &format!("SELECT health FROM entities WHERE id = {p}")), 100);
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM undo_log WHERE turn = 'r2'"), 0);
+
+        // Once the story has moved on to another turn, it's too late.
+        w.set_turn("r3", "v1").unwrap();
+        let from = w.journal_end().unwrap();
+        w.advance(30).unwrap();
+        let to = w.journal_end().unwrap();
+        w.set_turn("p4", "").unwrap();
+        w.advance(5).unwrap();
+        w.set_turn("", "").unwrap();
+        let now = w.now().unwrap();
+        assert!(!w.untrack("r3", from, to).unwrap());
+        assert_eq!(w.now().unwrap(), now, "nothing changed");
     }
 
     #[test]

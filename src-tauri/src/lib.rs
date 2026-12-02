@@ -79,15 +79,20 @@ fn start_ai(app: &AppHandle) -> ai::AiState {
         Err(e) => return ai::AiState(Err(e.to_string())),
     };
     let res = app.path().resource_dir().ok();
+    let fallback = data.parent().map(std::path::Path::to_path_buf);
     let paths = ai::engine::Paths::locate(data, res);
     // Logs go in the WUPI folder (the one holding models\), so they're easy to find and send.
+    // Where that can't be written (an installed copy under Program Files), they go in the app's
+    // own data folder instead.
     let root = paths
         .as_ref()
         .ok()
         .and_then(|p| p.narrator_model.parent()?.parent().map(std::path::Path::to_path_buf))
         .or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)));
-    if let Some(r) = root {
-        logs::init(&r);
+    if !root.is_some_and(|r| logs::init(&r)) {
+        if let Some(f) = fallback {
+            logs::init(&f);
+        }
     }
     let started = paths.and_then(ai::Ai::start);
     if let Err(e) = &started {
@@ -149,6 +154,7 @@ pub fn run() {
             ai::ai_api_check,
             ai::ai_narrate,
             ai::ai_prewarm,
+            ai::ai_untrack,
             ai::ai_epilogue,
             ai::ai_opening,
             ai::ai_new_life,

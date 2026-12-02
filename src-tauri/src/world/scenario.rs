@@ -30,16 +30,48 @@ fn heading(line: &str) -> Option<&'static str> {
     ALL.iter().find(|h| l.starts_with(*h) && l[h.len()..].trim_start().trim_start_matches("**").trim_start().starts_with(':') || l.trim_end_matches(['*', ':']).trim() == **h).copied()
 }
 
+/// How a line is set as a heading, whatever it says: "## Setting" or "**Setting**".
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Style {
+    Hash(usize),
+    Bold,
+    Plain,
+}
+
+fn style(line: &str) -> Option<Style> {
+    let t = line.trim();
+    let hashes = t.chars().take_while(|c| *c == '#').count();
+    if hashes > 0 {
+        return (!t[hashes..].trim().is_empty()).then_some(Style::Hash(hashes));
+    }
+    let inner = t.strip_prefix("**")?.trim_end_matches(':').strip_suffix("**")?.trim_end_matches(':');
+    (!inner.trim().is_empty() && !inner.contains("**") && inner.split_whitespace().count() <= 8).then_some(Style::Bold)
+}
+
+/// Whether a heading set like `next` closes a hidden section opened by a heading set like
+/// `opened`: one at the same level or above, so a timeline's own "### Day 2" stays in it.
+fn closes(opened: Style, next: Style) -> bool {
+    match (opened, next) {
+        (Style::Hash(a), Style::Hash(b)) => b <= a,
+        (Style::Bold | Style::Plain, Style::Hash(_)) => true,
+        (Style::Bold, Style::Bold) => true,
+        _ => false,
+    }
+}
+
 /// Splits a card description into what the narrator may see and the scenario sections it
-/// mustn't (None when there are none).
+/// mustn't (None when there are none). A hidden section runs until the next heading like its
+/// own, so "## Milestones" followed by "## Setting" keeps the Setting in the story.
 pub fn split(description: &str) -> (String, Option<String>) {
     let mut open = String::new();
     let mut hidden = String::new();
     let mut in_hidden = false;
+    let mut opened = Style::Plain;
     for line in description.lines() {
         match heading(line) {
             Some(h) => {
                 in_hidden = HIDDEN.contains(&h);
+                opened = style(line).unwrap_or(Style::Plain);
                 if in_hidden {
                     hidden.push_str(line);
                     hidden.push('\n');
@@ -48,9 +80,14 @@ pub fn split(description: &str) -> (String, Option<String>) {
                     open.push('\n');
                 }
             }
-            None if in_hidden => {
+            None if in_hidden && !style(line).is_some_and(|s| closes(opened, s)) => {
                 hidden.push_str(line);
                 hidden.push('\n');
+            }
+            None if in_hidden => {
+                in_hidden = false;
+                open.push_str(line);
+                open.push('\n');
             }
             None => {
                 open.push_str(line);
@@ -444,6 +481,21 @@ mod tests {
         let hidden = hidden.unwrap();
         assert!(hidden.contains("Goal:") && hidden.contains("Timeline:"), "{hidden}");
         assert_eq!(split("Just a story.").1, None);
+    }
+
+    #[test]
+    fn a_section_after_the_hidden_ones_is_shown() {
+        let card = "## Goal\nStop the poisoner.\n\n## Milestones\n- Get the ledger.\n\n## Setting\nA plague port.\n\n## Timeline\n### Day 2\nRiots.\n### Day 3\nThe fleet.\n\n# People\nOld Pell.";
+        let (open, hidden) = split(card);
+        assert!(open.contains("## Setting\nA plague port.") && open.contains("Old Pell"), "{open}");
+        assert!(!open.contains("ledger") && !open.contains("Riots") && !open.contains("fleet"), "{open}");
+        let hidden = hidden.unwrap();
+        assert!(hidden.contains("### Day 3\nThe fleet."), "a timeline's own days stay in it: {hidden}");
+        let bold = "**Milestones**\n- Get the ledger.\n**Setting**\nA plague port.";
+        assert_eq!(split(bold).0, "**Setting**\nA plague port.");
+        // Plain "Timeline:" sections keep their bold days.
+        let plain = "Timeline:\n**Day 2**\nRiots.";
+        assert_eq!(split(plain).0, "");
     }
 
     #[test]

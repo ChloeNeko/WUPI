@@ -33,18 +33,22 @@ fn now() -> String {
     chrono::Local::now().format("%H:%M:%S%.3f").to_string()
 }
 
-/// Starts this run's log under `<root>\logs`. Called once, before anything else logs.
-pub fn init(root: &Path) {
+/// Starts this run's log under `<root>\logs`. Called once, before anything else logs. False
+/// when that folder can't be written, so the caller can try somewhere else.
+pub fn init(root: &Path) -> bool {
+    if SESSION.get().is_some() {
+        return true;
+    }
     let logs = root.join("logs");
     if let Err(e) = fs::create_dir_all(&logs) {
         std::eprintln!("[log] couldn't make {}: {e}", logs.display());
-        return;
+        return false;
     }
     let path = logs.join(format!("{}.log", chrono::Local::now().format("%Y-%m-%d %H-%M-%S")));
     prune(&logs, &path);
     let Ok(file) = OpenOptions::new().create(true).append(true).open(&path) else {
         std::eprintln!("[log] couldn't open {}", path.display());
-        return;
+        return false;
     };
     let _ = SESSION.set(Session { root: logs, file: Mutex::new(file) });
     line(&format!(
@@ -61,6 +65,7 @@ pub fn init(root: &Path) {
         line(&format!("[panic] {info}"));
         default(info);
     }));
+    true
 }
 
 /// Old logs beyond KEEP, oldest first (the names sort by time).

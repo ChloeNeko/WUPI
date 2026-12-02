@@ -4,7 +4,7 @@
 //!
 //! Always on, whatever the switches say: the narrator, memory and Codex recall, the name guard and
 //! dash filter, rerolls, edits, undo, the Author (highlight rewrite), the WUPI Assistant. The
-//! Director has its own switch already: Suggest Choices.
+//! Director has its own switch already: each story's choices drawer.
 //!
 //! A story sent without switches (tests, the prompt lab) has every system on, so the existing
 //! tests keep exercising the whole engine.
@@ -23,7 +23,8 @@ pub struct Systems {
     /// needs this on to have anything to work with.
     pub world: bool,
     /// Interpreter and Referee: reading the player's turn into actions, the dice, <outcome>,
-    /// <condition>, travel and death. Needs world.
+    /// <condition>, travel and death. Needs world and the GM Prompt: without it the narrator is
+    /// told to judge outcomes itself, and two referees disagree.
     pub referee: bool,
     /// Prices, buying and selling through the Referee, owned or rented places (<holding>), and the
     /// coin rules for out of character questions. Needs world and referee.
@@ -74,6 +75,25 @@ impl Systems {
         }
     }
 
+    /// The switches as they really apply: one whose needs are off is off too. Settings keeps a
+    /// dimmed switch as it was set (so it comes back when its needs do), so the story it sends
+    /// can carry one on whose needs are off. Mirrors LIST in src/components/settings/SystemsForm.tsx.
+    pub fn settle(mut self) -> Systems {
+        self.referee &= self.world && self.engine_narrator;
+        self.economy &= self.world && self.referee;
+        self.tracker &= self.world;
+        self.performer &= self.world;
+        self.tactics &= self.world && self.referee && self.performer;
+        self.rumors &= self.world;
+        self.events &= self.world;
+        self.time &= self.world;
+        self.archivist &= self.world;
+        self.scenario &= self.world;
+        self.offscreen &= self.world;
+        self.developer &= self.world;
+        self
+    }
+
     /// The names of the systems that are on, for the log.
     pub fn on(&self) -> Vec<String> {
         match serde_json::to_value(self) {
@@ -88,9 +108,27 @@ impl Systems {
     }
 }
 
+/// StoryIn.systems, settled on the way in.
+pub fn settled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Systems, D::Error> {
+    Systems::deserialize(d).map(Systems::settle)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_whose_needs_are_off_is_off() {
+        let s: Systems = serde_json::from_str(r#"{ "world": true, "referee": true, "economy": true, "tactics": true, "performer": true }"#).unwrap();
+        let s = s.settle();
+        assert!(!s.referee, "no referee without the GM Prompt");
+        assert!(!s.economy && !s.tactics, "nor what needs the referee");
+        assert!(s.performer);
+        let all = Systems::all_on();
+        assert_eq!(all.clone().settle(), all);
+        let s: Systems = serde_json::from_str(r#"{ "tracker": true, "scenario": true, "recap": true }"#).unwrap();
+        assert_eq!(s.settle().on(), vec!["recap".to_string()], "nothing in the world runs without the world");
+    }
 
     #[test]
     fn missing_keys_are_off_and_all_on_covers_every_switch() {

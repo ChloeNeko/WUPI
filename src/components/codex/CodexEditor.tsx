@@ -1,11 +1,10 @@
 import { Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
 import { EditorShell } from "@/components/cards/EditorShell";
 import { Field, Input, Textarea } from "@/components/common/Field";
 import { SectionTitle } from "@/components/common/Page";
 import { TagInput } from "@/components/common/TagInput";
 import { blankEntry, CODEX_META, type Codex, type CodexEntry } from "@/lib/cards";
-import { useLibrary } from "@/lib/library";
+import { useEditing, useLibrary } from "@/lib/library";
 
 interface CodexEditorProps {
   initial: Codex;
@@ -14,14 +13,15 @@ interface CodexEditorProps {
 }
 
 export function CodexEditor({ initial, isNew, onClose }: CodexEditorProps) {
-  const { saveCodex, deleteCodex } = useLibrary();
-  const [codex, setCodex] = useState<Codex>(initial);
+  const { codex: all, saveCodex, deleteCodex } = useLibrary();
+  const [editing, patch] = useEditing(initial, isNew, all, onClose);
+  const codex = editing ?? initial;
   const { icon, color } = CODEX_META;
 
   const patchEntry = (id: string, p: Partial<CodexEntry>) =>
-    setCodex((c) => ({ ...c, entries: c.entries.map((e) => (e.id === id ? { ...e, ...p } : e)) }));
-  const removeEntry = (id: string) => setCodex((c) => ({ ...c, entries: c.entries.filter((e) => e.id !== id) }));
-  const addEntry = () => setCodex((c) => ({ ...c, entries: [...c.entries, blankEntry()] }));
+    patch((c) => ({ entries: c.entries.map((e) => (e.id === id ? { ...e, ...p } : e)) }));
+  const removeEntry = (id: string) => patch((c) => ({ entries: c.entries.filter((e) => e.id !== id) }));
+  const addEntry = () => patch((c) => ({ entries: [...c.entries, blankEntry()] }));
 
   const save = () => {
     const entries = codex.entries.filter((e) => e.keywords.length > 0 || e.description.trim());
@@ -52,7 +52,7 @@ export function CodexEditor({ initial, isNew, onClose }: CodexEditorProps) {
             id="codex-name"
             value={codex.name}
             maxLength={80}
-            onChange={(e) => setCodex((c) => ({ ...c, name: e.target.value }))}
+            onChange={(e) => patch({ name: e.target.value })}
             autoFocus={isNew}
           />
         </Field>

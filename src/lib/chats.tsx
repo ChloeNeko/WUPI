@@ -114,6 +114,9 @@ function tidy(chat: Chat): Chat {
 
 interface ChatsCtx {
   ready: boolean;
+  /** The stories couldn't be read: nothing saves until a retry works. */
+  failed: boolean;
+  retry: () => void;
   chats: Chat[];
   saveChat: (chat: Chat) => void;
   deleteChat: (id: string) => void;
@@ -130,9 +133,13 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
   // Stories deleted this session. A story screen closing a moment later (WUPI deleting the open
   // story) saves its last state on the way out, and that must not bring it back.
   const deleted = useRef(new Set<string>());
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
 
   useEffect(() => {
     let alive = true;
+    setFailed(false);
     get<Chat[]>(CHATS_KEY)
       .then((c) => {
         if (!alive) return;
@@ -140,13 +147,14 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
         setLoaded(true);
       })
       .catch((e) => {
-        console.error("stories couldn't be read, so nothing will be saved this session", e);
+        console.error("stories couldn't be read, so nothing will be saved until they can be", e);
+        if (alive) setFailed(true);
       })
       .finally(() => alive && setReady(true));
     return () => {
       alive = false;
     };
-  }, []);
+  }, [attempt]);
 
   useEffect(() => {
     if (loaded) set(CHATS_KEY, chats).catch((e) => console.error("stories couldn't be saved", e));
@@ -163,7 +171,7 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
     storyDeleted(id);
   }, []);
 
-  return <Ctx.Provider value={{ ready, chats, saveChat, deleteChat }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ ready, failed, retry, chats, saveChat, deleteChat }}>{children}</Ctx.Provider>;
 }
 
 export function useChats() {

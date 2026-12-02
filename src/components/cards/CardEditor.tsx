@@ -1,12 +1,12 @@
 import { Check } from "lucide-react";
-import { useState, type CSSProperties } from "react";
+import type { CSSProperties } from "react";
 import { CodexPicker } from "@/components/cards/CodexPicker";
 import { EditorShell } from "@/components/cards/EditorShell";
 import { Introductions } from "@/components/cards/Introductions";
 import { Field, Input, Textarea } from "@/components/common/Field";
 import { Segmented } from "@/components/common/Segmented";
 import { KIND_BY_ID, type Card } from "@/lib/cards";
-import { useLibrary } from "@/lib/library";
+import { useEditing, useLibrary } from "@/lib/library";
 import { cn } from "@/lib/utils";
 
 interface CardEditorProps {
@@ -17,10 +17,10 @@ interface CardEditorProps {
 
 export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
   const { cards, saveCard, deleteCard } = useLibrary();
-  const [card, setCard] = useState<Card>(initial);
+  const [editing, patch] = useEditing(initial, isNew, cards, onClose);
+  const card = editing ?? initial;
   const meta = KIND_BY_ID[card.kind];
   const color = meta.color;
-  const patch = (p: Partial<Card>) => setCard((c) => ({ ...c, ...p }));
 
   const isGroup = card.kind === "character" && card.cast === "group";
   const title = isNew ? `New ${isGroup ? "Group" : meta.label}` : card.name.trim() || meta.label;

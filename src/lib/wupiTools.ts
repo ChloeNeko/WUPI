@@ -484,6 +484,7 @@ export class ToolRunner {
           background: p.background,
           living_sky: p.livingSky,
           reduce_motion: p.reduceMotion,
+          show_changes: p.changeNotices,
           show_wupi: !p.assistantHidden,
         };
       }
@@ -502,6 +503,7 @@ export class ToolRunner {
           background: "background",
           living_sky: "livingSky",
           reduce_motion: "reduceMotion",
+          show_changes: "changeNotices",
         };
         // Suggest Choices belongs to the open story, not to the app.
         const choices = a.suggest_choices;

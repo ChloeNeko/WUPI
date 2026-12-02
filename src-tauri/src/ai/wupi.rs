@@ -359,6 +359,7 @@ pub(super) fn tools(r: &RefsIn) -> Vec<Value> {
             ("background", o(choice(&["dim", "normal", "vivid"])), false),
             ("living_sky", o(json!({ "type": "boolean" })), false),
             ("reduce_motion", o(json!({ "type": "boolean" })), false),
+            ("show_changes", o(json!({ "type": "boolean" })), false),
         ]),
         tool("go_to", vec![("page", o(choice(&["home", "explore", "cards", "codex", "saves", "player", "settings"])), true)]),
         tool("list_stories", vec![]),

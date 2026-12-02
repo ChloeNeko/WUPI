@@ -188,7 +188,8 @@ fn save() {
     let Some(a) = api() else { return };
     let saved = Saved { config: config(), caps: a.caps.read().ok().and_then(|c| c.clone()) };
     if let Ok(t) = serde_json::to_string_pretty(&saved) {
-        if let Err(e) = std::fs::write(&a.file, t) {
+        // Whole or not at all: a crash halfway through mustn't lose the key and settings.
+        if let Err(e) = super::story::write_atomic(&a.file, &t) {
             crate::logs::line(&format!("[api] couldn't save the API settings: {e}"));
         }
     }

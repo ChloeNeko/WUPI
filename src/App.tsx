@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Backdrop } from "@/components/shell/Backdrop";
 import { QuickHub } from "@/components/shell/QuickHub";
 import { AssistantChat } from "@/components/shell/AssistantChat";
+import { LoadFailed } from "@/components/shell/LoadFailed";
 import { PawMenu } from "@/components/shell/PawMenu";
 import { NAV_BY_ID, type PageId } from "@/lib/nav";
 import { installLockdown } from "@/lib/lockdown";
@@ -99,6 +100,7 @@ function Shell() {
           {page === "settings" && <SettingsPage />}
         </main>
       )}
+      <LoadFailed />
     </>
   );
 }

@@ -17,6 +17,7 @@ import {
   Sprout,
   Trash2,
   TriangleAlert,
+  Undo2,
   WandSparkles,
   X,
   type LucideIcon,
@@ -50,6 +51,7 @@ import {
   rewritePassage,
   storyClosed,
   suggestChoices,
+  untrack,
   type Fate,
   type NarratorContext,
   withRetries,
@@ -197,11 +199,26 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   // Each message fades in with a blur, and a long story starting a thousand of those together
   // stalled the screen on opening.
   const settled = useRef(new Set(initial.messages.slice(0, -2).map((m) => m.id)));
+  // The engine's work after a reply (tracking what changed, people's reactions) runs while the
+  // player reads and types. Calls still running, and whether any are.
+  const syncs = useRef(0);
+  const [syncing, setSyncing] = useState(false);
+  // A message sent before that work finished waits for it in the backend's queue. Until its
+  // reply starts, the box is locked, so nothing else can be sent on top of it.
+  const [queued, setQueued] = useState(false);
+  /* The change notice: what the engine read from the newest reply, with Undo (Settings > Story >
+     Show Changes). It goes when the story moves on, and Undo is only offered until then. */
+  const [notice, setNotice] = useState<{ reply: string; lines: string[]; state: "shown" | "undoing" | "undone" | "late" } | null>(null);
+  const [noticeHeld, setNoticeHeld] = useState(false);
+  const noticesOn = useRef(prefs.changeNotices);
+  noticesOn.current = prefs.changeNotices;
 
   // Each story keeps its own drawer: closed in a new story, as it was left in an old one.
   const drawerOpen = !!chat.choicesOpen;
   const story = prefs.chatStyle !== "bubbles";
-  const busy = thinking || stream !== null || starting;
+  // A highlight being rewritten counts too: a reroll, edit or send meanwhile would land in the
+  // same version and one of the two would be lost.
+  const busy = thinking || stream !== null || starting || !!sel?.busy;
   const messages = chat.messages;
   const last = messages[messages.length - 1];
   const lastNarrator = lastIndexWhere(messages, (m) => m.role === "narrator");
@@ -264,12 +281,22 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
      reply once sat unanswered with no way forward but deleting it (playtest 3, B04). */
   const resync = useCallback(
     (history: ChatMessage[], resume = false) => {
+      syncs.current += 1;
+      setSyncing(true);
       prewarm(ctxFor(history))
+        .finally(() => {
+          syncs.current -= 1;
+          if (syncs.current === 0) setSyncing(false);
+        })
         .then((f) => {
           if (!f) return;
           setFate(f);
           const now = latest.current.messages;
           const tail = now[now.length - 1];
+          // Only while that reply is still the newest message: anything later can't be undone.
+          if (f.changes?.lines.length && noticesOn.current && tail?.id === f.changes.reply) {
+            setNotice({ reply: f.changes.reply, lines: f.changes.lines, state: "shown" });
+          }
           if (resume && !f.dead && !running.current && now === history && tail?.role === "player" && !tail.intro) actions.current.send();
         })
         .catch(() => setFailure({ title: "Couldn't Update the World", retry: () => actions.current.resync() }));
@@ -410,6 +437,31 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     setFresh(null);
     setEditing(null);
     setArmed(null);
+    setNotice(null);
+  };
+
+  /* The change notice fades on its own after a while, unless the mouse is resting on it. */
+  useEffect(() => {
+    if (!notice || noticeHeld || notice.state === "undoing") return;
+    const t = window.setTimeout(() => setNotice(null), notice.state === "shown" ? 14000 : 2400);
+    return () => window.clearTimeout(t);
+  }, [notice, noticeHeld]);
+  useEffect(() => {
+    if (!prefs.changeNotices) setNotice(null);
+  }, [prefs.changeNotices]);
+
+  /* Undo on the notice: the world forgets what the engine read from that reply. */
+  const undoChanges = async () => {
+    if (!notice || notice.state !== "shown" || busy) return;
+    const n = notice;
+    setNotice({ ...n, state: "undoing" });
+    try {
+      const f = await untrack(chatId, n.reply);
+      if (f) setFate(f);
+      setNotice((x) => (x?.reply === n.reply ? { ...n, state: "undone" } : x));
+    } catch {
+      setNotice((x) => (x?.reply === n.reply ? { ...n, state: "late" } : x));
+    }
   };
 
   /* Typing a picked choice into the box, like the player would. */
@@ -494,6 +546,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
           text += chunk;
           if (text.trim()) {
             setThinking(false);
+            setQueued(false);
             if (!created) {
               created = true;
               setChat((c) => ({ ...c, messages: [...c.messages, { id: target.id, role: "narrator", versions: [""], current: 0, ...opts.flags }] }));
@@ -508,6 +561,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       if (attempt < 3 && !ctrl.signal.aborted) await new Promise((r) => setTimeout(r, 400 * attempt));
     }
     if (abortRef.current === ctrl) running.current = false;
+    setQueued(false);
     if (ctrl.signal.aborted) {
       // Cut off: whatever it wrote so far goes, and so does the message it opened.
       if (target.fresh && created) setChat((c) => ({ ...c, messages: c.messages.filter((m) => m.id !== target.id) }));
@@ -561,6 +615,9 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     stopMimic();
     setPicked(-1);
     clearTransient();
+    // Sent while the engine is still reading the last reply: the turn waits for it (so nothing
+    // that reply changed is lost), and the box stays locked until its own reply begins.
+    if (syncs.current > 0) setQueued(true);
     void runNarrator(history, { id: crypto.randomUUID(), fresh: true }, { flags, onFail: () => actions.current.send() });
   };
 
@@ -824,6 +881,10 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       setFailure({ title: "Couldn't Rewrite That", retry: () => actions.current.rewrite() });
       return;
     }
+    // The message moved on while the Author worked (another version, an edit): the rewrite was
+    // of words that aren't there anymore, so it's dropped rather than pasted over them.
+    const now = latest.current.messages.find((x) => x.id === s.id);
+    if (!now || messageText(now) !== full) return setSel(null);
     const out = full.slice(0, s.start) + rep + full.slice(s.end);
     const next = latest.current.messages.map((x) => (x.id === s.id ? withText(x, out) : x));
     setChat((c) => ({ ...c, messages: next }));
@@ -1149,6 +1210,38 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
         </div>
       </div>
 
+      {notice && (
+        <aside
+          className="chat-notice glass-strong"
+          aria-label="Changes"
+          role="status"
+          onMouseEnter={() => setNoticeHeld(true)}
+          onMouseLeave={() => setNoticeHeld(false)}
+        >
+          <ul className="chat-notice-list">
+            {notice.lines.map((l, i) => (
+              <li key={i} className={notice.state === "undone" ? "is-undone" : undefined}>
+                {l}
+              </li>
+            ))}
+          </ul>
+          <div className="chat-notice-row">
+            {notice.state === "undone" ? (
+              <span className="chat-notice-note">Undone</span>
+            ) : notice.state === "late" ? (
+              <span className="chat-notice-note">Too Late to Undo</span>
+            ) : (
+              <button type="button" className="chat-db" aria-label="Undo Changes" disabled={notice.state !== "shown" || busy || syncing} onClick={() => void undoChanges()}>
+                <Undo2 />
+              </button>
+            )}
+            <button type="button" className="chat-db" aria-label="Dismiss" onClick={() => setNotice(null)}>
+              <X strokeWidth={2.4} />
+            </button>
+          </div>
+        </aside>
+      )}
+
       <div className="chat-dock">
         <div className={cn("chat-unit", drawerOpen && "is-open")}>
           <button type="button" className="chat-tab" aria-label="Choices" aria-expanded={drawerOpen} onClick={toggleDrawer}>
@@ -1185,6 +1278,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
               rows={1}
               aria-label="Message"
               placeholder="Type a Message..."
+              disabled={queued}
               value={draft}
               onChange={(e) => {
                 stopMimic();

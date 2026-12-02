@@ -155,16 +155,35 @@ function readCard(raw: Json): ForeignCard {
   return card;
 }
 
+/** Cards and chats made for other apps often carry HTML (line breaks, styled spans, pictures):
+ * WUPI keeps the words. <BOT> and <USER> stay, since they're names (chatText.fillNames). */
+export function withoutHtml(text: string): string {
+  return text
+    .replace(/\r\n/g, "\n")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<\s*br\s*\/?\s*>/gi, "\n")
+    .replace(/<\/\s*(p|div|li|h[1-6]|blockquote|tr)\s*>/gi, "\n")
+    .replace(/<(?!(?:BOT|USER)>)\/?[a-z][^<>]*>/gi, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
 /** Markdown asterisks around actions (*smiles*) become plain prose, the way WUPI writes. */
 export function plainProse(text: string): string {
-  return text.replace(/\*{1,3}([^*\n]+?)\*{1,3}/g, "$1").replace(/\r\n/g, "\n").trim();
+  return withoutHtml(text).replace(/\*{1,3}([^*\n]+?)\*{1,3}/g, "$1").trim();
 }
 
 /** The description WUPI keeps: the card's own, then its personality and scenario when it has them. */
 function describe(c: ForeignCard): string {
-  const parts = [c.description.trim()];
-  if (c.personality.trim()) parts.push(`Personality: ${c.personality.trim()}`);
-  if (c.scenario.trim()) parts.push(`Scenario: ${c.scenario.trim()}`);
+  const parts = [withoutHtml(c.description).trim()];
+  if (c.personality.trim()) parts.push(`Personality: ${withoutHtml(c.personality).trim()}`);
+  if (c.scenario.trim()) parts.push(`Scenario: ${withoutHtml(c.scenario).trim()}`);
   return parts.filter(Boolean).join("\n\n");
 }
 
@@ -240,7 +259,7 @@ function keywordsOf(...lists: unknown[]): string[] {
 /** One entry from any lorebook shape, or null when it's off or empty. */
 function readEntry(e: Json): CodexEntry | null {
   if (e.disable === true || e.enabled === false || e.disabled === true) return null;
-  const description = (str(e.content) || str(e.text) || str(e.entry)).trim();
+  const description = withoutHtml(str(e.content) || str(e.text) || str(e.entry)).trim();
   if (!description) return null;
   const name = (str(e.comment) || str(e.name) || str(e.displayName)).trim();
   let keywords = keywordsOf(e.key, e.keys, e.keywords);

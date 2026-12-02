@@ -15,6 +15,8 @@ export function PopMenu({ open, className, origin = "left", children }: PopMenuP
   return (
     <div
       data-open={open}
+      // Closed, it's only faded out: inert keeps Tab and Enter off its items too.
+      inert={!open}
       className={cn("pop-menu glass-strong absolute z-50 rounded-3xl p-2", className)}
       style={{ transformOrigin: origin === "left" ? "20px 0" : origin === "right" ? "calc(100% - 20px) 0" : "50% 0" }}
     >

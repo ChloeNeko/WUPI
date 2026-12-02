@@ -44,6 +44,16 @@ export interface Fate {
   ending?: { name: string; kind: string } | null;
   /** The part of the story's day (night, dawn, morning, midday, afternoon, evening), for the sky. */
   sky?: string;
+  /** What the engine just read from the newest reply, in words, for the change notice. Only on
+   *  the sync that read it. */
+  changes?: { reply: string; lines: string[] } | null;
+}
+
+/** The change notice's Undo: takes back what the engine read from that reply. Throws when the
+ *  story has moved on and it's too late. */
+export async function untrack(chatId: string, reply: string): Promise<Fate | null> {
+  if (!isTauri()) return null;
+  return invoke<Fate>("ai_untrack", { chatId, reply });
 }
 
 /** A story at a glance, for Home and Saves: when it is there and where its hero stands. */

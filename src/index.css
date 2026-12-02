@@ -1477,6 +1477,8 @@ html.reduce-motion *::after {
   scrollbar-color: oklch(1 0 0 / 12%) transparent;
 }
 .chat-input::placeholder { color: var(--faint); }
+/* Locked while a sent message waits its turn behind the engine's work. */
+.chat-input:disabled { opacity: 0.45; cursor: default; transition: opacity 200ms var(--ease-out); }
 .chat-send {
   flex: none;
   width: 42px;
@@ -1657,6 +1659,52 @@ html.reduce-motion *::after {
   color: var(--pastel-peach);
   filter: drop-shadow(0 0 12px color-mix(in oklch, var(--pastel-peach) 50%, transparent));
 }
+
+/* The change notice: what the engine read from the newest reply, with Undo. Small and off to the
+   side of the story, so it never covers the prose. */
+.chat-notice {
+  position: absolute;
+  top: 84px;
+  right: 28px;
+  z-index: 3;
+  width: 280px;
+  padding: 12px 12px 10px 16px;
+  border-radius: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: chat-notice-in 420ms var(--ease-spring) backwards;
+}
+@keyframes chat-notice-in {
+  from { opacity: 0; transform: translateX(14px) scale(0.97); }
+}
+.chat-notice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: color-mix(in oklch, var(--foreground) 86%, transparent);
+}
+.chat-notice-list li { position: relative; padding-left: 14px; }
+.chat-notice-list li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.62em;
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--primary);
+  opacity: 0.8;
+}
+.chat-notice-list li.is-undone { text-decoration: line-through; opacity: 0.5; }
+.chat-notice-row { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.chat-notice-row .chat-db { width: 34px; height: 34px; border-radius: 12px; }
+.chat-notice-row .chat-db svg { width: 16px; height: 16px; }
+.chat-notice-row .chat-db:disabled { opacity: 0.4; pointer-events: none; }
+.chat-notice-note { margin-right: auto; font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif; font-size: 13px; color: var(--muted-foreground); }
+.reduce-motion .chat-notice { animation: none; }
 
 /* "Previously": the recap a returning player sees. Theirs only, never part of the story. */
 .chat-recap {

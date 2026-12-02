@@ -148,11 +148,10 @@ pub fn variant(text: &str) -> String {
 }
 
 /// Writes a file so a crash mid-write can never leave it half written.
-pub fn write_atomic(path: &std::path::Path, text: &str) {
+pub fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
-    if fs::write(&tmp, text).is_ok() {
-        let _ = fs::rename(&tmp, path);
-    }
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path)
 }
 
 /// Notes are keyed by message id and text, so editing a player message makes a fresh note.
@@ -198,7 +197,7 @@ impl Stories {
                 s.notes.clear();
             }
             if let Ok(t) = serde_json::to_string(s) {
-                write_atomic(&path, &t);
+                let _ = write_atomic(&path, &t);
             }
         }
     }

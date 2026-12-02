@@ -9,7 +9,9 @@ type Key = keyof Systems;
 const LIST: { key: Key; label: string; needs?: Key[] }[] = [
   { key: "engineNarrator", label: "GM Prompt" },
   { key: "world", label: "World Building" },
-  { key: "referee", label: "Referee", needs: ["world"] },
+  // The Referee's outcomes are only explained to the narrator by the GM Prompt; without it the
+  // narrator judges outcomes itself and the two disagree. Mirrors Systems::settle in Rust.
+  { key: "referee", label: "Referee", needs: ["world", "engineNarrator"] },
   { key: "economy", label: "Economy", needs: ["world", "referee"] },
   { key: "tracker", label: "Tracker", needs: ["world"] },
   { key: "performer", label: "Performer", needs: ["world"] },
@@ -47,7 +49,9 @@ export function SystemsForm() {
         <Toggle label="All Systems" checked={allOn} onChange={setAll} />
       </Row>
       {LIST.map(({ key, label, needs }) => {
-        const ready = (needs ?? []).every((n) => s[n]);
+        // Ready when everything it needs really runs, needs of needs included.
+        const runs = (k: Key): boolean => s[k] && (LIST.find((x) => x.key === k)?.needs ?? []).every(runs);
+        const ready = (needs ?? []).every(runs);
         return (
           <Row key={key} label={label} dim={!ready}>
             {/* Kept as set while dimmed, so turning its needs back on brings it back as it was. */}

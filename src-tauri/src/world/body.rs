@@ -143,18 +143,14 @@ impl World {
 /// minutes"), or the default for the kind of rest.
 pub fn rest_minutes(words: &str, sleep: bool, now: i64) -> i64 {
     if sleep {
-        // Until morning: the next 07:00 that's at least four hours away, or a night's worth of
-        // sleep for someone turning in at dawn. Asked for until morning, it's morning, however
-        // early they turned in, even from midday after a night's work (playtest 3 slept a flat
-        // 8 hours there and woke at 20:00 while the story had them waking at dawn); only someone
-        // turning in just after dawn gets a night's worth instead of a whole day.
-        let today = now - now.rem_euclid(DAY);
-        let mut wake = today + 7 * HOUR;
-        while wake - now < 4 * HOUR {
-            wake += DAY;
+        // A sleep given a length is that long ("a nap for an hour", "I sleep for two hours"),
+        // unless the words also name the night or the morning, which is a night's sleep.
+        let lower = words.to_lowercase();
+        let till_morning = super::words::any(&lower, &["morning", "dawn", "sunrise", "first light", "daybreak", "night"]);
+        if let Some(m) = slept_for(&lower).filter(|_| !till_morning) {
+            return m.clamp(5, 12 * HOUR);
         }
-        let morning = super::words::any(&words.to_lowercase(), &["morning", "dawn", "sunrise", "first light", "daybreak"]);
-        return if wake - now > 12 * HOUR && !(morning && wake - now <= 20 * HOUR) { 8 * HOUR } else { wake - now };
+        return night_minutes(words, now);
     }
     let w = words.to_lowercase();
     const NUMS: [(&str, i64); 13] = [
@@ -173,6 +169,61 @@ pub fn rest_minutes(words: &str, sleep: bool, now: i64) -> i64 {
         return (n * unit).clamp(5, 12 * HOUR);
     }
     HOUR
+}
+
+/// A night's sleep from now, whatever length was said: until the morning the words ask for.
+pub fn night_minutes(words: &str, now: i64) -> i64 {
+    {
+        // Until morning: the next 07:00 that's at least four hours away, or a night's worth of
+        // sleep for someone turning in at dawn. Asked for until morning, it's morning, however
+        // early they turned in, even from midday after a night's work (playtest 3 slept a flat
+        // 8 hours there and woke at 20:00 while the story had them waking at dawn); only someone
+        // turning in just after dawn gets a night's worth instead of a whole day.
+        let today = now - now.rem_euclid(DAY);
+        let mut wake = today + 7 * HOUR;
+        while wake - now < 4 * HOUR {
+            wake += DAY;
+        }
+        let morning = super::words::any(&words.to_lowercase(), &["morning", "dawn", "sunrise", "first light", "daybreak"]);
+        if wake - now > 12 * HOUR && !(morning && wake - now <= 20 * HOUR) { 8 * HOUR } else { wake - now }
+    }
+}
+
+/// A length of sleep said in so many words: "for two hours", "for an hour", "a three hour nap",
+/// "20 minutes of sleep". Only a number said with it counts, so a story's "at this late hour"
+/// or "an hour before dawn" is no length.
+pub fn slept_for(lower: &str) -> Option<i64> {
+    const NUMS: [(&str, i64); 15] = [
+        ("a few", 3), ("a couple", 2), ("an", 1), ("a", 1), ("one", 1), ("two", 2), ("three", 3), ("four", 4), ("five", 5), ("six", 6), ("seven", 7), ("eight", 8), ("ten", 10), ("twenty", 20), ("thirty", 30),
+    ];
+    let t: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).collect();
+    for (i, u) in t.iter().enumerate() {
+        let unit = if matches!(*u, "hour" | "hours" | "hr" | "hrs") { HOUR } else if matches!(*u, "minute" | "minutes" | "min" | "mins") { 1 } else { continue };
+        // The number right before the unit: "two", "20", "a few", "a couple of".
+        let (n, start) = match i.checked_sub(1).map(|j| t[j]) {
+            Some(prev) if prev.parse::<i64>().is_ok() => (prev.parse::<i64>().unwrap(), i - 1),
+            Some("of") if i >= 3 && t[i - 3] == "a" && t[i - 2] == "couple" => (2, i - 3),
+            Some(prev) => {
+                let pair = if i >= 2 { format!("{} {prev}", t[i - 2]) } else { String::new() };
+                match NUMS.iter().find(|(k, _)| *k == pair) {
+                    Some((_, n)) => (*n, i - 2),
+                    None => match NUMS.iter().find(|(k, _)| *k == prev) {
+                        Some((_, n)) => (*n, i - 1),
+                        None => continue,
+                    },
+                }
+            }
+            None => continue,
+        };
+        // Said as how long the sleep is: "for ..." before it, or the sleep named right after it.
+        let lasting = (start >= 1 && t[start - 1] == "for") || (start >= 3 && t[start - 3..start] == ["for", "the", "next"]);
+        let sleepy = |k: usize| t.get(k).is_some_and(|w| matches!(*w, "nap" | "sleep" | "doze" | "kip" | "rest" | "shut"));
+        let named = sleepy(i + 1) || (matches!(t.get(i + 1), Some(&"s") | Some(&"of")) && sleepy(i + 2));
+        if lasting || named {
+            return Some(n * unit);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -255,5 +306,24 @@ mod tests {
         // Going to sleep at 22:00 wakes at 07:00; at 05:00 it's the next morning.
         assert_eq!(rest_minutes("", true, 22 * HOUR), 9 * HOUR);
         assert_eq!(rest_minutes("", true, 5 * HOUR), 8 * HOUR);
+    }
+
+    #[test]
+    fn a_stated_sleep_length_is_kept() {
+        let (three, ten) = (15 * HOUR, 22 * HOUR);
+        assert_eq!(rest_minutes("I take a nap for an hour", true, three), HOUR);
+        assert_eq!(rest_minutes("I sleep for two hours", true, ten), 2 * HOUR);
+        assert_eq!(rest_minutes("a three hour nap under the cart", true, three), 3 * HOUR);
+        assert_eq!(rest_minutes("doze for a couple of hours", true, three), 2 * HOUR);
+        assert_eq!(rest_minutes("catch 20 minutes of sleep", true, three), 20);
+        assert_eq!(rest_minutes("sleep for the next 4 hours", true, three), 4 * HOUR);
+        assert_eq!(rest_minutes("sleep for 30 hours", true, three), 12 * HOUR, "no longer than a long rest");
+        // Naming the night or the morning is a night's sleep, whatever else is said.
+        assert_eq!(ten + rest_minutes("sleep for a few hours until morning", true, ten), DAY + 7 * HOUR);
+        assert_eq!(ten + rest_minutes("bed down for the night, a few hours at least", true, ten), DAY + 7 * HOUR);
+        // Hours that aren't a length of sleep.
+        assert_eq!(ten + rest_minutes("at this late hour I finally sleep", true, ten), DAY + 7 * HOUR);
+        assert_eq!(slept_for("an hour before the bells, you sleep"), None);
+        assert_eq!(slept_for("after an hour of talk you sleep"), None);
     }
 }

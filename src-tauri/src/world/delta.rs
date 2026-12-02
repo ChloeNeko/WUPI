@@ -859,7 +859,14 @@ impl World {
                             // together are one band that fights and falls as a number.
                             let n = count.unwrap_or(1).clamp(1, 50);
                             let id = self.add_entity(if n > 1 { "group" } else { "npc" }, &label(name), player_loc, 2)?;
-                            self.db.execute("UPDATE entities SET hostile = ?2, count = ?3 WHERE id = ?1", params![id, hostile, n]).map_err(err)?;
+                            // Someone who bursts in hostile has seen whom they came for, so they
+                            // fight from the next turn; and like any fight that finds the player,
+                            // it's a moment Try Again comes back to (once per fight).
+                            self.db.execute("UPDATE entities SET hostile = ?2, aware = ?2, count = ?3 WHERE id = ?1", params![id, hostile, n]).map_err(err)?;
+                            if *hostile && self.meta("fight_mark")?.is_none() {
+                                self.mark_checkpoint("a fight started")?;
+                                self.set_meta("fight_mark", "1")?;
+                            }
                             self.learn("entity", id, "known")?;
                             // Someone the story brings in by their own name could matter: they get
                             // a mind, first known by the line that brought them in (or by their
@@ -926,7 +933,14 @@ impl World {
                 }
                 Delta::Sleep { quote } => {
                     if self.meta("rested")?.as_deref() != Some("1") {
-                        let minutes = super::body::rest_minutes(&format!("{quote} {narration}"), true, self.now()?);
+                        // A length only counts from the line that says they sleep ("dozes for an
+                        // hour"); the rest of the story's hours ("they talk for an hour first")
+                        // are other things. Without one, it's until the morning the story asks for.
+                        let minutes = if super::body::slept_for(&quote.to_lowercase()).is_some() {
+                            super::body::rest_minutes(quote, true, self.now()?)
+                        } else {
+                            super::body::night_minutes(&format!("{quote} {narration}"), self.now()?)
+                        };
                         self.set_resting("sleep")?;
                         self.advance(minutes)?;
                         self.set_resting("")?;
@@ -1024,6 +1038,88 @@ fn spot_kind(name: &str) -> &'static str {
     } else {
         "building"
     }
+}
+
+/// What a batch of changes did, a line each, for the change notice on the play screen (Settings >
+/// Story > Show Changes). In the player's terms, from the view the tracker was shown: names,
+/// never ids, Title Case, and numbers only for time and money.
+pub fn notice_lines(view: &TrackerView, deltas: &[Delta]) -> Vec<String> {
+    let who = |w: &Who| -> String {
+        match w {
+            Who::Name(n) if n.eq_ignore_ascii_case("player") => "You".into(),
+            Who::Name(n) => title(n),
+            Who::Id(id) => view.people.iter().find(|p| p.0 == *id).map(|p| title(&p.1)).unwrap_or_else(|| "Someone".into()),
+        }
+    };
+    let you = |w: &Who| matches!(w, Who::Name(n) if n.eq_ignore_ascii_case("player"));
+    let item = |id: i64| {
+        view.carrying.iter().map(|c| (c.0, &c.1)).chain(view.items_here.iter().map(|c| (c.0, &c.1))).find(|c| c.0 == id).map(|c| title(c.1)).unwrap_or_else(|| "Something".into())
+    };
+    let place = |id: i64| view.exits.iter().chain(view.nearby.iter()).find(|e| e.0 == id).map(|e| title(&e.1));
+    let span = |minutes: i64| {
+        let (h, m) = (minutes / 60, minutes % 60);
+        let hours = match h {
+            0 => String::new(),
+            1 => "1 Hour".into(),
+            n => format!("{n} Hours"),
+        };
+        let mins = match m {
+            0 => String::new(),
+            1 => "1 Minute".into(),
+            n => format!("{n} Minutes"),
+        };
+        [hours, mins].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+    };
+    deltas
+        .iter()
+        .filter_map(|d| {
+            Some(match d {
+                Delta::Time { minutes, .. } if *minutes > 0 => format!("{} Passed", span(*minutes)),
+                Delta::Time { .. } => return None,
+                Delta::Clock { hour, minute, .. } => format!("Now {hour:02}:{minute:02}"),
+                Delta::Move { who: w, .. } => format!("{} Left", who(w)),
+                Delta::Go { to, place: named, .. } => format!("Walked to {}", to.and_then(place).or_else(|| named.as_deref().map(title)).unwrap_or_else(|| "Somewhere Else".into())),
+                Delta::Gain { who: w, item: name, item_id, .. } => {
+                    let thing = item_id.map(item).unwrap_or_else(|| title(name));
+                    if you(w) { format!("Picked Up {thing}") } else { format!("{} Took {thing}", who(w)) }
+                }
+                Delta::Lose { who: w, item_id, .. } => {
+                    if you(w) { format!("Lost {}", item(*item_id)) } else { format!("{} Lost {}", who(w), item(*item_id)) }
+                }
+                Delta::Give { from, to, item_id, .. } => {
+                    if you(from) { format!("Gave {} to {}", item(*item_id), who(to)) } else { format!("{} Gave {} to {}", who(from), item(*item_id), who(to)) }
+                }
+                Delta::Attitude { who: w, attitude, .. } => format!("{} Now Seems {}", who(w), title(attitude)),
+                Delta::Meet { name, hostile: true, .. } => format!("{} Appeared, Hostile", title(name)),
+                Delta::Meet { name, .. } => format!("Met {}", title(name)),
+                Delta::Learn { subject, id, .. } => match subject.as_str() {
+                    "entity" => format!("Learned About {}", view.people.iter().find(|p| p.0 == *id).map(|p| title(&p.1)).unwrap_or_else(|| "Someone".into())),
+                    "location" => format!("Learned About {}", place(*id).unwrap_or_else(|| "a Place".into())),
+                    _ => format!("Learned About {}", item(*id)),
+                },
+                Delta::Death { who: w, .. } => format!("{} Died", who(w)),
+                Delta::Revive { who: w, .. } => format!("{} Came Back", who(w)),
+                Delta::Money { from, to, amount, coin, .. } => {
+                    let coins = format!("{amount} {}", title(coin));
+                    match (from, to) {
+                        (_, Some(t)) if you(t) => format!("Received {coins}"),
+                        (Some(f), Some(t)) if you(f) => format!("Paid {coins} to {}", who(t)),
+                        (Some(f), Some(t)) => format!("{} Paid {} {coins}", who(f), who(t)),
+                        _ => format!("{coins} Changed Hands"),
+                    }
+                }
+                Delta::Effect { who: w, name, .. } => format!("{}: {}", who(w), title(name)),
+                Delta::Cure { who: w, name, .. } => format!("{} Recovered: {}", who(w), title(name)),
+                Delta::Eat { food, drink, .. } => match (food, drink) {
+                    (true, true) => "Ate and Drank".into(),
+                    (false, true) => "Drank".into(),
+                    _ => "Ate".into(),
+                },
+                Delta::Identify { item_id, item: now, .. } => format!("{} Is Really {}", item(*item_id), title(now)),
+                Delta::Sleep { .. } => "Slept".into(),
+            })
+        })
+        .collect()
 }
 
 /// A place name as a name: "the weigh house" is "The Weigh House".
@@ -1198,6 +1294,45 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_change_notice_names_things_and_keeps_numbers_to_time_and_money() {
+        let view = TrackerView {
+            time: "Day 1, 09:00".into(),
+            here: Some((1, "the quay".into())),
+            exits: vec![(2, "the fish market".into())],
+            nearby: vec![],
+            in_town: true,
+            people: vec![(7, "old Pell".into(), "wary".into())],
+            carrying: vec![(30, "oilskin bundle".into(), 1)],
+            items_here: vec![(31, "coil of rope".into())],
+            coins: vec!["silver".into()],
+        };
+        let d: Vec<Delta> = serde_json::from_value(json!([
+            { "op": "time", "minutes": 135, "quote": "q" },
+            { "op": "gain", "who": "player", "item": "coil of rope", "item_id": 31, "quote": "q" },
+            { "op": "give", "from": "player", "to": 7, "item_id": 30, "quote": "q" },
+            { "op": "money", "from": 7, "to": "player", "amount": 4, "coin": "silver", "quote": "q" },
+            { "op": "attitude", "who": 7, "attitude": "grateful", "quote": "q" },
+            { "op": "go", "to": 2, "quote": "q" },
+            { "op": "meet", "name": "dock thugs", "hostile": true, "count": 3, "quote": "q" },
+            { "op": "sleep", "quote": "q" }
+        ]))
+        .unwrap();
+        assert_eq!(
+            notice_lines(&view, &d),
+            [
+                "2 Hours 15 Minutes Passed",
+                "Picked Up Coil of Rope",
+                "Gave Oilskin Bundle to Old Pell",
+                "Received 4 Silver",
+                "Old Pell Now Seems Grateful",
+                "Walked to The Fish Market",
+                "Dock Thugs Appeared, Hostile",
+                "Slept"
+            ]
+        );
+    }
 
     #[test]
     fn newcomers_are_named_without_an_article() {
@@ -1390,6 +1525,25 @@ mod tests {
         assert!(w.apply_deltas(&d, kill).unwrap().is_err());
         w.db.execute("UPDATE entities SET health = 12 WHERE id = ?1", params![mara]).unwrap();
         assert!(w.apply_deltas(&d, kill).unwrap().is_ok(), "brought low by the referee, the prose may finish it");
+    }
+
+    #[test]
+    fn a_band_the_tracker_brings_in_hostile_is_aware() {
+        let (w, ..) = setup();
+        let text = "The door bangs open and three of Kiln's men burst in, blades out. A tinker shuffles in after them.";
+        let d = parse(r#"{"changes":[{"op":"meet","name":"Kiln's men","hostile":true,"count":3,"quote":"three of Kiln's men burst in, blades out"},{"op":"meet","name":"a tinker","quote":"A tinker shuffles in"}]}"#).unwrap();
+        w.apply_deltas(&d, text).unwrap().unwrap();
+        let aware = |name: &str| -> (bool, bool) { w.db.query_row("SELECT hostile, aware FROM entities WHERE name = ?1", params![name], |r| Ok((r.get(0)?, r.get(1)?))).unwrap() };
+        assert_eq!(aware("Kiln's men"), (true, true), "they came for a fight");
+        assert_eq!(aware("Tinker"), (false, false));
+        let marks = || -> i64 { w.db.query_row("SELECT COUNT(*) FROM checkpoints", [], |r| r.get(0)).unwrap() };
+        assert_eq!(marks(), 1, "a fight that found the player is a moment to come back to");
+        // Now they count as the enemies they are: the prose can't add more while they have the
+        // player cornered, and the fight stays one moment.
+        let more = "Two more cutthroats push in behind them.";
+        let d = parse(r#"{"changes":[{"op":"meet","name":"cutthroats","hostile":true,"count":2,"quote":"Two more cutthroats push in"}]}"#).unwrap();
+        assert!(w.apply_deltas(&d, more).unwrap().is_err());
+        assert_eq!(marks(), 1);
     }
 
     #[test]

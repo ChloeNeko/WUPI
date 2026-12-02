@@ -55,6 +55,19 @@ fn chance_over(per_hour: f64, hours: f64) -> f64 {
     (1.0 - (1.0 - per_hour.clamp(0.0, 0.95)).powf(hours)).clamp(0.0, 0.85)
 }
 
+/// The turn's <event> note with the scenario's lines first (its timeline entries the player is
+/// there for), whether Events made a note of its own or not.
+pub fn with_event_lines(first: Vec<String>, note: Option<String>) -> Option<String> {
+    if first.is_empty() {
+        return note;
+    }
+    let lines = first.join("\n");
+    Some(match note.as_deref().and_then(|n| n.strip_prefix("<event>\n")) {
+        Some(rest) => format!("<event>\n{lines}\n{rest}"),
+        None => format!("<event>\n{lines}\n</event>"),
+    })
+}
+
 impl World {
     /// The weather now, and whether it's the kind that hides people.
     pub fn weather(&self) -> Result<String> {
@@ -93,10 +106,10 @@ impl World {
         let hours = ((now - last).max(10) as f64 / 60.0).min(24.0);
         let mut lines = self.errand_reports(pid, pname)?;
         let Some(here) = self.entity_location(pid)? else { return Ok(None) };
-        // What the wider world did, as it reaches the town the player is in, and the scenario's
-        // own timeline (milestones and endings are checked here too, never shown).
+        // What the wider world did, as it reaches the town the player is in. The scenario's own
+        // timeline, milestones and endings move on in the turn pipeline under the Scenario Goals
+        // switch (Ai::resolve_turn), not here: tied to Events, they never moved with it off.
         lines.extend(self.local_news(here)?);
-        lines.extend(self.advance_scenario()?);
         let kind = self.location_kind(here)?;
         if self.outdoors(here)? {
             if let Some(w) = self.step_weather(referee)? {
@@ -312,6 +325,25 @@ impl World {
 mod tests {
     use super::*;
     use crate::world::knowledge::FactIn;
+
+    #[test]
+    fn the_scenario_has_its_own_switch_and_its_lines_join_the_event_note() {
+        assert_eq!(with_event_lines(vec![], None), None);
+        assert_eq!(with_event_lines(vec![], Some("<event>\nRain.\n</event>".into())).as_deref(), Some("<event>\nRain.\n</event>"));
+        assert_eq!(with_event_lines(vec!["The bells ring.".into()], None).as_deref(), Some("<event>\nThe bells ring.\n</event>"));
+        assert_eq!(
+            with_event_lines(vec!["The bells ring.".into()], Some("<event>\nRain.\n</event>".into())).as_deref(),
+            Some("<event>\nThe bells ring.\nRain.\n</event>")
+        );
+        // Events alone never moves a scenario on: that's the Scenario Goals switch's (Ai::resolve_turn).
+        let mut w = World::in_memory().unwrap();
+        let p = w.ensure_player("Wren", "Ashford").unwrap();
+        w.set_turn("m1", "").unwrap();
+        w.set_meta("scenario", "{\"milestones\":[],\"endings\":[],\"timeline\":[{\"day\":1,\"hour\":0,\"what\":\"The bells ring.\",\"place\":\"\"}]}").unwrap();
+        let note = w.turn_events(&mut Referee::seeded(1), p, "Wren").unwrap().unwrap_or_default();
+        assert!(!note.contains("The bells ring."), "{note}");
+        assert_eq!(w.advance_scenario().unwrap(), vec!["The bells ring.".to_string()]);
+    }
 
     #[test]
     fn the_law_comes_for_the_wanted_and_weather_moves_on() {

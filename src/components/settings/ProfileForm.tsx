@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Chips } from "@/components/common/Chips";
-import { Input } from "@/components/common/Field";
+import { Input, Toggle } from "@/components/common/Field";
 import { Segmented } from "@/components/common/Segmented";
 import { PRONOUNS, usePrefs } from "@/lib/prefs";
 
@@ -104,6 +104,10 @@ export function StoryForm({ color }: { color: string }) {
             { id: "long", label: "Long", color },
           ]}
         />
+      </Question>
+
+      <Question label="Show Changes">
+        <Toggle label="Show Changes" checked={prefs.changeNotices} onChange={(changeNotices) => setPrefs({ changeNotices })} />
       </Question>
     </>
   );

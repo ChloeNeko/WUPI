@@ -1,8 +1,7 @@
-import { useState } from "react";
 import { EditorShell } from "@/components/cards/EditorShell";
 import { Field, Input, Textarea } from "@/components/common/Field";
 import { PLAYER_META, type PlayerCard } from "@/lib/cards";
-import { useLibrary } from "@/lib/library";
+import { useEditing, useLibrary } from "@/lib/library";
 
 interface PlayerEditorProps {
   initial: PlayerCard;
@@ -11,9 +10,9 @@ interface PlayerEditorProps {
 }
 
 export function PlayerEditor({ initial, isNew, onClose }: PlayerEditorProps) {
-  const { savePlayer, deletePlayer } = useLibrary();
-  const [player, setPlayer] = useState<PlayerCard>(initial);
-  const patch = (p: Partial<PlayerCard>) => setPlayer((c) => ({ ...c, ...p }));
+  const { players, savePlayer, deletePlayer } = useLibrary();
+  const [editing, patch] = useEditing(initial, isNew, players, onClose);
+  const player = editing ?? initial;
 
   return (
     <EditorShell

@@ -43,5 +43,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
+# Panics unwind (the default): one in a background job ends that job, not WUPI, and the locks it
+# held recover (ai::lock). Aborting would close the app on any of them.
 strip = true

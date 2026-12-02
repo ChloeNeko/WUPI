@@ -53,7 +53,7 @@ use crate::world::minds;
 use crate::world::referee::Referee;
 use crate::world::resolve::{Intent, Kind};
 use crate::world::speech;
-use crate::world::undo::{Fate, Live};
+use crate::world::undo::{Fate, Live, TrackedChanges};
 use crate::world::World;
 use engine::{Engine, Paths, SLOT_BUILDER, SLOT_MISC, SLOT_NARRATOR};
 use compose::{StoryIn, BOS, MODEL_OPEN};
@@ -212,6 +212,8 @@ pub struct Ai {
     directors: StdMutex<HashMap<String, String>>,
     /// Whether the interpreter's fixed instructions are already processed into its slot.
     interpreter_warm: std::sync::atomic::AtomicBool,
+    /// Which start of the narrator server slot0 and interpreter_warm describe (Server::relaunches).
+    slot0_launch: std::sync::atomic::AtomicU64,
     /// Who gets the GPU when.
     gpu: queue::Gpu,
     /// Places queued to be built ahead of the player, so each is only queued once.
@@ -277,7 +279,7 @@ fn load_bans(p: &Paths) -> Vec<u32> {
     match gguf::read_tokens(&p.narrator_model) {
         Ok(tokens) => {
             let ids = gguf::banned_token_ids(&tokens);
-            story::write_atomic(&cache, &serde_json::to_string(&ids).unwrap_or_default());
+            let _ = story::write_atomic(&cache, &serde_json::to_string(&ids).unwrap_or_default());
             ids
         }
         Err(e) => {
@@ -383,6 +385,7 @@ impl Ai {
             dead: StdMutex::new(std::collections::HashSet::new()),
             directors: StdMutex::new(HashMap::new()),
             interpreter_warm: std::sync::atomic::AtomicBool::new(false),
+            slot0_launch: std::sync::atomic::AtomicU64::new(0),
             gpu: queue::Gpu::new(),
             queued: StdMutex::new(std::collections::HashSet::new()),
             building: StdMutex::new(HashMap::new()),
@@ -678,6 +681,13 @@ impl Ai {
     /// Makes sure the narrator slot holds this story's cache: saves whoever was there, restores
     /// this story's saved cache if there is one.
     async fn claim_slot(&self, slot: &mut Option<String>, chat: &str) {
+        // The server was started over after a crash: its slots are empty, whatever slot0 says,
+        // so this story's saved cache is restored rather than taken as already there.
+        let launch = self.engine.narrator.relaunches();
+        if self.slot0_launch.swap(launch, std::sync::atomic::Ordering::SeqCst) != launch {
+            *slot = None;
+            self.interpreter_warm.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
         if slot.as_deref() == Some(chat) {
             return;
         }
@@ -753,7 +763,8 @@ impl Ai {
     }
 
     /// Stores the newest finished turn (player message plus narrator reply) in memory, and
-    /// forgets turns whose messages were deleted. Skips itself if the story moved on meanwhile.
+    /// forgets turns whose messages were deleted (only from a current snapshot; the turn itself is
+    /// stored even if the player has already sent their next message).
     /// The turn is kept as short passages (the player's part first, labeled with their name),
     /// each searchable by keyword and by meaning, tagged with when and where it happened.
     async fn index_turn(&self, s: &StoryIn, seq: u64) -> Result<(), String> {
@@ -761,23 +772,36 @@ impl Ai {
         let name = compose::clean(&s.player.name);
         let player = s.history.iter().rev().nth(1).filter(|m| m.role == "player" && !m.afterword).map(|p| compose::clean(&p.text));
         let parts = memory::passages(player.as_deref().map(|t| (name.as_str(), t)), &compose::clean(&reply.text));
-        let vecs = if parts.is_empty() { Vec::new() } else { retry3("memory embedding", || self.embed(&parts, false)).await? };
-        if !self.is_current(&s.chat_id, seq) {
-            return Ok(());
-        }
         let world = self.world(&s.chat_id)?;
+        // Where it happened, read now: this runs right after the prewarm, before the next turn
+        // can move the player, while the embedding below may take a moment.
+        let here = {
+            let w = lock(&world);
+            match w.player()? {
+                Some(p) => w.entity_location(p)?,
+                None => None,
+            }
+        };
+        let vecs = if parts.is_empty() { Vec::new() } else { retry3("memory embedding", || self.embed(&parts, false)).await? };
         let parts: Vec<(String, Option<Vec<f32>>)> = parts.into_iter().zip(vecs.into_iter().map(Some)).collect();
+        // The turn is stored even when the player has sent another message meanwhile: it's keyed
+        // by this reply's id, so it's right whatever came after. Only the sweep of deleted turns
+        // waits for a current snapshot, since an older one could name a newer message as gone.
+        let current = self.is_current(&s.chat_id, seq);
         let alive: std::collections::HashSet<&str> = s.history.iter().map(|m| m.id.as_str()).collect();
         retry_busy(|| {
             let w = lock(&world);
-            let here = match w.player()? {
-                Some(p) => w.entity_location(p)?,
-                None => None,
-            };
+            // A newer sync may already have stored another version of this message (the player
+            // cycled versions): an older snapshot never writes over it.
+            if !current && w.memory_turns("turn")?.iter().any(|t| t == &reply.id) {
+                return Ok(());
+            }
             w.remember_turn(&reply.id, &parts, here)?;
-            for t in w.memory_turns("turn")? {
-                if !alive.contains(t.as_str()) {
-                    w.forget_turn(&t)?;
+            if current {
+                for t in w.memory_turns("turn")? {
+                    if !alive.contains(t.as_str()) {
+                        w.forget_turn(&t)?;
+                    }
                 }
             }
             Ok(())
@@ -1792,6 +1816,17 @@ impl Ai {
             w.set_turn("", "")?;
             r?
         };
+        // The scenario moves on: milestones reached (each a checkpoint), an ending reached (told
+        // by ending_note below), timeline entries come due. Its own switch, Events or not.
+        let scenario_lines = if !sys.scenario {
+            Vec::new()
+        } else {
+            let mut w = lock(&world);
+            w.set_turn(&last.id, "")?;
+            let r = w.advance_scenario();
+            w.set_turn("", "")?;
+            r?
+        };
         // What comes to the player this turn: the law, grudges, wanderers, thieves, weather,
         // people back from errands (events.rs). Journaled under the turn like the rest.
         let event_note = if !sys.events {
@@ -1808,6 +1843,7 @@ impl Ai {
                 None => None,
             }
         };
+        let event_note = crate::world::events::with_event_lines(scenario_lines, event_note);
         // The time of day, when it moved on to a new part of the day.
         let time_note = if !sys.time {
             None
@@ -1845,26 +1881,39 @@ impl Ai {
     /// Rust checks them against the world, refusals go back with the reasons, up to three tries.
     /// A valid batch is applied under the message and its version, so undo and rerolls cover it.
     /// Does nothing until the tracker's instructions are written.
-    async fn track(&self, s: &StoryIn, seq: u64) -> Result<(), String> {
+    async fn track(&self, s: &StoryIn) -> Result<Option<TrackedChanges>, String> {
         if prompt::TRACKER.trim().is_empty() {
-            return Ok(());
+            return Ok(None);
         }
-        let Some(reply) = s.history.last().filter(|m| m.role == "narrator" && !m.epilogue && !m.afterword && !m.opening) else { return Ok(()) };
+        let Some(reply) = s.history.last().filter(|m| m.role == "narrator" && !m.epilogue && !m.afterword && !m.opening) else { return Ok(None) };
         let variant = story::variant(&reply.text);
         let marker = format!("tracked:{}", reply.id);
         let world = self.world(&s.chat_id)?;
-        let (view, schema) = {
+        let (seen, view, schema) = {
             let w = lock(&world);
             if w.meta(&marker)?.as_deref() == Some(variant.as_str()) {
-                return Ok(());
+                return Ok(None);
             }
             let view = w.tracker_view()?;
             // Until the player is somewhere in the world there's nothing to track against.
             if view.here.is_none() {
-                return Ok(());
+                return Ok(None);
             }
             // Ids in the answer are limited to the ones in this view.
-            (serde_json::to_string(&view).map_err(|e| e.to_string())?, crate::world::delta::schema_for(&view))
+            let json = serde_json::to_string(&view).map_err(|e| e.to_string())?;
+            let schema = crate::world::delta::schema_for(&view);
+            (view, json, schema)
+        };
+        // What an applied batch did, for the change notice, and where it sits in the journal, so
+        // the notice's Undo can take back exactly that batch (World::untrack). The span is kept
+        // outside the journal, like the notice itself.
+        let applied = |w: &crate::world::World, from: i64, deltas: &[crate::world::delta::Delta], rested: bool| -> Result<TrackedChanges, String> {
+            let to = w.journal_end()?;
+            w.set_meta(&format!("tracked_span:{}", reply.id), &format!("{from},{to},{variant}"))?;
+            // A rest this turn already moved the clock, so the passage's time wasn't added on top.
+            let shown: Vec<crate::world::delta::Delta> =
+                deltas.iter().filter(|d| !(rested && matches!(d, crate::world::delta::Delta::Time { .. } | crate::world::delta::Delta::Clock { .. }))).cloned().collect();
+            Ok(TrackedChanges { reply: reply.id.clone(), lines: crate::world::delta::notice_lines(&seen, &shown) })
         };
         let mut retry: Option<(String, String)> = None;
         let mut failed_calls = 0;
@@ -1888,10 +1937,15 @@ impl Ai {
                     r
                 }
                 Ok(deltas) => {
-                    if !self.is_current(&s.chat_id, seq) {
-                        return Ok(()); // the story moved on while we were thinking
-                    }
+                    // Applied even when the player has already sent their next message: that turn
+                    // waits for this prewarm to let go of the narrator slot, so nothing has moved
+                    // underneath us, and the changes are journaled under this reply's id and
+                    // version, so deleting or rerolling it later still takes them back. Dropping
+                    // them here (as this once did) lost every change of a reply the player
+                    // answered quickly, since only the newest reply is ever tracked.
                     let mut w = lock(&world);
+                    let rested = w.meta("rested")?.as_deref() == Some("1");
+                    let from = w.journal_end()?;
                     w.set_turn(&reply.id, &variant)?;
                     // Quotes are checked against the narration without its dialogue: a change
                     // quoting what someone said is refused.
@@ -1905,7 +1959,7 @@ impl Ai {
                     match result? {
                         Ok(n) => {
                             eprintln!("[ai] tracker applied {n} change(s){}", if deltas.is_empty() { String::new() } else { format!(": {}", deltas.iter().map(|d| d.label()).collect::<Vec<_>>().join("; ")) });
-                            return Ok(());
+                            return applied(&w, from, &deltas, rested).map(Some);
                         }
                         Err(r) => {
                             last = Some((deltas, r.iter().map(|x| x.index).collect()));
@@ -1933,34 +1987,39 @@ impl Ai {
         // It kept proposing something the world refuses. The changes it got right still happened
         // in the story (the hours that passed, the thing picked up), so those are kept and only
         // the refused ones are dropped, checked once more as a batch of their own.
-        if let Some((deltas, bad)) = last.filter(|_| self.is_current(&s.chat_id, seq)) {
+        if let Some((deltas, bad)) = last {
             let keep: Vec<crate::world::delta::Delta> = deltas.into_iter().enumerate().filter(|(i, _)| !bad.contains(i)).map(|(_, d)| d).collect();
             if !keep.is_empty() {
                 let mut w = lock(&world);
+                let rested = w.meta("rested")?.as_deref() == Some("1");
+                let from = w.journal_end()?;
                 w.set_turn(&reply.id, &variant)?;
                 let result = w.apply_deltas(&keep, &crate::world::speech::without(&reply.text)).and_then(|r| {
                     w.set_meta(&marker, &variant)?;
                     Ok(r)
                 });
                 w.set_turn("", "")?;
-                match result? {
-                    Ok(n) => eprintln!("[ai] tracker kept {n} change(s) and dropped {} the world refused: {}", bad.len(), keep.iter().map(|d| d.label()).collect::<Vec<_>>().join("; ")),
-                    Err(_) => eprintln!("[ai] tracker gave up on this turn; the world stays as it was"),
-                }
-                return Ok(());
+                return match result? {
+                    Ok(n) => {
+                        eprintln!("[ai] tracker kept {n} change(s) and dropped {} the world refused: {}", bad.len(), keep.iter().map(|d| d.label()).collect::<Vec<_>>().join("; "));
+                        applied(&w, from, &keep, rested).map(Some)
+                    }
+                    Err(_) => {
+                        eprintln!("[ai] tracker gave up on this turn; the world stays as it was");
+                        Ok(None)
+                    }
+                };
             }
         }
         // Nothing it proposed could stand. Nothing changes, the story carries on, and this
         // version isn't tracked again (deleting the message clears the mark).
         eprintln!("[ai] tracker gave up on this turn; the world stays as it was");
-        if self.is_current(&s.chat_id, seq) {
-            let mut w = lock(&world);
-            w.set_turn(&reply.id, &variant)?;
-            let marked = w.set_meta(&marker, &variant);
-            w.set_turn("", "")?;
-            marked?;
-        }
-        Ok(())
+        let mut w = lock(&world);
+        w.set_turn(&reply.id, &variant)?;
+        let marked = w.set_meta(&marker, &variant);
+        w.set_turn("", "")?;
+        marked?;
+        Ok(None)
     }
 
     /* NPC minds */
@@ -2684,9 +2743,9 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
     // answers once wedged a New Life for 15 minutes (playtest 3).
     let before = ai.player_at(&chat);
     let tracked = if !(world_on && sys.tracker) {
-        Ok(())
+        Ok(None)
     } else {
-        match tokio::time::timeout(PREP_LIMIT * 2, ai.track(&story, seq)).await {
+        match tokio::time::timeout(PREP_LIMIT * 2, ai.track(&story)).await {
             Ok(r) => r,
             Err(_) => Err("the tracker took too long".to_string()),
         }
@@ -2735,7 +2794,11 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
             Ok(Ok(())) => {}
         }
     }
-    let fate = if tracked.is_ok() { ai.fate(&chat).unwrap_or(fate) } else { fate };
+    let mut fate = if tracked.is_ok() { ai.fate(&chat).unwrap_or(fate) } else { fate };
+    // What the tracker just read, for the change notice and its Undo.
+    if let Ok(Some(c)) = &tracked {
+        fate.changes = Some(c.clone()).filter(|c| !c.lines.is_empty());
+    }
     drop(prep);
     drop(slot);
     // The places the player could walk into next get built while they read and type.
@@ -2770,6 +2833,35 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
         }
     });
     tracked.map(|_| fate)
+}
+
+/// The change notice's Undo: takes back what the tracker read from the newest reply (the batch
+/// `track` applied, by its journal span), and marks that reply as read so it isn't read again.
+/// Refused once the story has moved on past it. Waits for the narrator slot, so it never lands
+/// in the middle of a turn or a sync.
+#[tauri::command]
+pub async fn ai_untrack(ai: State<'_, AiState>, chat_id: String, reply: String) -> Result<Fate, String> {
+    let ai = ai.get()?;
+    let _slot = ai.slot0.lock().await;
+    let world = ai.world(&chat_id)?;
+    let mut w = lock(&world);
+    let span_key = format!("tracked_span:{reply}");
+    let span = w.meta(&span_key)?.filter(|s| !s.is_empty()).ok_or("there's nothing to take back for that reply")?;
+    let mut parts = span.splitn(3, ',');
+    let (Some(from), Some(to), Some(variant)) = (parts.next().and_then(|s| s.parse::<i64>().ok()), parts.next().and_then(|s| s.parse::<i64>().ok()), parts.next()) else {
+        return Err("the record of that change is unreadable".into());
+    };
+    let variant = variant.to_string();
+    if !w.untrack(&reply, from, to)? {
+        return Err("the story has moved on, so that can't be taken back now".into());
+    }
+    // Outside the journal: the reply stays read (it isn't read again on the next sync), and the
+    // span is spent.
+    w.set_turn("", "")?;
+    w.set_meta(&format!("tracked:{reply}"), &variant)?;
+    w.set_meta(&span_key, "")?;
+    eprintln!("[ai] the player took back what the tracker read from {reply}");
+    w.fate()
 }
 
 /// Dev builds only: pretends the player just died, with a checkpoint at the player message

@@ -9,7 +9,7 @@ use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -54,6 +54,8 @@ pub struct Server {
     child: Arc<Mutex<Option<Child>>>,
     /// Set when WUPI is shutting the server down on purpose, so it isn't restarted.
     stopping: Arc<AtomicBool>,
+    /// Counts the times it was started over after a crash: its slots start empty each time.
+    relaunches: Arc<AtomicU64>,
 }
 
 impl Server {
@@ -61,11 +63,17 @@ impl Server {
     #[cfg(test)]
     pub fn external(port: u16) -> Server {
         let (_tx, rx) = watch::channel(State::Ready);
-        Server { name: "external", port, state: rx, child: Arc::new(Mutex::new(None)), stopping: Arc::new(AtomicBool::new(true)) }
+        Server { name: "external", port, state: rx, child: Arc::new(Mutex::new(None)), stopping: Arc::new(AtomicBool::new(true)), relaunches: Arc::new(AtomicU64::new(0)) }
     }
 
     pub fn state(&self) -> State {
         self.state.borrow().clone()
+    }
+
+    /// How many times it was started over after a crash. Anything kept in its slots (a story's
+    /// cache, the interpreter's warmed instructions) went with the old process.
+    pub fn relaunches(&self) -> u64 {
+        self.relaunches.load(Ordering::SeqCst)
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -368,7 +376,8 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result
     let (tx, rx) = watch::channel(State::Starting);
     let child = Arc::new(Mutex::new(Some(child)));
     let stopping = Arc::new(AtomicBool::new(false));
-    let server = Server { name, port, state: rx, child: child.clone(), stopping: stopping.clone() };
+    let relaunches = Arc::new(AtomicU64::new(0));
+    let server = Server { name, port, state: rx, child: child.clone(), stopping: stopping.clone(), relaunches: relaunches.clone() };
     let health = server.url("/health");
     let exe = exe.to_path_buf();
     tauri::async_runtime::spawn(async move {
@@ -421,6 +430,7 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result
                         if let Ok(mut slot) = child.lock() {
                             *slot = Some(c);
                         }
+                        relaunches.fetch_add(1, Ordering::SeqCst);
                     }
                     Err(e) => {
                         let _ = tx.send(State::Failed(e));
