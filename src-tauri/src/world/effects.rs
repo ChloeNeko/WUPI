@@ -277,23 +277,44 @@ impl World {
             }
         }
         self.db.execute("DELETE FROM effects WHERE until IS NOT NULL AND until <= ?1", params![now]).map_err(err)?;
-        // Untended wounds go bad, a day at a time.
-        let days = (minutes / DAY).max(if minutes >= 12 * HOUR { 1 } else { 0 });
-        if days > 0 {
+        // Untended wounds go bad: every full day a wound has been left untended rolls once,
+        // however that day passed (one long step, a night's sleep, a journey's hour long legs or
+        // a scene's minutes). The time left untended so far is kept per body.
+        {
             let mut ids: Vec<i64> = player.into_iter().collect();
             ids.extend(self.party()?.iter().map(|m| m.id));
             for id in ids {
+                let key = format!("untended:{id}");
                 let (health, tended, alive): (i32, bool, bool) = self.db.query_row("SELECT health, tended, alive FROM entities WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?;
                 let infected: bool = self.db.query_row("SELECT COUNT(*) > 0 FROM effects WHERE entity_id = ?1 AND kind = 'infection'", params![id], |r| r.get(0)).map_err(err)?;
+                let kept = self.meta(&key)?;
                 if !alive || tended || infected || health >= 70 {
+                    // Tended, healed or already bad: the count starts over.
+                    if kept.is_some() {
+                        self.db.execute("DELETE FROM meta WHERE key = ?1", params![key]).map_err(err)?;
+                    }
                     continue;
                 }
+                let mut left = kept.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0) + minutes;
                 let p = (0.15 + 0.2 * (70 - health) as f64 / 70.0).min(0.5);
-                let chance = 1.0 - (1.0 - p).powi(days.min(30) as i32);
-                // Stable per wound and day, so the same stretch of time decides the same way.
-                let roll = stable_unit(&format!("infect:{id}:{}", now / DAY));
-                if roll < chance {
-                    self.add_effect(id, "a wound going bad", "infection", -1)?;
+                let mut went_bad = false;
+                let mut day = 0;
+                while left >= DAY && !went_bad {
+                    // Stable per wound and day, so the same stretch of time decides the same way.
+                    if stable_unit(&format!("infect:{id}:{}:{day}", now / DAY)) < p {
+                        self.add_effect(id, "a wound going bad", "infection", -1)?;
+                        went_bad = true;
+                    }
+                    left -= DAY;
+                    day += 1;
+                    if day >= 30 {
+                        left = left.min(DAY - 1);
+                    }
+                }
+                if went_bad {
+                    self.db.execute("DELETE FROM meta WHERE key = ?1", params![key]).map_err(err)?;
+                } else {
+                    self.set_meta(&key, &left.to_string())?;
                 }
             }
         }
@@ -389,6 +410,38 @@ mod tests {
         assert!(!w.effect_words(p).unwrap().contains(&"hungry".to_string()));
         let left: i64 = w.db.query_row("SELECT quantity FROM items WHERE name = 'trail rations'", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn a_wound_left_a_day_catches_infection_in_small_steps() {
+        let w = World::in_memory().unwrap();
+        let p = w.ensure_player("Wren", "Ashford").unwrap();
+        w.set_meta("survival", "off").unwrap();
+        let hurt = || w.db.execute("UPDATE entities SET health = 15, tended = 0 WHERE id = ?1", params![p]).unwrap();
+        let bad = || w.effect_words(p).unwrap().iter().any(|x| x.contains("going bad"));
+        hurt();
+        // Under a day, however it's cut up, rolls nothing yet and is remembered.
+        for _ in 0..23 {
+            w.advance(HOUR).unwrap();
+            hurt();
+        }
+        assert!(!bad());
+        assert_eq!(w.meta(&format!("untended:{p}")).unwrap().as_deref(), Some("1380"));
+        // Tending starts the count over.
+        w.db.execute("UPDATE entities SET tended = 1 WHERE id = ?1", params![p]).unwrap();
+        w.advance(10).unwrap();
+        assert_eq!(w.meta(&format!("untended:{p}")).unwrap(), None);
+        // Left untended for days in hour steps (a journey's legs), it goes bad.
+        hurt();
+        let mut hours = 0;
+        while !bad() && hours < 10 * 24 {
+            w.advance(HOUR).unwrap();
+            hurt();
+            hours += 1;
+        }
+        assert!(bad(), "never went bad in {hours} hours");
+        assert!(hours >= 24, "not before a full day: {hours}");
+        assert_eq!(w.meta(&format!("untended:{p}")).unwrap(), None);
     }
 
     #[test]

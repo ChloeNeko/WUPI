@@ -1040,6 +1040,35 @@ fn spot_kind(name: &str) -> &'static str {
     }
 }
 
+impl World {
+    /// The change notice's lines for a batch `apply_deltas` just applied, leaving out what was
+    /// accepted but changed nothing: time the turn's rest already passed (`rested`, as it was
+    /// before the batch), a feeling for someone with a mind (the Performer's to move), a walk
+    /// that didn't take the player anywhere.
+    pub fn notice_for(&self, view: &TrackerView, deltas: &[Delta], rested: bool) -> Result<Vec<String>> {
+        let moved = match self.player()? {
+            Some(p) => self.entity_location(p)? != view.here.as_ref().map(|h| h.0),
+            None => false,
+        };
+        let mut shown = Vec::new();
+        for d in deltas {
+            let applied = match d {
+                Delta::Time { .. } | Delta::Clock { .. } => !rested,
+                Delta::Attitude { who, .. } => match self.resolve(who)? {
+                    Some(id) => !self.is_minded(id)?,
+                    None => false,
+                },
+                Delta::Go { .. } => moved,
+                _ => true,
+            };
+            if applied {
+                shown.push(d.clone());
+            }
+        }
+        Ok(notice_lines(view, &shown))
+    }
+}
+
 /// What a batch of changes did, a line each, for the change notice on the play screen (Settings >
 /// Story > Show Changes). In the player's terms, from the view the tracker was shown: names,
 /// never ids, Title Case, and numbers only for time and money.

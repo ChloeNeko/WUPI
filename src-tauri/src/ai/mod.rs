@@ -1909,11 +1909,8 @@ impl Ai {
         // outside the journal, like the notice itself.
         let applied = |w: &crate::world::World, from: i64, deltas: &[crate::world::delta::Delta], rested: bool| -> Result<TrackedChanges, String> {
             let to = w.journal_end()?;
-            w.set_meta(&format!("tracked_span:{}", reply.id), &format!("{from},{to},{variant}"))?;
-            // A rest this turn already moved the clock, so the passage's time wasn't added on top.
-            let shown: Vec<crate::world::delta::Delta> =
-                deltas.iter().filter(|d| !(rested && matches!(d, crate::world::delta::Delta::Time { .. } | crate::world::delta::Delta::Clock { .. }))).cloned().collect();
-            Ok(TrackedChanges { reply: reply.id.clone(), lines: crate::world::delta::notice_lines(&seen, &shown) })
+            w.keep_tracked_span(&reply.id, &format!("{from},{to},{variant}"))?;
+            Ok(TrackedChanges { reply: reply.id.clone(), lines: w.notice_for(&seen, deltas, rested)? })
         };
         let mut retry: Option<(String, String)> = None;
         let mut failed_calls = 0;

@@ -83,11 +83,17 @@ pub fn span_minutes(words: &str, now: i64) -> Option<i64> {
     let said = |phrases: &[&str]| phrases.iter().any(|p| w.contains(p));
     let to_noon = said(&["rest of the morning"]) || (said(&["noon", "midday"]) && said(&["until", "till", "to the", "through to", "up to"]));
     if to_noon {
-        return until(12);
+        // Said after noon and before evening, that noon is gone: an hour, not a shift through
+        // the night to the next one.
+        return if (12 * clock::HOUR..18 * clock::HOUR).contains(&today) { Some(clock::HOUR) } else { until(12) };
     }
     if said(&["rest of the day", "rest of the afternoon", "until evening", "till evening", "until dark", "till dark", "until sundown", "till sundown", "until sunset", "till sunset", "until dusk", "till dusk"]) {
         // Already evening: the day is all but done.
         return if today >= 19 * clock::HOUR || today < 5 * clock::HOUR { Some(clock::HOUR) } else { until(19) };
+    }
+    // "The rest of the night" in broad day: there's none left.
+    if said(&["rest of the night"]) && (7 * clock::HOUR..17 * clock::HOUR).contains(&today) {
+        return Some(clock::HOUR);
     }
     if said(&["rest of the night", "until morning", "till morning"]) {
         return until(7);
@@ -118,22 +124,33 @@ pub fn span_minutes(words: &str, now: i64) -> Option<i64> {
     if w.contains("tonight") || w.contains("by nightfall") || w.contains("by evening") {
         return Some((20 * clock::HOUR - today).max(clock::HOUR));
     }
-    if w.contains("tomorrow") || w.contains("by morning") || w.contains("by dawn") || w.contains("until dawn") || w.contains("overnight") {
-        return Some((clock::DAY - today + 7 * clock::HOUR).rem_euclid(clock::DAY).max(clock::HOUR));
+    // Until the morning. A bare "tomorrow" says when, not how long ("I'll work tomorrow" is a
+    // working day tomorrow, morning_start), so it names no span.
+    if said(&["until tomorrow", "till tomorrow", "by tomorrow", "by morning", "by dawn", "until dawn", "till dawn", "overnight"]) {
+        return until(7);
     }
     None
 }
 
 /// Minutes to wait before work the words put in the morning ("the morning tide", "at first
-/// light", "tomorrow") when it's evening or night now; 0 otherwise, or when the work is meant to
-/// run through the night.
+/// light", "tomorrow") when it's evening or night now, or before work put "tomorrow" said in the
+/// day; 0 otherwise, or when the work is meant to run through the night.
 pub fn morning_start(words: &str, now: i64) -> i64 {
     let w = words.to_lowercase();
     let tod = now.rem_euclid(clock::DAY);
     let evening = tod >= 17 * clock::HOUR || tod < 4 * clock::HOUR;
     let morning = ["morning", "dawn", "first light", "tomorrow", "daybreak", "sunrise", "at six", "early tide"].iter().any(|p| w.contains(p));
-    let through = ["until morning", "till morning", "until dawn", "till dawn", "through the night", "overnight", "all night", "tonight", "night shift"].iter().any(|p| w.contains(p));
-    if evening && morning && !through { (6 * clock::HOUR - tod).rem_euclid(clock::DAY) } else { 0 }
+    let through = ["until morning", "till morning", "until dawn", "till dawn", "until tomorrow", "till tomorrow", "through the night", "overnight", "all night", "tonight", "night shift"].iter().any(|p| w.contains(p));
+    if through {
+        0
+    } else if evening && morning {
+        (6 * clock::HOUR - tod).rem_euclid(clock::DAY)
+    } else if w.contains("tomorrow") {
+        // Said in the day: first light the day after.
+        clock::DAY + 6 * clock::HOUR - tod
+    } else {
+        0
+    }
 }
 
 impl World {
@@ -142,10 +159,21 @@ impl World {
         if wait <= 0 {
             return Ok(Vec::new());
         }
+        // Asked in the day for work tomorrow: the rest of the day passes awake, and only the night
+        // is slept.
+        let tod = self.now()?.rem_euclid(clock::DAY);
+        let awake = if (6 * clock::HOUR..21 * clock::HOUR).contains(&tod) { (21 * clock::HOUR - tod).min(wait) } else { 0 };
+        if awake > 0 {
+            self.advance(awake)?;
+        }
         self.set_resting("sleep")?;
-        let t = self.advance(wait)?;
+        let t = self.advance(wait - awake)?;
         self.set_resting("")?;
-        Ok(vec![format!("{pname} turns in and is up for work at {}.", clock::describe(t))])
+        Ok(vec![if awake > 0 {
+            format!("{pname} sees out the day, turns in and is up for work at {}.", clock::describe(t))
+        } else {
+            format!("{pname} turns in and is up for work at {}.", clock::describe(t))
+        }])
     }
 
     /// Someone's rank at a skill, counting their trade: a smith is at least skilled at smithing
@@ -371,6 +399,41 @@ mod tests {
         assert_eq!(span_minutes("for the rest of the day", 9 * clock::HOUR), Some(10 * clock::HOUR));
         assert_eq!(span_minutes("the rest of the day", 21 * clock::HOUR), Some(clock::HOUR), "said at night, the day is done");
         assert_eq!(span_minutes("until dark", 15 * clock::HOUR), Some(4 * clock::HOUR));
+    }
+
+    #[test]
+    fn work_spans_are_read_against_when_the_work_starts() {
+        let h = clock::HOUR;
+        // (words, said at, wait before starting, minutes worked)
+        for (words, at, wait, span) in [
+            // At 19:00, tomorrow's morning tide: sleep to 06:00, then a working day, not one hour.
+            ("work the morning tide tomorrow", 19 * h, 11 * h, None),
+            // At 10:00, tomorrow: first light the day after, then a working day, not 14 hours now.
+            ("I'll work tomorrow", 10 * h, 20 * h, None),
+            ("work tomorrow for 6 hours", 10 * h, 20 * h, Some(6 * h)),
+            // Noon already gone: an hour, not a shift through the night.
+            ("work until noon", 13 * h, 0, Some(h)),
+            ("work until noon", 23 * h, 0, Some(13 * h)),
+            ("work until noon", 8 * h, 0, Some(4 * h)),
+            // The rest of a night that's over: an hour. Said at night: until morning.
+            ("work the rest of the night", 9 * h, 0, Some(h)),
+            ("work the rest of the night", 22 * h, 0, Some(9 * h)),
+            // Until morning, said in the afternoon, runs until morning.
+            ("work until morning", 15 * h, 0, Some(16 * h)),
+            ("guard the gate until tomorrow", 20 * h, 0, Some(11 * h)),
+        ] {
+            assert_eq!(morning_start(words, at), wait, "{words} at {at}");
+            assert_eq!(span_minutes(words, at + wait), span, "{words} at {at}");
+        }
+    }
+
+    #[test]
+    fn work_for_tomorrow_asked_in_the_day_sleeps_only_the_night() {
+        let w = World::in_memory().unwrap();
+        w.set_now(10 * clock::HOUR).unwrap();
+        let lines = w.wait_for_morning("Wren", morning_start("work tomorrow", w.now().unwrap())).unwrap();
+        assert_eq!(w.now().unwrap(), clock::DAY + 6 * clock::HOUR);
+        assert!(lines[0].starts_with("Wren sees out the day, turns in"), "{lines:?}");
     }
 
     #[test]

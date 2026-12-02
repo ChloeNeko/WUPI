@@ -191,6 +191,10 @@ impl World {
     /// The way between two places. Two places are joined once: a second way between the same
     /// two (a journey's leg laid over a street the Cartographer already made) is the same way.
     pub fn add_route(&self, a: i64, b: i64, terrain: &str, km: f64, danger: i32) -> Result<i64> {
+        // A way from a place to itself goes nowhere; callers check before asking for one.
+        if a == b {
+            return Err("a way from a place to itself".into());
+        }
         let existing: Option<i64> = self
             .db
             .query_row(

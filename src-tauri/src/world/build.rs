@@ -231,6 +231,26 @@ pub(crate) fn place_words(name: &str) -> (std::collections::BTreeSet<String>, st
     (rest.into_iter().collect(), kinds.into_iter().collect())
 }
 
+/// A name every building can have a place by ("the Cellar", "Back Room", "the Kitchen"): it
+/// names a part of somewhere, so it's only the same place as one close by.
+pub(crate) fn room_like(name: &str) -> bool {
+    const ROOMS: &[&str] = &[
+        "cellar", "kitchen", "loft", "hayloft", "attic", "back", "front", "room", "common", "storeroom", "store", "pantry", "larder", "scullery", "courtyard", "yard",
+        "garden", "upstair", "downstair", "basement", "vault", "chamber", "study", "bedroom", "parlor", "parlour", "taproom", "tap", "privy", "landing", "corridor",
+        "hallway", "hall", "stairwell", "stair", "balcony", "roof", "rooftop", "washroom", "bunkroom", "dormitory", "gallery", "cloister", "undercroft", "crypt",
+        "cell", "office", "upper", "lower", "main", "private", "guest", "servant", "quarter", "floor", "ground", "first", "second", "top",
+    ];
+    let words: Vec<String> = simplify(name).split(' ').filter(|w| !w.is_empty() && !["the", "a", "an", "of", "s"].contains(w)).map(|w| w.trim_end_matches('s').to_string()).collect();
+    !words.is_empty() && words.iter().all(|w| ROOMS.contains(&w.as_str()))
+}
+
+/// Whether a name that find_location reads as `place` is a part of it rather than the place in
+/// other words: "The Saltery Yard" of The Saltery is (it adds a kind of place), "the old
+/// Saltery" isn't.
+fn names_a_part(name: &str, place: &str) -> bool {
+    place_words(name).1 != place_words(place).1
+}
+
 /// Everyday tools and sticks people fight with when they have to.
 fn improvised(name: &str) -> bool {
     const TOOLS: [&str; 24] = [
@@ -1076,23 +1096,29 @@ impl World {
             return Ok(Some(*id));
         }
         // The same place in other words: "the old Saltery" is The Saltery, "Sarn River" is The
-        // River Sarn, "Mother Ock's Cookshop" is Mother Ock's. Only when exactly one place fits,
-        // and never on the generic words alone ("the market" isn't the Fish Market).
+        // River Sarn, "Mother Ock's Cookshop" is Mother Ock's. Only when exactly one place fits
+        // (or one of several is named as the same kind of place), and never on the generic words
+        // alone ("the market" isn't the Fish Market).
         let (mine, kinds) = place_words(name);
         if mine.is_empty() {
             return Ok(None);
         }
         // What kind of place it is may be left out, but can't differ: the North Gate is not the
         // North Stair.
-        let fits: Vec<i64> = rows
+        let fits: Vec<(i64, bool)> = rows
             .iter()
-            .filter(|(_, n)| {
+            .filter_map(|(id, n)| {
                 let (theirs, their_kinds) = place_words(n);
-                theirs == mine && (kinds.is_subset(&their_kinds) || their_kinds.is_subset(&kinds))
+                (theirs == mine && (kinds.is_subset(&their_kinds) || their_kinds.is_subset(&kinds))).then_some((*id, their_kinds == kinds))
             })
-            .map(|(id, _)| *id)
             .collect();
-        Ok(if fits.len() == 1 { Some(fits[0]) } else { None })
+        if fits.len() == 1 {
+            return Ok(Some(fits[0].0));
+        }
+        // Several could be meant ("the old Saltery" fits The Saltery and The Saltery Yard): the
+        // one named as the same kind of place, if just one is.
+        let same: Vec<i64> = fits.iter().filter(|f| f.1).map(|f| f.0).collect();
+        Ok(if same.len() == 1 { Some(same[0]) } else { None })
     }
 
     fn set_place(&self, id: i64, summary: &str, light: &str) -> Result<()> {
@@ -1169,6 +1195,28 @@ impl World {
             .map_err(err)?;
         let rows = stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    /// A known place by this name that the words can mean from `here`. A room's name ("the
+    /// Cellar") only means one right by: joined to here, or to a place joined to here (the inn's
+    /// kitchen and its common room share one cellar; the smithy down the street has its own).
+    /// Any other name means the place with that name wherever it is (find_location), for the
+    /// caller to judge whether it's near enough.
+    pub fn place_meant_from(&self, here: i64, name: &str) -> Result<Option<i64>> {
+        if !room_like(name) {
+            return self.find_location(name);
+        }
+        let want = simplify(name);
+        let first = self.neighbors(here)?;
+        if let Some((id, _)) = first.iter().find(|(id, n)| *id != here && simplify(n) == want) {
+            return Ok(Some(*id));
+        }
+        for (next, _) in &first {
+            if let Some((id, _)) = self.neighbors(*next)?.iter().find(|(id, n)| *id != here && simplify(n) == want) {
+                return Ok(Some(*id));
+            }
+        }
+        Ok(None)
     }
 
     /// Places the player knows a way to from here that haven't been filled in yet.
@@ -1415,8 +1463,10 @@ impl World {
             }
             names.push(key);
             // A way to somewhere the world already has joins up with it, if it's in this town;
-            // a namesake in another town is somewhere else.
-            let known = match self.find_location(&e.name)? {
+            // a namesake in another town is somewhere else. A room's name only means a place
+            // right by, and a name that comes back as this very place is it in other words or a
+            // part of it of its own (see apply_build).
+            let known = match self.place_meant_from(place, &e.name)? {
                 Some(there) if there != place && !self.same_town(place, there)? && self.town_of(place)?.is_some() => None,
                 other => other,
             };
@@ -1426,8 +1476,8 @@ impl World {
                     let r = self.add_route(place, there, terrain, km, 0)?;
                     self.learn("route", r, KNOWN)?;
                 }
-                Some(_) => {}
-                None => {
+                Some(_) if !names_a_part(&e.name, &self.location_name(place)?) => {}
+                _ => {
                     self.add_stub(place, Some(area), e, danger)?;
                 }
             }
@@ -1475,13 +1525,20 @@ impl World {
             // it's really next door. Somewhere in another town or out on the road is reached by
             // travel, the long way: a doorway from Ostermill's square onto the Tow Road once
             // made the four hour walk home take half an hour (playtest 3).
-            if let Some(existing) = self.find_location(&e.name)? {
-                if self.same_town(loc, existing)? {
-                    let (terrain, km) = way_terrain(pick(&WAYS, &e.way, "path"));
-                    self.add_route(loc, existing, terrain, km, 0)?;
+            // A name that comes back as this very place is never a way from here to here: "the
+            // old Saltery" is this place in other words, "The Saltery Yard" a part of it of its
+            // own. A room's name is only a place right by (place_meant_from).
+            match self.place_meant_from(loc, &e.name)? {
+                Some(existing) if existing != loc => {
+                    if self.same_town(loc, existing)? {
+                        let (terrain, km) = way_terrain(pick(&WAYS, &e.way, "path"));
+                        self.add_route(loc, existing, terrain, km, 0)?;
+                    }
                 }
-            } else {
-                self.add_stub(loc, parent.or(Some(loc)), e, danger)?;
+                Some(_) if !names_a_part(&e.name, &self.location_name(loc)?) => {}
+                _ => {
+                    self.add_stub(loc, parent.or(Some(loc)), e, danger)?;
+                }
             }
             names.push(key);
             added += 1;
@@ -1724,7 +1781,14 @@ impl World {
             return Ok(None);
         }
         let tx = self.tx()?;
-        let spot = match self.find_location(&n)? {
+        // Only a place in this town (or right by, for a room's name) is a short walk away: a
+        // known place of that name somewhere else gets no 300 m road from here; a spot by that
+        // name is made here instead.
+        let known = match self.place_meant_from(here, &n)? {
+            Some(id) if id == here || self.same_town(here, id)? => Some(id),
+            _ => None,
+        };
+        let spot = match known {
             Some(id) => id,
             None => {
                 let parent = match self.town_of(here)? {
@@ -1989,6 +2053,75 @@ mod tests {
         };
         assert!(names.contains(&"ledger".to_string()), "the place's own things stay: {names:?}");
         assert!(!names.iter().any(|n| n.contains("Letter") || n.contains("Knife") || n.contains("Coins")), "{names:?}");
+    }
+
+    fn built_with_exits(w: &World, loc: i64, exits: &[&str]) {
+        let budget = Budget { people_max: 0, hostiles: 0, hostile_tier: 1, items_max: 0, features_max: 0, exits_min: 0, exits_max: 4, hidden: 0 };
+        let exits: Vec<serde_json::Value> = exits.iter().map(|n| json!({ "name": n, "kind": "room", "way": "door", "summary": "", "hidden": 0 })).collect();
+        let b: BuildIn = serde_json::from_value(json!({ "place": { "light": "dim", "summary": "" }, "exits": exits, "people": [], "items": [], "features": [] })).unwrap();
+        w.db.execute("UPDATE locations SET built = 0 WHERE id = ?1", params![loc]).unwrap();
+        assert!(w.apply_build(&mut Referee::seeded(1), loc, &b, &budget).unwrap());
+    }
+
+    fn joined_to(w: &World, loc: i64, name: &str) -> Vec<i64> {
+        w.neighbors(loc).unwrap().into_iter().filter(|(_, n)| n == name).map(|(id, _)| id).collect()
+    }
+
+    #[test]
+    fn a_place_is_never_joined_to_itself() {
+        let w = World::in_memory().unwrap();
+        let p = w.add_entity("player", "Wren", None, 2).unwrap();
+        let place = w.apply_start(&mut Referee::seeded(3), p, &start()).unwrap();
+        let town = w.town_of(place).unwrap();
+        let saltery = w.add_location(town, "building", "The Saltery", 0, "story").unwrap();
+        built_with_exits(&w, saltery, &["The Saltery Yard", "the old Saltery"]);
+        assert!(joined_to(&w, saltery, "the old Saltery").is_empty(), "the place itself in other words is no place of its own");
+        let selfish: i64 = w.db.query_row("SELECT COUNT(*) FROM routes WHERE a = b", [], |r| r.get(0)).unwrap();
+        assert_eq!(selfish, 0);
+        let yard = joined_to(&w, saltery, "The Saltery Yard");
+        assert_eq!(yard.len(), 1, "the yard is a place of its own");
+        assert_ne!(yard[0], saltery);
+        assert!(w.add_route(saltery, saltery, "door", 0.01, 0).is_err());
+    }
+
+    #[test]
+    fn a_rooms_name_is_only_the_room_close_by() {
+        let w = World::in_memory().unwrap();
+        let p = w.add_entity("player", "Wren", None, 2).unwrap();
+        let inn = w.apply_start(&mut Referee::seeded(3), p, &start()).unwrap();
+        let town = w.town_of(inn).unwrap();
+        // The opening gave the inn a cellar.
+        let cellar = joined_to(&w, inn, "Cellar")[0];
+        // The inn's kitchen, off its common room, shares the inn's cellar.
+        let kitchen = w.add_location(Some(inn), "room", "Kitchen", 0, "story").unwrap();
+        w.add_route(inn, kitchen, "door", 0.01, 0).unwrap();
+        built_with_exits(&w, kitchen, &["the cellar"]);
+        assert_eq!(joined_to(&w, kitchen, "Cellar"), vec![cellar]);
+        // The smithy down the street has a cellar of its own.
+        let street = w.find_location("Harbor Street").unwrap().unwrap();
+        let smithy = w.add_location(town, "building", "Hobb's Smithy", 0, "story").unwrap();
+        w.add_route(street, smithy, "door", 0.01, 0).unwrap();
+        built_with_exits(&w, smithy, &["Cellar"]);
+        let own = joined_to(&w, smithy, "Cellar");
+        assert_eq!(own.len(), 1);
+        assert_ne!(own[0], cellar, "never the inn's");
+        assert!(room_like("the Back Room") && room_like("Servants' Quarters") && !room_like("Harbor Street") && !room_like("The Saltery Yard"));
+    }
+
+    #[test]
+    fn a_spot_nearby_is_never_a_road_into_another_town() {
+        let w = World::in_memory().unwrap();
+        let p = w.add_entity("player", "Wren", None, 2).unwrap();
+        let place = w.apply_start(&mut Referee::seeded(3), p, &start()).unwrap();
+        let town = w.town_of(place).unwrap();
+        let fenford = w.add_location(None, "settlement", "Fenford", 2, "story").unwrap();
+        let theirs = w.add_location(Some(fenford), "building", "The Weigh House", 0, "story").unwrap();
+        let j: JourneyIn = serde_json::from_value(json!({ "exists": true, "nearby": true, "name": "The Weigh House", "kind": "building", "summary": "Scales and clerks." })).unwrap();
+        let spot = w.apply_nearby(place, &j).unwrap().unwrap();
+        assert_ne!(spot, theirs);
+        assert_eq!(w.town_of(spot).unwrap(), town);
+        assert_eq!(w.km_between(place, theirs).unwrap(), None, "no 300 m road to Fenford");
+        assert_eq!(w.km_between(place, spot).unwrap(), Some(0.3));
     }
 
     #[test]

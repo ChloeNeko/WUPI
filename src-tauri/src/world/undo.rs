@@ -365,6 +365,15 @@ impl World {
             .map_err(err)
     }
 
+    /// Keeps where the batch the tracker read from a reply sits in the journal ("from,to,variant"),
+    /// for the change notice's Undo. Kept outside the journal (call with no turn set), and only
+    /// for the newest reply, the only one whose reading can still be taken back.
+    pub fn keep_tracked_span(&self, reply: &str, span: &str) -> Result<()> {
+        let key = format!("tracked_span:{reply}");
+        self.db.execute("DELETE FROM meta WHERE key LIKE 'tracked_span:%' AND key != ?1", params![key]).map_err(err)?;
+        self.set_meta(&key, span)
+    }
+
     /// The newest journal entry's position, 0 when the journal is empty. Taken before and after a
     /// batch of changes, it marks which entries that batch wrote (`untrack`).
     pub fn journal_end(&self) -> Result<i64> {

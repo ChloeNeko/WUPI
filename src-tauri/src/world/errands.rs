@@ -527,16 +527,31 @@ impl World {
     /// someone off on a task, paid by the job, done as a favor, or on the player's say so.
     #[allow(clippy::too_many_arguments)]
     pub fn hire_or_send(&self, referee: &mut Referee, key: &str, pid: i64, pname: &str, b: &super::resolve::Body, here: i64, kind: &str, words: &str, item: Option<i64>, ability: f64) -> Result<Vec<String>> {
-        let task = errand_kind(words);
-        let staffing = kind == "hire"
-            && self.holding_here(here, pid)?.is_some()
-            && (task.is_none() || super::words::any(words, &["work at", "work in", "work for my", "my", "staff", "run", "manage", "serve", "cook", "tend bar", "behind the bar", "counter"]));
-        if staffing {
-            let h = self.holding_here(here, pid)?.unwrap_or(0);
+        // "Run an errand" names no kind of task, but it is one.
+        let task = errand_kind(words).or_else(|| super::words::any(words, &["errand", "errands"]).then_some("other"));
+        // Hired where the player owns or rents something: staff for it, unless the words name an
+        // errand ("hire Pell to deliver my letter" is a delivery, even standing in their own
+        // stall). An errand is still staffing when the words plainly take them on at the place,
+        // or set them to guard it by name or kind ("guard my stall").
+        let holding = if kind == "hire" { self.holding_here(here, pid)? } else { None };
+        // Hired to come along (a bodyguard, a guide) is joining, not an errand or a post.
+        let joining = super::words::any(words, &["bodyguard", "come with", "come along", "travel with", "join", "escort me", "guide", "porter", "sellsword", "mercenary", "protect me", "guard me", "with me"]);
+        let staffing = match (holding, task) {
+            (None, _) => false,
+            (Some(_), None) => !joining,
+            (Some(h), Some(task)) => {
+                let named = {
+                    let (business, _) = self.business_kind_of(h)?;
+                    let name = super::build::simplify(&self.holding_name(h)?);
+                    super::words::any(words, &[business]) || (!name.is_empty() && super::build::simplify(words).contains(&name))
+                };
+                super::words::any(words, &["work at", "work in", "work for my", "staff", "manage", "behind the bar", "behind the counter", "tend bar", "tend the bar", "serve customers", "wait tables"])
+                    || (task == "guard" && named)
+            }
+        };
+        if let (true, Some(h)) = (staffing, holding) {
             return Ok(vec![self.hire_staff(referee, key, pid, pname, b, h, words)?]);
         }
-        // Hired to come along (a bodyguard, a guide) is joining, not an errand.
-        let joining = super::words::any(words, &["bodyguard", "come with", "come along", "travel with", "join", "escort me", "guide", "porter", "sellsword", "mercenary", "protect me", "guard me", "with me"]);
         let task = if kind == "hire" && joining { None } else { task };
         let Some(task) = task.or(if kind == "send" { Some("other") } else { None }) else {
             return Ok(vec![self.hire_member(referee, key, pid, pname, b, here, words)?]);
@@ -651,6 +666,40 @@ mod tests {
         let monk = w.add_entity("npc", "Scavenger and former monk", None, 2).unwrap();
         w.learn("entity", monk, "known").unwrap();
         assert_eq!(w.person_named_in("fetch my oilskins from the loft and bring them back", &[]).unwrap(), None);
+    }
+
+    #[test]
+    fn hiring_someone_to_deliver_my_letter_is_an_errand_even_when_i_own_a_stall() {
+        let (w, p, here, ..) = setup();
+        w.add_holding("stall", "Wren's Fish Stall", Some(here), Some(p), 4_000, 0, 0).unwrap();
+        w.transfer(crate::world::economy::WORLD_ACCOUNT, w.purse(p).unwrap(), 100_000, "savings").unwrap();
+        let jobs = |w: &World| -> i64 { w.db.query_row("SELECT COUNT(*) FROM jobs", [], |r| r.get(0)).unwrap() };
+        let errands = |w: &World| -> i64 { w.db.query_row("SELECT COUNT(*) FROM errands", [], |r| r.get(0)).unwrap() };
+        for (i, words) in ["deliver my letter to the Old Mill", "fetch my oilskins from the loft", "run an errand to the Old Mill"].into_iter().enumerate() {
+            let lad = w.add_entity("npc", &format!("Lad {i}"), Some(here), 2).unwrap();
+            w.db.execute("INSERT INTO npc_minds (entity_id, trust) VALUES (?1, 5)", params![lad]).unwrap();
+            let b = w.body(lad).unwrap();
+            let lines = w.hire_or_send(&mut Referee::seeded(1), &format!("a{i}"), p, "Wren", &b, here, "hire", words, None, 6.0).unwrap();
+            assert_eq!(jobs(&w), 0, "{words}: {lines:?}");
+            assert!(!lines.iter().any(|l| l.contains("Fish Stall")), "{words}: {lines:?}");
+        }
+        assert!(errands(&w) >= 1, "sent on their errands");
+        // Guarding the stall itself, or working at it, is a post there.
+        for (i, words) in ["guard my stall overnight", "work at the stall and deliver the fish to buyers"].into_iter().enumerate() {
+            let hand = w.add_entity("npc", &format!("Hand {i}"), Some(here), 2).unwrap();
+            w.db.execute("INSERT INTO npc_minds (entity_id, trust) VALUES (?1, 5)", params![hand]).unwrap();
+            let b = w.body(hand).unwrap();
+            let before = errands(&w);
+            let lines = w.hire_or_send(&mut Referee::seeded(1), &format!("s{i}"), p, "Wren", &b, here, "hire", words, None, 6.0).unwrap();
+            assert!(lines[0].contains("Wren's Fish Stall"), "{words}: {lines:?}");
+            assert_eq!(errands(&w), before, "{words}");
+        }
+        // Someone hired to come along isn't put to work at the stall.
+        let guide = w.add_entity("npc", "Guide", Some(here), 2).unwrap();
+        w.db.execute("INSERT INTO npc_minds (entity_id, trust) VALUES (?1, 5)", params![guide]).unwrap();
+        let b = w.body(guide).unwrap();
+        let lines = w.hire_or_send(&mut Referee::seeded(1), "g", p, "Wren", &b, here, "hire", "come with me as my guide", None, 6.0).unwrap();
+        assert!(!lines.iter().any(|l| l.contains("Fish Stall")), "{lines:?}");
     }
 
     #[test]

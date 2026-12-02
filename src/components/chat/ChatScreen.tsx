@@ -440,6 +440,13 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     setNotice(null);
   };
 
+  /* Unlocked again once the queued message's reply begins: the cursor goes back in the box. */
+  const wasQueued = useRef(false);
+  useEffect(() => {
+    if (wasQueued.current && !queued) inputRef.current?.focus();
+    wasQueued.current = queued;
+  }, [queued]);
+
   /* The change notice fades on its own after a while, unless the mouse is resting on it. */
   useEffect(() => {
     if (!notice || noticeHeld || notice.state === "undoing") return;
@@ -449,6 +456,12 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   useEffect(() => {
     if (!prefs.changeNotices) setNotice(null);
   }, [prefs.changeNotices]);
+  // A notice that goes while the mouse rests on it never hears the mouse leave: the next one
+  // starts unheld.
+  const noticeReply = notice?.reply;
+  useEffect(() => {
+    setNoticeHeld(false);
+  }, [noticeReply]);
 
   /* Undo on the notice: the world forgets what the engine read from that reply. */
   const undoChanges = async () => {
@@ -618,7 +631,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     // Sent while the engine is still reading the last reply: the turn waits for it (so nothing
     // that reply changed is lost), and the box stays locked until its own reply begins.
     if (syncs.current > 0) setQueued(true);
-    void runNarrator(history, { id: crypto.randomUUID(), fresh: true }, { flags, onFail: () => actions.current.send() });
+    void runNarrator(history, { id: crypto.randomUUID(), fresh: true }, { flags, onFail: () => actions.current.send() }).finally(() => setQueued(false));
   };
 
   const reroll = () => {
