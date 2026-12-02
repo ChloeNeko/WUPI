@@ -14,8 +14,8 @@ export default defineConfig(() => ({
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
   },
-  // public/ holds the stable-diffusion.cpp tool home, not web assets.
-  // Without this, every build copies all ~3 GB of it into dist/.
+  // There are no static web assets: everything is imported from src/. Kept off so a public/
+  // folder can never be copied into dist/ (and so into the installer) by accident.
   publicDir: false as const,
   resolve: {
     alias: {
@@ -41,8 +41,9 @@ export default defineConfig(() => ({
       : undefined,
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
-      // Session logs are written all the time while WUPI runs.
-      ignored: ["**/src-tauri/**", "**/logs/**"],
+      // Session logs are written all the time while WUPI runs; the engine, models and the
+      // stable diffusion tools are gigabytes nothing in the page imports.
+      ignored: ["**/src-tauri/**", "**/logs/**", "**/engine/**", "**/models/**", "**/stable diffusion/**"],
     },
   },
 }));

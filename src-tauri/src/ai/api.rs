@@ -244,7 +244,7 @@ fn benched() -> bool {
 /// known yet for this address and model, or when `fresh` (the reconnect button).
 pub fn recheck(fresh: bool) {
     let c = config();
-    if !c.ready() || !(c.narration || c.tracking) {
+    if !c.ready() || !(c.narration || c.tracking || online_only()) {
         set_status("off", None);
         return;
     }
@@ -449,17 +449,31 @@ async fn published(c: &ApiConfig, k: &mut Caps) -> Result<(), String> {
 
 /* Routing */
 
-/// The API's settings when it should take this call: narration (the narrator slot, anything
-/// that writes) or tracking (the tracker slot), with the API set up, connected and not benched.
-pub fn route(body: &Value) -> Option<ApiConfig> {
-    let c = config();
-    (!benched() && caps().is_some() && takes(&c, body)).then_some(c)
+/// Online Only (the first-run setup or Settings > Local): there's no local model, so every call
+/// that writes goes to the API, whatever Narration and Tracking say.
+static ONLINE_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_online_only(on: bool) {
+    ONLINE_ONLY.store(on, std::sync::atomic::Ordering::SeqCst);
 }
 
-fn takes(c: &ApiConfig, body: &Value) -> bool {
+pub fn online_only() -> bool {
+    ONLINE_ONLY.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The API's settings when it should take this call: narration (the narrator slot, anything
+/// that writes) or tracking (the tracker slot), with the API set up, connected and not benched.
+/// Online Only, every call that writes.
+pub fn route(body: &Value) -> Option<ApiConfig> {
+    let c = config();
+    (!benched() && caps().is_some() && takes(&c, body, online_only())).then_some(c)
+}
+
+fn takes(c: &ApiConfig, body: &Value, everything: bool) -> bool {
     let writes = body["n_predict"].as_i64() != Some(0);
     c.ready()
         && match body["id_slot"].as_u64() {
+            _ if everything => writes,
             Some(0) => c.narration && writes,
             Some(2) => c.tracking,
             _ => false,
@@ -469,7 +483,7 @@ fn takes(c: &ApiConfig, body: &Value) -> bool {
 /// Whether narration is going to the API right now (the name guard stands down).
 pub fn narrating() -> bool {
     let c = config();
-    c.ready() && c.narration && !benched() && caps().is_some()
+    c.ready() && (c.narration || online_only()) && !benched() && caps().is_some()
 }
 
 /* Prompts into messages */
@@ -747,9 +761,12 @@ mod tests {
     #[test]
     fn only_narration_and_tracking_go_to_the_api_and_warmups_stay_local() {
         let c = ApiConfig { base_url: "https://x".into(), key: "k".into(), model: "m".into(), narration: true, tracking: false, ..Default::default() };
-        let take = |slot: u32, n: i64| takes(&c, &json!({ "id_slot": slot, "n_predict": n }));
+        let take = |slot: u32, n: i64| takes(&c, &json!({ "id_slot": slot, "n_predict": n }), false);
         assert!(take(0, 500) && !take(0, 0) && !take(2, 700) && !take(1, 400));
-        assert!(!takes(&ApiConfig { key: String::new(), ..c.clone() }, &json!({ "id_slot": 0, "n_predict": 500 })));
+        assert!(!takes(&ApiConfig { key: String::new(), ..c.clone() }, &json!({ "id_slot": 0, "n_predict": 500 }), false));
+        // Online Only: every call that writes, whatever the job; warmups still go nowhere.
+        let all = |slot: u32, n: i64| takes(&c, &json!({ "id_slot": slot, "n_predict": n }), true);
+        assert!(all(2, 700) && all(1, 400) && all(9, 900) && !all(0, 0));
         assert_eq!(strip_fences("```json\n{\"a\":1}\n```"), "{\"a\":1}");
         assert!(schema_refused("400 Bad Request: response_format json_schema is not supported"));
     }

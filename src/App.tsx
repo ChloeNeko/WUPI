@@ -4,6 +4,10 @@ import { QuickHub } from "@/components/shell/QuickHub";
 import { AssistantChat } from "@/components/shell/AssistantChat";
 import { LoadFailed } from "@/components/shell/LoadFailed";
 import { PawMenu } from "@/components/shell/PawMenu";
+import { Updating } from "@/components/shell/Updating";
+import { Welcome } from "@/components/shell/Welcome";
+import { isTauri } from "@tauri-apps/api/core";
+import { checkForUpdates } from "@/lib/update";
 import { NAV_BY_ID, type PageId } from "@/lib/nav";
 import { installLockdown } from "@/lib/lockdown";
 import { ChatsProvider } from "@/lib/chats";
@@ -65,6 +69,11 @@ function Shell() {
   // No browser shortcuts, right click, zoom or dragging. Text boxes still edit normally.
   useEffect(() => installLockdown(), []);
 
+  // A new WUPI is looked for at every launch and, like Steam or Discord, installed right away.
+  useEffect(() => {
+    if (isTauri()) void checkForUpdates(true);
+  }, []);
+
   // The sky takes the color of the section on screen and, outside a story, the real time of
   // day. A story sets both itself while it's open (ChatScreen): its card's color, its own clock.
   const { prefs } = usePrefs();
@@ -101,6 +110,8 @@ function Shell() {
         </main>
       )}
       <LoadFailed />
+      <Welcome />
+      <Updating />
     </>
   );
 }

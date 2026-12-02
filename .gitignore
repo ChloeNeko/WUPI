@@ -26,6 +26,9 @@ public
 models
 blueprint.md
 
+# The stable-diffusion.cpp tools, for later (gigabytes, downloaded)
+stable diffusion/
+
 # llama.cpp builds (downloaded, hundreds of MB)
 engine/cuda/
 engine/vulkan/

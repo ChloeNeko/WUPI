@@ -108,9 +108,22 @@ impl Systems {
     }
 }
 
-/// StoryIn.systems, settled on the way in.
+/// StoryIn.systems, settled on the way in. Online Only (no local model) has no world: the
+/// systems that read or build it run on the local model, so they're off with it.
 pub fn settled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Systems, D::Error> {
-    Systems::deserialize(d).map(Systems::settle)
+    Systems::deserialize(d).map(|s| s.local_off(super::api::online_only()).settle())
+}
+
+impl Systems {
+    /// Online Only: the world and the full GM Prompt go (and everything that needs them, by
+    /// `settle`); the narrator, memory, the Codex and the recap stay.
+    pub fn local_off(mut self, online_only: bool) -> Systems {
+        if online_only {
+            self.world = false;
+            self.engine_narrator = false;
+        }
+        self
+    }
 }
 
 #[cfg(test)]
@@ -126,6 +139,8 @@ mod tests {
         assert!(s.performer);
         let all = Systems::all_on();
         assert_eq!(all.clone().settle(), all);
+        assert_eq!(all.clone().local_off(false).settle(), all);
+        assert_eq!(all.clone().local_off(true).settle().on(), vec!["recap".to_string()], "online only keeps what runs without the local model");
         let s: Systems = serde_json::from_str(r#"{ "tracker": true, "scenario": true, "recap": true }"#).unwrap();
         assert_eq!(s.settle().on(), vec!["recap".to_string()], "nothing in the world runs without the world");
     }

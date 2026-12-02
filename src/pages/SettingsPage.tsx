@@ -10,12 +10,13 @@ import {
   HardDrive,
   Info,
   LoaderCircle,
+  MonitorDown,
   Palette,
   SlidersHorizontal,
   Upload,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { PawLogo } from "@/components/brand/PawLogo";
 import { Button } from "@/components/common/Button";
 import { Toggle } from "@/components/common/Field";
@@ -24,16 +25,18 @@ import { Segmented } from "@/components/common/Segmented";
 import { ProfileForm, StoryForm } from "@/components/settings/ProfileForm";
 import { SystemsForm } from "@/components/settings/SystemsForm";
 import { ApiForm } from "@/components/settings/ApiForm";
+import { LocalSetup } from "@/components/settings/LocalSetup";
 import type { Card, Codex, PlayerCard } from "@/lib/cards";
 import { useChats } from "@/lib/chats";
 import { useLibrary } from "@/lib/library";
 import { clearCache, engineInfo, exportFile, openFolder, type EngineInfo } from "@/lib/narrator";
 import { NAV_BY_ID } from "@/lib/nav";
 import { ACCENTS, BACKGROUNDS, DIALOGUES, STORY_TEXTS, TEXT_SCALE, usePrefs } from "@/lib/prefs";
-import { checkForUpdates } from "@/lib/system";
+import { MODES, applySetup, setupStatus, type Mode, type SetupStatus } from "@/lib/setup";
+import { checkForUpdates, installUpdate, useUpdate } from "@/lib/update";
 import { cn } from "@/lib/utils";
 
-type Section = "profile" | "story" | "systems" | "appearance" | "engine" | "api" | "storage" | "about";
+type Section = "profile" | "story" | "systems" | "appearance" | "engine" | "local" | "api" | "storage" | "about";
 
 const SECTIONS: { id: Section; label: string; icon: LucideIcon }[] = [
   { id: "profile", label: "Profile", icon: CircleUser },
@@ -41,6 +44,7 @@ const SECTIONS: { id: Section; label: string; icon: LucideIcon }[] = [
   { id: "systems", label: "Systems", icon: SlidersHorizontal },
   { id: "appearance", label: "Appearance", icon: Palette },
   { id: "engine", label: "Engine", icon: Cpu },
+  { id: "local", label: "Local", icon: MonitorDown },
   { id: "api", label: "API", icon: Cloud },
   { id: "storage", label: "Storage", icon: HardDrive },
   { id: "about", label: "About", icon: Info },
@@ -193,7 +197,7 @@ function Status({ state }: { state: EngineInfo["narrator"] }) {
   );
 }
 
-const BACKEND: Record<string, string> = { cuda: "CUDA", vulkan: "Vulkan", cpu: "CPU" };
+const BACKEND: Record<string, string> = { cuda: "CUDA", vulkan: "Vulkan", cpu: "CPU", online: "Online Model" };
 
 function Nothing({ loading, error }: { loading: boolean; error: string | null }) {
   return (
@@ -212,26 +216,30 @@ function Nothing({ loading, error }: { loading: boolean; error: string | null })
 
 function Engine({ info, error, loading }: Loaded) {
   if (!info) return <Nothing loading={loading} error={error} />;
+  // Online Only: the online model narrates, and memory is searched by keywords.
+  const online = info.backend === "online";
   return (
     <>
       <Row label="Narrator">
-        <Value>{info.model}</Value>
+        <Value>{info.model || (online ? "No Model Set" : "")}</Value>
         <Status state={info.narrator} />
       </Row>
       <Row label="Memory">
-        <Value>{info.memoryModel}</Value>
+        <Value>{online ? "Keyword Search" : info.memoryModel}</Value>
         <Status state={info.embedder} />
       </Row>
       {info.error && <p className="border-b border-[var(--border)] py-4 text-sm leading-relaxed text-destructive">{info.error}</p>}
       <Row label="Runs On">
         <Value>{BACKEND[info.backend] ?? info.backend}</Value>
       </Row>
-      <Row label="Models">
-        <Value>{size(info.modelBytes + info.memoryModelBytes)}</Value>
-        <Button variant="glass" size="icon" aria-label="Open Models Folder" onClick={() => openFolder("models")}>
-          <FolderOpen />
-        </Button>
-      </Row>
+      {!online && (
+        <Row label="Models">
+          <Value>{size(info.modelBytes + info.memoryModelBytes)}</Value>
+          <Button variant="glass" size="icon" aria-label="Open Models Folder" onClick={() => openFolder("models")}>
+            <FolderOpen />
+          </Button>
+        </Row>
+      )}
       <Row label="Logs">
         <Button variant="glass" size="icon" aria-label="Open Logs Folder" onClick={() => openFolder("logs")}>
           <FolderOpen />
@@ -346,21 +354,86 @@ function Storage({ info, reload }: Loaded) {
   );
 }
 
-function About() {
-  const [update, setUpdate] = useState<"idle" | "checking" | "latest" | "available">("idle");
-  useEffect(() => {
-    if (update !== "latest") return;
-    const t = window.setTimeout(() => setUpdate("idle"), 4000);
-    return () => window.clearTimeout(t);
-  }, [update]);
-  const check = async () => {
-    if (update === "checking") return;
-    setUpdate("checking");
-    const res = await checkForUpdates();
-    setUpdate(res.available ? "available" : "latest");
+/* Local: where the AI runs, and the engine and models on this PC */
+
+function Local({ color, reload }: { color: string; reload: () => void }) {
+  const [status, setStatus] = useState<SetupStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [applying, setApplying] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(() => {
+    void setupStatus().then((s) => {
+      setStatus(s);
+      setLoading(false);
+    });
+  }, []);
+  useEffect(refresh, [refresh]);
+
+  if (!status) return <Nothing loading={loading} error={null} />;
+
+  // Saves the choice and starts the AI again on it.
+  const apply = async (mode: Mode) => {
+    setApplying(true);
+    setError(null);
+    try {
+      await applySetup(mode, true);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setApplying(false);
+      refresh();
+      reload();
+    }
   };
-  const Icon = update === "checking" ? LoaderCircle : update === "latest" ? Check : Download;
-  const label = { idle: "Check for Updates", checking: "Checking", latest: "Up to Date", available: "Update Available" }[update];
+
+  const problem = error ?? (!status.running && !applying ? status.error : null);
+  return (
+    <>
+      <Row label="AI Runs">
+        {applying && <LoaderCircle className="size-[18px] animate-spin text-muted-foreground" aria-hidden />}
+        <Segmented
+          value={status.mode}
+          onChange={(m) => m !== status.mode && void apply(m)}
+          options={MODES.map((m) => ({ ...m, color, disabled: applying || busy }))}
+        />
+      </Row>
+      {status.mode === "online" && (
+        <p className="border-b border-[var(--border)] py-4 text-sm leading-relaxed text-muted-foreground">
+          Online Only: World Building and the GM Prompt need the local model, so they rest for now, and memory is searched by keywords. The online model is set in API.
+        </p>
+      )}
+      {problem && <p className="border-b border-[var(--border)] py-4 text-sm leading-relaxed text-destructive">{problem}</p>}
+      <LocalSetup
+        color={color}
+        status={status}
+        onBusy={setBusy}
+        onChanged={() => {
+          refresh();
+          // A new engine or model takes effect once the AI starts again on it.
+          if (status.mode !== "online") void apply(status.mode);
+        }}
+      />
+      {status.folder && <p className="py-4 text-[13px] text-faint">Without a choice here, WUPI uses the engine and models in {status.folder}</p>}
+    </>
+  );
+}
+
+function About() {
+  const u = useUpdate();
+  const busy = u.phase === "checking" || u.phase === "downloading" || u.phase === "installing";
+  const ready = u.phase === "available" || u.phase === "failed";
+  const check = () => {
+    if (busy) return;
+    if (ready) void installUpdate();
+    else void checkForUpdates(false);
+  };
+  const Icon = busy ? LoaderCircle : u.phase === "latest" ? Check : Download;
+  const label = busy
+    ? "Checking"
+    : { idle: "Check for Updates", latest: "Up to Date", available: `Update to ${u.version ?? "the New Version"}`, failed: "Try the Update Again" }[u.phase as "idle" | "latest" | "available" | "failed"];
+  const update = busy ? "checking" : u.phase;
   return (
     <div className="flex min-h-80 flex-col items-center justify-center gap-3">
       <PawLogo className="size-16" />
@@ -420,6 +493,7 @@ export function SettingsPage() {
           {section === "systems" && <SystemsForm />}
           {section === "appearance" && <Appearance color={nav.color} />}
           {section === "engine" && <Engine {...loaded} />}
+          {section === "local" && <Local color={nav.color} reload={loaded.reload} />}
           {section === "api" && <ApiForm color={nav.color} />}
           {section === "storage" && <Storage {...loaded} />}
           {section === "about" && <About />}

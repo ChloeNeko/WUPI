@@ -58,6 +58,9 @@ async fn completion(http: &reqwest::Client, s: &Server, body: &Value) -> Result<
             }
         }
     }
+    if s.is_offline() {
+        return Err(super::engine::OFFLINE.into());
+    }
     let started = std::time::Instant::now();
     let r = post(http, s.url("/completion"), body, WHOLE).await;
     let ms = started.elapsed().as_millis();
@@ -134,6 +137,9 @@ pub async fn complete_tokens(http: &reqwest::Client, s: &Server, mut body: Value
 
 /// Token ids of a piece of text, without special tokens.
 pub async fn tokenize(http: &reqwest::Client, s: &Server, text: &str) -> Result<Vec<u32>, String> {
+    if s.is_offline() {
+        return Err(super::engine::OFFLINE.into());
+    }
     let v = post(http, s.url("/tokenize"), &json!({ "content": text, "add_special": false }), QUICK).await?;
     Ok(v.get("tokens").and_then(Value::as_array).map(|a| a.iter().filter_map(|t| t.as_u64().map(|n| n as u32)).collect()).unwrap_or_default())
 }
@@ -180,6 +186,9 @@ pub async fn stream(
                 }
             }
         }
+    }
+    if s.is_offline() {
+        return Err(super::engine::OFFLINE.into());
     }
     let started = std::time::Instant::now();
     let mut text = String::new();
@@ -257,12 +266,18 @@ async fn stream_inner(
 
 /// Token count of a piece of prompt text, special tokens included.
 pub async fn count_tokens(http: &reqwest::Client, s: &Server, text: &str) -> Result<usize, String> {
+    if s.is_offline() {
+        return Err(super::engine::OFFLINE.into());
+    }
     let v = post(http, s.url("/tokenize"), &json!({ "content": text, "add_special": false, "parse_special": true }), QUICK).await?;
     Ok(v.get("tokens").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0))
 }
 
 /// Saves or restores a slot's KV cache to `--slot-save-path/<file>`.
 pub async fn slot_file(http: &reqwest::Client, s: &Server, slot: u32, action: &str, file: &str) -> Result<(), String> {
+    if s.is_offline() {
+        return Err(super::engine::OFFLINE.into());
+    }
     let started = std::time::Instant::now();
     let r = post(http, s.url(&format!("/slots/{slot}?action={action}")), &json!({ "filename": file }), QUICK).await.map(|_| ());
     crate::logs::line(&format!(
@@ -276,6 +291,9 @@ pub async fn slot_file(http: &reqwest::Client, s: &Server, slot: u32, action: &s
 
 /// Embeds a batch of already prefixed texts. Vectors come back L2 normalized.
 pub async fn embed(http: &reqwest::Client, s: &Server, input: &[String]) -> Result<Vec<Vec<f32>>, String> {
+    if s.is_offline() {
+        return Err(super::engine::OFFLINE.into());
+    }
     let started = std::time::Instant::now();
     let r = post(http, s.url("/v1/embeddings"), &json!({ "input": input }), QUICK).await;
     let chars: usize = input.iter().map(String::len).sum();

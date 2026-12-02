@@ -14,14 +14,3 @@ export async function restart() {
 export async function shutdown() {
   if (isTauri()) await invoke("app_quit");
 }
-
-export type UpdateResult = { available: false } | { available: true; version: string };
-
-/**
- * TODO: wire up tauri-plugin-updater once there is an update endpoint and signing key.
- * Until then there is nothing to fetch, so this always reports no update.
- */
-export async function checkForUpdates(): Promise<UpdateResult> {
-  await new Promise((r) => setTimeout(r, 1100));
-  return { available: false };
-}

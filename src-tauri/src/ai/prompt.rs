@@ -541,7 +541,7 @@ Be honest, including when something can't be done. Keep replies short unless the
 /// What WUPI always knows about the app: just the map. The details are WUPI_HELP, brought in
 /// per message by meaning and keywords (wupi.rs), or read on demand with app_help.
 pub const WUPI_GUIDE: &str = r#"<app_guide>
-WUPI runs on the user's own computer with no accounts; an online model can optionally take over in Settings > API. Pages: Home, Explore, Cards, Codex, Saves, Player and Settings, plus the story screen.
+WUPI runs on the user's own computer with no accounts; an online model can optionally take over in Settings > API, or run everything (Online Only, Settings > Local). Pages: Home, Explore, Cards, Codex, Saves, Player and Settings, plus the story screen.
 How the app works comes with the user's message as <help> when it fits. For anything else about the app, read the topic with app_help before answering.
 </app_guide>"#;
 
@@ -551,7 +551,7 @@ pub const WUPI_HELP: &[(&str, &str, &str)] = &[
     (
         "Moving Around",
         "hub, menu, navigate, page, paw, sleep, restart, shutdown, update, tray, fullscreen, close, quit, minimize, shortcut, keyboard, right click",
-        "Bring the mouse to the top center of the screen and the hub drops down: Home, Explore, Cards, Codex, Saves, Player, Settings, with a glowing dot under the current page. The paw at the top left opens Sleep (hides WUPI in the system tray with the model still loaded; click the tray icon to wake it), Restart, Shutdown and Check for Updates (always up to date until the updater arrives). WUPI runs borderless fullscreen with no window buttons. Right click and most browser shortcuts are off on purpose; copy works everywhere, and paste, cut, undo and select all work in text boxes.",
+        "Bring the mouse to the top center of the screen and the hub drops down: Home, Explore, Cards, Codex, Saves, Player, Settings, with a glowing dot under the current page. The paw at the top left opens Sleep (hides WUPI in the system tray with the model still loaded; click the tray icon to wake it), Restart, Shutdown and Check for Updates. WUPI also looks for a new version every time it starts, like Steam or Discord: one that's found downloads and installs by itself, and WUPI opens again on it. The engine and models are never downloaded again by an update. A mint light on the paw means an update is waiting. WUPI runs borderless fullscreen with no window buttons. Right click and most browser shortcuts are off on purpose; copy works everywhere, and paste, cut, undo and select all work in text boxes.",
     ),
     (
         "Home",
@@ -661,12 +661,12 @@ pub const WUPI_HELP: &[(&str, &str, &str)] = &[
     (
         "Systems",
         "systems, system, toggle, switch off, turn off, referee, tracker, performer, economy, tactics, rumors, events, archivist, offscreen, developer, gm prompt, world building, faster, lighter",
-        "Settings > Systems switches the parts of the game engine on and off, saved as they change and used from the next turn. GM Prompt gives the storyteller the engine's facts; World Building keeps places, people and items; the rest need it: Referee (rolls how actions turn out; also needs the GM Prompt), Economy (prices and the ledger), Tracker (reads each reply for what changed), Performer (people's feelings and plans), Fight Tactics, Rumors, Events, Time of Day, Archivist (threads), Scenario Goals, Offscreen Life and Developer (the wider world moving on). Recap is the Previously card. A switch whose needs are off sits dimmed and comes back as it was. With everything off the storyteller works alone with memory and the Codex, which is the fastest.",
+        "Settings > Systems switches the parts of the game engine on and off, saved as they change and used from the next turn. GM Prompt gives the storyteller the engine's facts; World Building keeps places, people and items; the rest need it: Referee (rolls how actions turn out; also needs the GM Prompt), Economy (prices and the ledger), Tracker (reads each reply for what changed), Performer (people's feelings and plans), Fight Tactics, Rumors, Events, Time of Day, Archivist (threads), Scenario Goals, Offscreen Life and Developer (the wider world moving on). Recap is the Previously card. A switch whose needs are off sits dimmed and comes back as it was. With everything off the storyteller works alone with memory and the Codex, which is the fastest. In Online Only, World Building and the GM Prompt need the local model, so they rest along with everything built on them; Recap still runs.",
     ),
     (
         "Online API",
         "api, online, openrouter, openai, deepseek, z.ai, key, api key, cloud, provider, model name, temperature, sampler, thinking, connect, connected",
-        "Settings > API lets an online model take over narration, tracking or both: pick a provider (OpenRouter, OpenAI, DeepSeek, Z.ai, or Custom with its own address), paste the key and the model name. It connects by itself and finds out which settings the model takes; the rest are grayed out. Thinking and the sampler (Temperature, Top P, Top K, Min P and the penalties) apply to narration; Reset Sampler puts them back. The local model stays the default: without a working connection, or whenever a call fails, the local model answers instead. The status light shows Using Local Model, Connecting, Connected or Not Connected with the reason.",
+        "Settings > API lets an online model take over narration, tracking or both: pick a provider (OpenRouter, OpenAI, DeepSeek, Z.ai, or Custom with its own address), paste the key and the model name. It connects by itself and finds out which settings the model takes; the rest are grayed out. Thinking and the sampler (Temperature, Top P, Top K, Min P and the penalties) apply to narration; Reset Sampler puts them back. The local model stays the default: without a working connection, or whenever a call fails, the local model answers instead. The status light shows Using Local Model, Connecting, Connected or Not Connected with the reason. In Online Only (Settings > Local) the online model does every job, so there's no local model to fall back on.",
     ),
     (
         "Importing",
@@ -676,7 +676,12 @@ pub const WUPI_HELP: &[(&str, &str, &str)] = &[
     (
         "Engine and Storage",
         "engine, model, gpu, cuda, vulkan, cpu, slow, speed, loading, cache, storage, backup, restore, export, import, disk, folder, logs",
-        "Settings has Engine (the storyteller and memory models by name with their state, what they run on, their size and folder, and the logs folder) and Storage (how much the stories take; Story Caches, which make reopening a story fast and are safe to clear; and Backup, which saves the library and stories to a file in Documents\\WUPI or brings a library back from one: cards, Player Cards and Codex, not stories). Everything runs on the user's own GPU unless an online model is set up in Settings > API.",
+        "Settings has Engine (the storyteller and memory models by name with their state, what they run on, their size and folder, and the logs folder) and Storage (how much the stories take; Story Caches, which make reopening a story fast and are safe to clear; and Backup, which saves the library and stories to a file in Documents\\WUPI or brings a library back from one: cards, Player Cards and Codex, not stories). Everything runs on the user's own GPU unless an online model is set up in Settings > API. In Online Only, Engine shows the online model and memory searched by keywords.",
+    ),
+    (
+        "Setting Up",
+        "setup, set up, welcome, first time, tutorial, get started, local, online only, pc and online, download, hugging face, gguf, model file, engine download, nvidia, amd, intel, no gpu",
+        "The first time WUPI opens, a welcome walks through what WUPI is, asks the user's name and where the AI should run: On This PC (private, free, needs a strong graphics card), PC + Online (the PC keeps memory and the world while an online model writes) or Online Only (nothing to download; World Building and the GM Prompt rest). It then sets that up in place: the engine, downloaded for the graphics card (NVIDIA, AMD or Intel, or No GPU), a story model and a small memory model, each picked from a .gguf file on the PC or downloaded from a pasted Hugging Face link; and for an online model, the provider, key and model name. Closing it keeps what was set. All of it lives in Settings > Local (where the AI runs, the engine and the models; a change restarts the AI) and Settings > API.",
     ),
     ("Explore", "explore, community, download, share, browse, marketplace", "Explore is where community cards and Codex will be browsed. It isn't open yet."),
     (

@@ -1,45 +1,45 @@
 import { Check, Download, LoaderCircle, Moon, Power, RotateCcw, type LucideIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import paw from "@/assets/paw.png";
 import { PawLogo } from "@/components/brand/PawLogo";
 import { MenuDivider, MenuItem, PopMenu } from "@/components/common/Menu";
 import { useDismiss } from "@/lib/hooks";
-import { checkForUpdates, restart, shutdown, sleep } from "@/lib/system";
-
-type UpdateState = "idle" | "checking" | "latest" | "available";
+import { restart, shutdown, sleep } from "@/lib/system";
+import { checkForUpdates, installUpdate, useUpdate, type UpdatePhase } from "@/lib/update";
 
 export function PawMenu() {
   const [open, setOpen] = useState(false);
-  const [update, setUpdate] = useState<UpdateState>("idle");
+  const update = useUpdate();
   const rootRef = useRef<HTMLDivElement>(null);
 
   const close = useCallback(() => setOpen(false), []);
   useDismiss(rootRef, open, close);
-
-  // Let "Up to Date" linger, then reset for next time.
-  useEffect(() => {
-    if (update !== "latest") return;
-    const t = window.setTimeout(() => setUpdate("idle"), 4000);
-    return () => window.clearTimeout(t);
-  }, [update]);
-
-  const runCheck = async () => {
-    if (update === "checking") return;
-    setUpdate("checking");
-    const res = await checkForUpdates();
-    setUpdate(res.available ? "available" : "latest");
-  };
 
   const act = (fn: () => Promise<void>) => () => {
     setOpen(false);
     void fn();
   };
 
-  const updateItem: Record<UpdateState, { icon: LucideIcon; label: string }> = {
+  const updateItem: Record<UpdatePhase, { icon: LucideIcon; label: string }> = {
     idle: { icon: Download, label: "Check for Updates" },
     checking: { icon: LoaderCircle, label: "Checking" },
     latest: { icon: Check, label: "Up to Date" },
-    available: { icon: Download, label: "Update Available" },
+    available: { icon: Download, label: `Update to ${update.version ?? "the New Version"}` },
+    downloading: { icon: LoaderCircle, label: "Updating" },
+    installing: { icon: LoaderCircle, label: "Updating" },
+    failed: { icon: Download, label: "Try the Update Again" },
+  };
+  const item = updateItem[update.phase];
+  const busy = update.phase === "checking" || update.phase === "downloading" || update.phase === "installing";
+
+  const runUpdate = () => {
+    if (busy) return;
+    if (update.phase === "available" || update.phase === "failed") {
+      setOpen(false);
+      void installUpdate();
+    } else {
+      void checkForUpdates(false);
+    }
   };
 
   return (
@@ -59,6 +59,10 @@ export function PawMenu() {
           style={{ maskImage: `url(${paw})`, WebkitMaskImage: `url(${paw})` }}
         />
         <PawLogo className="relative size-10" />
+        {/* A new version is waiting: a small mint light on the paw. */}
+        {update.phase === "available" && (
+          <span className="absolute top-1 right-1 size-2.5 animate-pulse rounded-full bg-[var(--pastel-mint)] shadow-[0_0_10px_var(--pastel-mint)]" aria-hidden />
+        )}
       </button>
 
       <PopMenu open={open} className="top-[calc(100%+8px)] left-0 w-60">
@@ -68,13 +72,7 @@ export function PawMenu() {
 
         <MenuDivider />
 
-        <MenuItem
-          icon={updateItem[update].icon}
-          label={updateItem[update].label}
-          color="var(--pastel-mint)"
-          spin={update === "checking"}
-          onClick={runCheck}
-        />
+        <MenuItem icon={item.icon} label={item.label} color="var(--pastel-mint)" spin={busy} onClick={runUpdate} />
 
         <p className="pt-1.5 pb-0.5 text-center font-display text-[9px] tracking-[0.16em] text-faint">WUPI {__APP_VERSION__}</p>
       </PopMenu>

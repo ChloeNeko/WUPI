@@ -6,6 +6,8 @@ macro_rules! eprintln {
 
 mod logs;
 mod ai;
+mod setup;
+mod update;
 mod world;
 
 use tauri::{
@@ -25,12 +27,30 @@ fn wake(app: &AppHandle) {
 }
 
 /// Saves the narrator's cache and stops llama.cpp.
-async fn stop_ai(app: &AppHandle) {
+pub(crate) async fn stop_ai(app: &AppHandle) {
     if let Some(state) = app.try_state::<ai::AiState>() {
-        if let Ok(a) = &state.0 {
+        if let Ok(a) = state.get() {
             a.shutdown().await;
         }
     }
+}
+
+/// The first-run setup or Settings > Local changed how WUPI runs its AI: the engine stops (its
+/// story cache saved) and starts again on what's chosen now. Returns why it couldn't, if so.
+#[tauri::command]
+async fn ai_reload(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<ai::AiState>();
+    if let Ok(old) = state.replace(Err("WUPI's AI is starting again".into())) {
+        old.shutdown().await;
+    }
+    let started = ai_for(&app);
+    if let Err(e) = &started {
+        eprintln!("[ai] not started: {e}");
+    }
+    // Online Only, or back from it, changes which calls the API takes: connect for that.
+    ai::api::recheck(false);
+    let _ = state.replace(started.clone());
+    started.map(|_| ())
 }
 
 /// Paw menu: Sleep hides WUPI into the system tray. The model stays loaded.
@@ -72,42 +92,55 @@ fn app_log(level: String, message: String) {
     logs::line(&format!("[ui {level}] {message}"));
 }
 
-/// Finds the engine and models and starts llama.cpp in the background.
-fn start_ai(app: &AppHandle) -> ai::AiState {
-    let data = match app.path().app_data_dir() {
-        Ok(d) => d.join("ai"),
-        Err(e) => return ai::AiState(Err(e.to_string())),
-    };
-    let res = app.path().resource_dir().ok();
-    let fallback = data.parent().map(std::path::Path::to_path_buf);
-    let paths = ai::engine::Paths::locate(data, res);
-    // Logs go in the WUPI folder (the one holding models\), so they're easy to find and send.
-    // Where that can't be written (an installed copy under Program Files), they go in the app's
-    // own data folder instead.
-    let root = paths
-        .as_ref()
-        .ok()
-        .and_then(|p| p.narrator_model.parent()?.parent().map(std::path::Path::to_path_buf))
-        .or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)));
+/// Starts the session log: in the WUPI folder a dev checkout runs from (the one holding
+/// models\), so it's easy to find and send; for an installed WUPI, or where that folder can't be
+/// written, in the app's own data folder.
+fn start_logs(app: &AppHandle) {
+    let root = ai::engine::Paths::find_root(app.path().resource_dir().ok());
     if !root.is_some_and(|r| logs::init(&r)) {
-        if let Some(f) = fallback {
-            logs::init(&f);
+        if let Ok(d) = app.path().app_local_data_dir() {
+            logs::init(&d);
         }
     }
-    let started = paths.and_then(ai::Ai::start);
+}
+
+/// Starts the AI on what the setup chose: online only (no local engine), or the engine and models
+/// chosen, or a WUPI folder's own.
+fn ai_for(app: &AppHandle) -> Result<std::sync::Arc<ai::Ai>, String> {
+    let data = app.path().app_data_dir().map_err(|e| e.to_string())?.join("ai");
+    let s = setup::Setup::load(app);
+    // The API's settings load first, so they can be set up before any model is.
+    ai::api::set_online_only(s.online_only());
+    let _ = std::fs::create_dir_all(&data);
+    ai::api::init(&data);
+    let paths = if s.online_only() {
+        Ok(ai::engine::Paths::online(data))
+    } else {
+        ai::engine::Paths::resolve(data, app.path().resource_dir().ok(), s.chosen())
+    };
+    paths.and_then(ai::Ai::start)
+}
+
+/// Starts llama.cpp in the background, or notes why it can't (not set up yet).
+fn start_ai(app: &AppHandle) -> ai::AiState {
+    start_logs(app);
+    let started = ai_for(app);
     if let Err(e) = &started {
         eprintln!("[ai] not started: {e}");
     }
-    ai::AiState(started)
+    ai::AiState::new(started)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let state = start_ai(app.handle());
             app.manage(state);
+            update::manage(app.handle());
 
             let wake_item = MenuItem::with_id(app, "wake", "Wake", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Shutdown", true, None::<&str>)?;
@@ -143,6 +176,15 @@ pub fn run() {
             app_quit,
             app_export,
             app_log,
+            ai_reload,
+            setup::setup_status,
+            setup::setup_engine,
+            setup::setup_model_link,
+            setup::setup_model_pick,
+            setup::setup_cancel,
+            setup::setup_save,
+            update::app_update_check,
+            update::app_update_install,
             ai::ai_glance,
             ai::ai_info,
             ai::ai_clear_cache,

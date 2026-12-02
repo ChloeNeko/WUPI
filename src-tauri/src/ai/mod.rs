@@ -238,12 +238,25 @@ struct Building {
     people: Option<Stage>,
 }
 
-/// Managed by Tauri. Holds the error if the engine could not start, so commands can report it.
-pub struct AiState(pub Result<Arc<Ai>, String>);
+/// Managed by Tauri. The running engine, or why there isn't one. Replaced whole when the
+/// first-run setup or Settings > Local changes what runs (lib.rs `ai_reload`).
+pub struct AiState(std::sync::RwLock<Result<Arc<Ai>, String>>);
 
 impl AiState {
-    fn get(&self) -> Result<Arc<Ai>, String> {
-        self.0.clone()
+    pub fn new(ai: Result<Arc<Ai>, String>) -> AiState {
+        AiState(std::sync::RwLock::new(ai))
+    }
+
+    pub fn get(&self) -> Result<Arc<Ai>, String> {
+        self.0.read().map(|a| a.clone()).unwrap_or_else(|p| p.into_inner().clone())
+    }
+
+    /// Puts a new engine in place and hands back the old one, for the caller to shut down.
+    pub fn replace(&self, ai: Result<Arc<Ai>, String>) -> Result<Arc<Ai>, String> {
+        match self.0.write() {
+            Ok(mut cur) => std::mem::replace(&mut *cur, ai),
+            Err(p) => std::mem::replace(&mut *p.into_inner(), ai),
+        }
     }
 }
 
@@ -262,6 +275,11 @@ fn kv_file(chat: &str) -> String {
 
 /// Token ids prose may never use (dashes, "<"), read from the model's vocab once and cached on disk.
 fn load_bans(p: &Paths) -> Vec<u32> {
+    // Online Only: no local vocab, and the API's own tokens are its business (the dash filter
+    // still cleans what it writes).
+    if p.is_online() {
+        return Vec::new();
+    }
     let meta = fs::metadata(&p.narrator_model).ok();
     let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
     let mtime = meta
@@ -364,7 +382,7 @@ impl Ai {
     pub fn start(paths: Paths) -> Result<Arc<Ai>, String> {
         let _ = fs::create_dir_all(&paths.data);
         api::init(&paths.data);
-        let engine = Engine::start(&paths)?;
+        let engine = if paths.is_online() { Engine::online(&paths)? } else { Engine::start(&paths)? };
         let (narrating, _) = watch::channel(false);
         let ai = Arc::new(Ai {
             stories: StdMutex::new(story::Stories::new(paths.stories_dir())),
@@ -394,6 +412,11 @@ impl Ai {
             a.bans().await;
         });
         Ok(ai)
+    }
+
+    /// Whether the engine running now is the one in this folder.
+    pub fn runs_from(&self, dir: &std::path::Path) -> bool {
+        !self.paths.is_online() && self.paths.server_exe.starts_with(dir)
     }
 
     async fn bans(&self) -> &Vec<u32> {
@@ -655,6 +678,10 @@ impl Ai {
     /* Narrator slot ownership */
 
     async fn save_slot(&self, chat: &str) {
+        // Online Only: there's no local cache to keep.
+        if self.engine.narrator.is_offline() {
+            return;
+        }
         let file = kv_file(chat);
         match llama::slot_file(&self.http, &self.engine.narrator, SLOT_NARRATOR, "save", &file).await {
             Ok(()) => self.prune_kv(),
@@ -780,8 +807,13 @@ impl Ai {
                 None => None,
             }
         };
-        let vecs = if parts.is_empty() { Vec::new() } else { retry3("memory embedding", || self.embed(&parts, false)).await? };
-        let parts: Vec<(String, Option<Vec<f32>>)> = parts.into_iter().zip(vecs.into_iter().map(Some)).collect();
+        // Online Only has no embedder: the turn is kept for keyword search alone.
+        let parts: Vec<(String, Option<Vec<f32>>)> = if self.engine.embedder.is_offline() {
+            parts.into_iter().map(|p| (p, None)).collect()
+        } else {
+            let vecs = if parts.is_empty() { Vec::new() } else { retry3("memory embedding", || self.embed(&parts, false)).await? };
+            parts.into_iter().zip(vecs.into_iter().map(Some)).collect()
+        };
         // The turn is stored even when the player has sent another message meanwhile: it's keyed
         // by this reply's id, so it's right whatever came after. Only the sweep of deleted turns
         // waits for a current snapshot, since an older one could name a newer message as gone.
@@ -830,11 +862,15 @@ impl Ai {
             if parts.is_empty() {
                 continue;
             }
-            let vecs = retry3("memory embedding", || self.embed(&parts, false)).await?;
-            if !self.is_current(&s.chat_id, seq) {
-                break;
-            }
-            let parts: Vec<(String, Option<Vec<f32>>)> = parts.into_iter().zip(vecs.into_iter().map(Some)).collect();
+            let parts: Vec<(String, Option<Vec<f32>>)> = if self.engine.embedder.is_offline() {
+                parts.into_iter().map(|p| (p, None)).collect()
+            } else {
+                let vecs = retry3("memory embedding", || self.embed(&parts, false)).await?;
+                if !self.is_current(&s.chat_id, seq) {
+                    break;
+                }
+                parts.into_iter().zip(vecs.into_iter().map(Some)).collect()
+            };
             retry_busy(|| lock(&world).remember_turn(&m.id, &parts, None)).await?;
             stored += 1;
         }
@@ -845,6 +881,10 @@ impl Ai {
     /// edited (keywords as the title, the description as the text), a small batch at a time.
     /// Until an entry is embedded it can still fire by keyword.
     async fn index_codex(&self, s: &StoryIn) -> Result<(), String> {
+        // Online Only has no embedder: Codex entries fire by their keywords alone.
+        if self.engine.embedder.is_offline() {
+            return Ok(());
+        }
         if s.codex.is_empty() && !lock(&self.worlds).contains_key(&s.chat_id) {
             return Ok(());
         }
@@ -898,6 +938,10 @@ impl Ai {
     async fn turn_query(&self, s: &StoryIn) -> Query {
         let Some(last) = s.history.last().filter(|m| m.role == "player" && !m.afterword && !m.text.trim().is_empty()) else { return Query::default() };
         if lock(&self.stories).get(&s.chat_id).notes.contains_key(&note_key(last)) {
+            return Query::default();
+        }
+        // Online Only: keywords only, every turn.
+        if self.engine.embedder.is_offline() {
             return Query::default();
         }
         let started = std::time::Instant::now();
@@ -2494,7 +2538,7 @@ impl Ai {
             let mut told = String::new();
             // Overused names never reach the player (names.rs). Steering past one uses the local
             // model's tokens, so it stands down while the online API narrates (api.rs).
-            let banned = if api::narrating() { Vec::new() } else { names::banned_for(story) };
+            let banned = if api::narrating() || self.engine.narrator.is_offline() { Vec::new() } else { names::banned_for(story) };
             let end = names::guarded_stream(&self.http, &self.engine.narrator, &first, &prompt, budget, &bans, banned, &mut cancel, |safe| {
                 let out = filter.push(safe);
                 if !out.is_empty() {
@@ -2701,9 +2745,12 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
     let fate = ai.sync_world(&story)?;
     ai.claim_slot(&mut slot, &chat).await;
     let prompt = ai.narrator_prompt(&story, Open::None, None, &Query::default()).await;
-    let body = json!({ "prompt": prompt, "id_slot": SLOT_NARRATOR, "cache_prompt": true, "n_predict": 0 });
-    if let Err(e) = llama::complete(&ai.http, &ai.engine.narrator, body).await {
-        eprintln!("[ai] prewarm failed: {e}");
+    // Online Only: nothing local to warm.
+    if !ai.engine.narrator.is_offline() {
+        let body = json!({ "prompt": prompt, "id_slot": SLOT_NARRATOR, "cache_prompt": true, "n_predict": 0 });
+        if let Err(e) = llama::complete(&ai.http, &ai.engine.narrator, body).await {
+            eprintln!("[ai] prewarm failed: {e}");
+        }
     }
     // Each switch is read once here, so a turn's background work agrees with itself.
     let sys = story.systems.clone();
@@ -2945,7 +2992,8 @@ pub struct ThreadOut {
 #[tauri::command]
 pub async fn ai_recall(ai: State<'_, AiState>, chat_id: String, query: String, k: usize, skip: Vec<String>) -> Result<Vec<crate::world::memory::Hit>, String> {
     let ai = ai.get()?;
-    let v = ai.embed(std::slice::from_ref(&query), true).await?.pop();
+    // Without an embedder (Online Only) the search is by keywords alone.
+    let v = if ai.engine.embedder.is_offline() { None } else { ai.embed(std::slice::from_ref(&query), true).await?.pop() };
     let world = ai.world(&chat_id)?;
     let w = lock(&world);
     w.recall(&query, v.as_deref(), k.clamp(1, 50), &skip.into_iter().collect())
@@ -3272,9 +3320,14 @@ pub async fn ai_info(ai: State<'_, AiState>) -> Result<EngineInfo, String> {
     let (narrator, ne) = state_name(ai.engine.narrator.state());
     let (embedder, ee) = state_name(ai.engine.embedder.state());
     let p = ai.paths.clone();
+    // Online Only: the online model is the model, and there's no local one.
+    let online = p.is_online().then(|| api::config().model);
     tauri::async_runtime::spawn_blocking(move || {
         // The model's own name when the file carries one, else the file's.
         let name = |path: &std::path::Path| {
+            if let Some(m) = &online {
+                return m.clone();
+            }
             gguf::read_name(path)
                 .ok()
                 .map(|n| n.trim().to_string())
@@ -3287,10 +3340,11 @@ pub async fn ai_info(ai: State<'_, AiState>) -> Result<EngineInfo, String> {
             narrator,
             embedder,
             error: ne.or(ee),
-            backend: p.server_exe.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            backend: if p.is_online() { "online".into() } else { p.server_exe.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() },
             model: name(&p.narrator_model),
             model_bytes: size(&p.narrator_model),
-            memory_model: name(&p.embed_model),
+            // Online Only has no embedder: memory is searched by keywords alone.
+            memory_model: if p.is_online() { String::new() } else { name(&p.embed_model) },
             memory_model_bytes: size(&p.embed_model),
             context: engine::SLOT_CTX,
             saves: saves.iter().filter(|(f, _)| f.extension().is_some_and(|x| x == "db")).count(),

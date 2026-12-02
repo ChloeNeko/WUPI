@@ -56,9 +56,28 @@ pub struct Server {
     stopping: Arc<AtomicBool>,
     /// Counts the times it was started over after a crash: its slots start empty each time.
     relaunches: Arc<AtomicU64>,
+    /// Online Only: there is no local server; every call it would answer goes to the online API
+    /// (api.rs) or fails at once.
+    offline: bool,
+    /// Keeps an offline server's state channel open, so waiting for it is never an error.
+    _state: Option<Arc<watch::Sender<State>>>,
 }
 
+/// What a call the local model would answer gets when there is none (Online Only).
+pub const OFFLINE: &str = "WUPI is running online only, and this needs the local model";
+
 impl Server {
+    /// A stand in for a server that isn't running (Online Only): always ready, answers nothing.
+    pub fn offline(name: &'static str) -> Server {
+        let (tx, rx) = watch::channel(State::Ready);
+        Server { name, port: 0, state: rx, child: Arc::new(Mutex::new(None)), stopping: Arc::new(AtomicBool::new(true)), relaunches: Arc::new(AtomicU64::new(0)), offline: true, _state: Some(Arc::new(tx)) }
+    }
+
+    /// Whether this is the stand in for a local server that isn't running (Online Only).
+    pub fn is_offline(&self) -> bool {
+        self.offline
+    }
+
     pub fn state(&self) -> State {
         self.state.borrow().clone()
     }
@@ -105,7 +124,7 @@ pub struct Paths {
     pub server_exe: PathBuf,
     pub narrator_model: PathBuf,
     pub embed_model: PathBuf,
-    /// The interpreter's own adapter, when engine/train has made one (models/interpreter-lora.gguf).
+    /// The interpreter's own adapter, when there is one (interpreter-lora.gguf beside the model).
     pub interpreter_lora: Option<PathBuf>,
     /// App data: logs, saved KV caches, story bookkeeping, cached token bans.
     pub data: PathBuf,
@@ -126,9 +145,30 @@ impl Paths {
         self.data.parent().map(|p| p.join("saves")).unwrap_or_else(|| self.data.join("saves"))
     }
 
-    /// Finds `engine/` and `models/`: env overrides first, then any folder above the exe (dev builds
-    /// run from src-tauri/target), then the bundled resources.
-    pub fn locate(data: PathBuf, resources: Option<PathBuf>) -> Result<Paths, String> {
+    /// Online Only: no engine and no model files, only the app data.
+    pub fn online(data: PathBuf) -> Paths {
+        Paths { server_exe: PathBuf::new(), narrator_model: PathBuf::new(), embed_model: PathBuf::new(), interpreter_lora: None, data }
+    }
+
+    /// Whether there are no local files at all (Online Only).
+    pub fn is_online(&self) -> bool {
+        self.server_exe.as_os_str().is_empty()
+    }
+
+    /// The engine and models the first-run setup or Settings > Local chose (`chosen`: the
+    /// llama-server.exe, the narrator model, the embedder), when all three are there. Otherwise
+    /// a WUPI folder laid out the old way (see `find_root`).
+    pub fn resolve(data: PathBuf, resources: Option<PathBuf>, chosen: Option<(PathBuf, PathBuf, PathBuf)>) -> Result<Paths, String> {
+        if let Some((exe, narrator, embed)) = chosen.filter(|(e, n, m)| e.is_file() && n.is_file() && m.is_file()) {
+            let lora = narrator.parent().map(|d| d.join("interpreter-lora.gguf")).filter(|p| p.is_file());
+            return Ok(Paths { server_exe: exe, narrator_model: narrator, embed_model: embed, interpreter_lora: lora, data });
+        }
+        Self::locate(data, resources)
+    }
+
+    /// The WUPI folder a dev checkout runs from (`engine/` and `models/model.gguf` in it), if
+    /// there is one above the exe or the working folder.
+    pub fn find_root(resources: Option<PathBuf>) -> Option<PathBuf> {
         let mut roots: Vec<PathBuf> = Vec::new();
         if let Ok(r) = std::env::var("WUPI_ROOT") {
             roots.push(PathBuf::from(r));
@@ -142,10 +182,13 @@ impl Paths {
         if let Some(r) = resources {
             roots.push(r);
         }
-        let root = roots
-            .into_iter()
-            .find(|r| r.join("models").join("model.gguf").is_file() && r.join("engine").is_dir())
-            .ok_or("could not find the engine and models folders")?;
+        roots.into_iter().find(|r| r.join("models").join("model.gguf").is_file() && r.join("engine").is_dir())
+    }
+
+    /// Finds `engine/` and `models/`: env overrides first, then any folder above the exe (dev builds
+    /// run from src-tauri/target), then the bundled resources.
+    pub fn locate(data: PathBuf, resources: Option<PathBuf>) -> Result<Paths, String> {
+        let root = Self::find_root(resources).ok_or("WUPI isn't set up yet: no engine and models were chosen")?;
         let engine = ["cuda", "vulkan", "cpu"]
             .iter()
             .map(|b| root.join("engine").join(b).join("llama-server.exe"))
@@ -370,7 +413,7 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result
     let child = Arc::new(Mutex::new(Some(child)));
     let stopping = Arc::new(AtomicBool::new(false));
     let relaunches = Arc::new(AtomicU64::new(0));
-    let server = Server { name, port, state: rx, child: child.clone(), stopping: stopping.clone(), relaunches: relaunches.clone() };
+    let server = Server { name, port, state: rx, child: child.clone(), stopping: stopping.clone(), relaunches: relaunches.clone(), offline: false, _state: None };
     let health = server.url("/health");
     let exe = exe.to_path_buf();
     tauri::async_runtime::spawn(async move {
@@ -464,6 +507,16 @@ impl Engine {
         let ep = free_port()?;
         let embedder = spawn("embedder", &p.server_exe, embed_args(p, ep), ep)?;
         Ok(Engine { narrator, embedder })
+    }
+
+    /// Online Only: no local servers at all. Narration and everything else that writes goes to
+    /// the online API (api::route); what only the local model can do is switched off.
+    pub fn online(p: &Paths) -> Result<Engine, String> {
+        for d in [p.kv_dir(), p.stories_dir()] {
+            fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        INTERPRETER_LORA.store(false, Ordering::SeqCst);
+        Ok(Engine { narrator: Server::offline("narrator"), embedder: Server::offline("embedder") })
     }
 
     pub fn stop(&self) {
