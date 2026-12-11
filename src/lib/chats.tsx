@@ -1,15 +1,13 @@
-import { get, set } from "idb-keyval";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Card, PlayerCard } from "@/lib/cards";
 import { fillNames, smartQuotes } from "@/lib/chatText";
+import { onDisk, readAll, writer } from "@/lib/disk";
 import { storyDeleted } from "@/lib/narrator";
 
 /**
- * Stories in progress. Every chat is a save: it updates as you play.
- * TODO: move to the Rust backend (SQLite) with the rest of the library.
+ * Stories in progress. Every chat is a save: it updates as you play. Each is a chat.json in its
+ * story's folder in the WUPI folder's Data\Saves, beside its world (disk.ts).
  */
-
-const CHATS_KEY = "wupi.chats.v1";
 
 export type ChatRole = "narrator" | "player";
 
@@ -130,6 +128,7 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
   // Written back only once they loaded: after a failed read the list is empty, and saving it
   // would wipe every story.
   const [loaded, setLoaded] = useState(false);
+  const write = useRef<((l: Chat[]) => void) | null>(null);
   // Stories deleted this session. A story screen closing a moment later (WUPI deleting the open
   // story) saves its last state on the way out, and that must not bring it back.
   const deleted = useRef(new Set<string>());
@@ -140,10 +139,13 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let alive = true;
     setFailed(false);
-    get<Chat[]>(CHATS_KEY)
+    readAll<Chat>("chats")
       .then((c) => {
         if (!alive) return;
-        setChats(c ?? []);
+        // Most recently played first, as they were kept before they were files.
+        const list = onDisk() ? c.slice().sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)) : c;
+        write.current = writer("chats", list, (e) => console.error("stories couldn't be saved", e));
+        setChats(list);
         setLoaded(true);
       })
       .catch((e) => {
@@ -157,7 +159,7 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
   }, [attempt]);
 
   useEffect(() => {
-    if (loaded) set(CHATS_KEY, chats).catch((e) => console.error("stories couldn't be saved", e));
+    if (loaded) write.current?.(chats);
   }, [chats, loaded]);
 
   const saveChat = useCallback((chat: Chat) => {

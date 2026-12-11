@@ -385,7 +385,7 @@ impl Ai {
         let engine = if paths.is_online() { Engine::online(&paths)? } else { Engine::start(&paths)? };
         let (narrating, _) = watch::channel(false);
         let ai = Arc::new(Ai {
-            stories: StdMutex::new(story::Stories::new(paths.stories_dir())),
+            stories: StdMutex::new(story::Stories::new(paths.saves_dir())),
             paths,
             engine,
             http: reqwest::Client::builder().pool_idle_timeout(Duration::from_secs(90)).build().map_err(|e| e.to_string())?,
@@ -755,7 +755,7 @@ impl Ai {
             return Ok(w.clone());
         }
         let id: String = chat.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-        let w = Arc::new(StdMutex::new(World::open(&self.paths.saves_dir().join(format!("{id}.db")))?));
+        let w = Arc::new(StdMutex::new(World::open(&self.paths.world_db(&id))?));
         map.insert(chat.to_string(), w.clone());
         Ok(w)
     }
@@ -1120,9 +1120,8 @@ impl Ai {
     /// Most turns are one call. Every step is in the session log.
     async fn interpret(&self, s: &StoryIn, scene: &crate::world::resolve::Scene, text: &str, said: &[String]) -> Result<Intent, String> {
         let deed = speech::without(text);
-        let banked = interpret::banked(&self.paths.data, &deed);
         let state = scene.to_json();
-        let prompt = compose::interpreter_request(s, &state, text, said, &banked, &[]);
+        let prompt = compose::interpreter_request(s, &state, text, said, &[]);
         let (first, sure) = self.ask_scored::<Intent>(queue::TURN, "interpreter", || profiles::interpreter(&prompt, 400, 0.1, scene.schema())).await?;
         let mut reading = first;
         let mut voted = false;
@@ -1150,7 +1149,7 @@ impl Ai {
         if !looks.is_empty() {
             let questions: Vec<&str> = looks.iter().map(|l| l.question()).collect();
             eprintln!("[ai] interpreter second look: {}", questions.join(" "));
-            let again = compose::interpreter_request(s, &state, text, said, &banked, &questions);
+            let again = compose::interpreter_request(s, &state, text, said, &questions);
             match self.ask::<Intent>(queue::TURN, "interpreter second look", || profiles::interpreter(&again, 400, 0.1, scene.schema())).await {
                 Ok(a) => {
                     let before = reading.actions.len() + usize::from(reading.travel.is_some());
@@ -2703,8 +2702,7 @@ pub async fn ai_new_life(ai: State<'_, AiState>, story: StoryIn, new_chat_id: St
         let _slot = ai.slot0.lock().await;
         ai.sync_world(&story)?;
     }
-    let id: String = new_chat_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-    let path = ai.paths.saves_dir().join(format!("{id}.db"));
+    let path = ai.paths.world_db(&new_chat_id);
     {
         let old = ai.world(&story.chat_id)?;
         let w = lock(&old);
@@ -3194,7 +3192,8 @@ pub async fn ai_story_delete(ai: State<'_, AiState>, chat_id: String) -> Result<
     // Background tasks let go of the database within moments of the bump above; Windows won't
     // delete a file a moment sooner, so keep trying briefly instead of leaving it behind.
     let kv = ai.paths.kv_dir().join(kv_file(&chat_id));
-    let db = ai.paths.saves_dir().join(format!("{}.db", kv_file(&chat_id).trim_end_matches(".bin")));
+    let story = ai.paths.story_dir(&chat_id);
+    let db = ai.paths.world_db(&chat_id);
     let paths = [
         kv,
         db.clone(),
@@ -3204,6 +3203,7 @@ pub async fn ai_story_delete(ai: State<'_, AiState>, chat_id: String) -> Result<
     let gone = |paths: &[std::path::PathBuf]| !paths.iter().filter_map(|p| fs::remove_file(p).err()).any(|e| e.kind() != std::io::ErrorKind::NotFound);
     for _ in 0..12 {
         if gone(&paths) {
+            let _ = fs::remove_dir_all(&story);
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -3215,6 +3215,7 @@ pub async fn ai_story_delete(ai: State<'_, AiState>, chat_id: String) -> Result<
         for _ in 0..120 {
             tokio::time::sleep(Duration::from_secs(5)).await;
             if gone(&paths) {
+                let _ = fs::remove_dir_all(&story);
                 return;
             }
         }
@@ -3248,7 +3249,7 @@ pub struct Glance {
 #[tauri::command]
 pub async fn ai_glance(ai: State<'_, AiState>, chat_ids: Vec<String>) -> Result<Vec<Glance>, String> {
     let ai = ai.get()?;
-    let dir = ai.paths.saves_dir();
+    let paths = ai.paths.clone();
     let dead = lock(&ai.dead).clone();
     tauri::async_runtime::spawn_blocking(move || {
         use crate::world::clock;
@@ -3257,8 +3258,7 @@ pub async fn ai_glance(ai: State<'_, AiState>, chat_ids: Vec<String>) -> Result<
             if dead.contains(&chat) {
                 continue;
             }
-            let id: String = chat.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-            let path = dir.join(format!("{id}.db"));
+            let path = paths.world_db(&chat);
             if !path.is_file() {
                 continue;
             }
@@ -3335,7 +3335,10 @@ pub async fn ai_info(ai: State<'_, AiState>) -> Result<EngineInfo, String> {
                 .unwrap_or_else(|| path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default())
         };
         let size = |path: &std::path::Path| fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-        let saves = folder(&p.saves_dir());
+        // Each story is a folder in Saves: its world, its chat and its notes.
+        let saves: Vec<Vec<(std::path::PathBuf, u64)>> = fs::read_dir(p.saves_dir())
+            .map(|rd| rd.filter_map(Result::ok).map(|e| e.path()).filter(|d| d.is_dir()).map(|d| folder(&d)).collect())
+            .unwrap_or_default();
         EngineInfo {
             narrator,
             embedder,
@@ -3347,8 +3350,8 @@ pub async fn ai_info(ai: State<'_, AiState>) -> Result<EngineInfo, String> {
             memory_model: if p.is_online() { String::new() } else { name(&p.embed_model) },
             memory_model_bytes: size(&p.embed_model),
             context: engine::SLOT_CTX,
-            saves: saves.iter().filter(|(f, _)| f.extension().is_some_and(|x| x == "db")).count(),
-            saves_bytes: saves.iter().map(|(_, n)| n).sum(),
+            saves: saves.iter().filter(|s| s.iter().any(|(f, _)| f.file_name().is_some_and(|n| n == "world.db"))).count(),
+            saves_bytes: saves.iter().flatten().map(|(_, n)| n).sum(),
             cache_bytes: folder(&p.kv_dir()).iter().map(|(_, n)| n).sum(),
         }
     })

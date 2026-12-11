@@ -13,17 +13,12 @@
 //!   (`merge_look`); nothing is ever taken away, and if the model still says no, nothing changes.
 //!   The scene decides whether a look is worth asking at all: no rest with enemies at hand, no
 //!   purchase with nobody selling, no attack with nobody here.
-//! - **Worked examples** (`examples_block`, `Bank`): a few solved turns the interpreter sees
-//!   before every real one, plus up to two from a bank of verified turns (engine/train) picked
-//!   by how alike their words are. The interpreter only, never the narrator: it writes JSON, so
+//! - **Worked examples** (`examples_block`): a few solved turns the interpreter sees before
+//!   every real one. The interpreter only, never the narrator: it writes JSON, so
 //!   there's no prose to copy, and every id in an example is moved out of reach of the real
 //!   scene's ids (EXAMPLE_IDS), so the grammar can't let one leak into a real answer.
 
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::world::resolve::{Action, Intent, Kind, Scene, Thing, RISKY};
 use crate::world::words;
@@ -422,167 +417,16 @@ pub fn examples_block() -> String {
     examples().iter().map(Example::turns).collect()
 }
 
-/* The bank of verified turns */
-
-/// A verified turn from a real story (engine/train labels them): the user turn the interpreter
-/// got and the right answer. Its ids are moved up past EXAMPLE_IDS when it's loaded.
-#[derive(Deserialize)]
-struct BankLine {
-    user: String,
-    answer: String,
-}
-
-struct Entry {
-    words: Vec<String>,
-    example: Example,
-}
-
-/// The longest user turn a banked example may have: a scene with a crowd in it is too long
-/// to be worth reading every turn.
-const BANK_USER_MAX: usize = 3000;
-
-/// How alike a banked turn's words must be to the player's (shared words over all words).
-const BANK_MIN_LIKENESS: f64 = 0.3;
-
-/// Banked examples per request.
-pub const BANK_PICK: usize = 2;
-
-struct Loaded {
-    path: PathBuf,
-    modified: Option<std::time::SystemTime>,
-    entries: Vec<Entry>,
-}
-
-static BANK: Mutex<Option<Loaded>> = Mutex::new(None);
-
-/// Where the bank lives: the WUPI folder's `Data\Examples\interpreter.jsonl`, one verified turn
-/// per line.
-pub fn bank_path(data: &Path) -> PathBuf {
-    data.join("Examples").join("interpreter.jsonl")
-}
-
-/// The banked examples most like this turn, as turns ready for the request. Empty when there's
-/// no bank, or nothing in it is alike enough. The file is read again whenever it changes.
-pub fn banked(data: &Path, player: &str) -> String {
-    let path = bank_path(data);
-    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-    let mut bank = BANK.lock().unwrap_or_else(|e| e.into_inner());
-    let stale = bank.as_ref().is_none_or(|b| b.path != path || b.modified != modified);
-    if stale {
-        let entries = std::fs::read_to_string(&path).map(|t| parse_bank(&t)).unwrap_or_default();
-        if !entries.is_empty() {
-            eprintln!("[ai] interpreter bank: {} verified turns", entries.len());
-        }
-        *bank = Some(Loaded { path, modified, entries });
-    }
-    let Some(b) = bank.as_ref() else { return String::new() };
-    pick(&b.entries, player).into_iter().map(|e| e.example.turns()).collect()
-}
-
-fn parse_bank(text: &str) -> Vec<Entry> {
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str::<BankLine>(l).ok())
-        .filter_map(|b| {
-            let (user, answer) = lift_ids(&super::compose::strip_markers(&b.user), &super::compose::strip_markers(&b.answer))?;
-            if user.len() > BANK_USER_MAX || user.contains(['\u{2014}', '\u{2013}']) || answer.contains(['\u{2014}', '\u{2013}']) {
-                return None;
-            }
-            let player = between(&user, "<player>", "</player>")?;
-            Some(Entry { words: content_words(player), example: Example { user, answer } })
-        })
-        .collect()
-}
-
-fn pick<'a>(entries: &'a [Entry], player: &str) -> Vec<&'a Entry> {
-    let mine = content_words(player);
-    if mine.is_empty() {
-        return Vec::new();
-    }
-    let mut scored: Vec<(f64, &Entry)> = entries.iter().map(|e| (likeness(&mine, &e.words), e)).filter(|(s, _)| *s >= BANK_MIN_LIKENESS).collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    scored.into_iter().take(BANK_PICK).map(|(_, e)| e).collect()
-}
-
-fn likeness(a: &[String], b: &[String]) -> f64 {
-    let shared = a.iter().filter(|w| b.contains(w)).count() as f64;
-    let all = (a.len() + b.len()) as f64 - shared;
-    if all == 0.0 { 0.0 } else { shared / all }
-}
-
-const STOP: [&str; 40] = [
-    "i", "me", "my", "the", "a", "an", "and", "or", "to", "of", "in", "on", "at", "for", "with", "from", "into", "up", "down", "out", "over", "her", "his", "him", "she", "he",
-    "it", "its", "them", "their", "they", "then", "that", "this", "as", "is", "be", "so", "but", "while",
-];
-
-/// The words that carry meaning, cut to a rough stem so "sleeping" meets "sleep".
-fn content_words(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for w in words::normalize(text).split_whitespace() {
-        let w = w.trim_matches('\'');
-        if w.len() < 3 || STOP.contains(&w) {
-            continue;
-        }
-        let stem = ["ing", "ed", "es", "s"].iter().find_map(|e| w.strip_suffix(e).filter(|s| s.len() >= 3)).unwrap_or(w).to_string();
-        if !out.contains(&stem) {
-            out.push(stem);
-        }
-    }
-    out
-}
-
-fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
-    let a = s.find(open)? + open.len();
-    let b = s[a..].find(close)? + a;
-    Some(s[a..b].trim())
-}
-
-/// A banked turn with every scene id moved up by EXAMPLE_IDS, in its <state> and its answer
-/// alike. None when either isn't what the interpreter reads and writes.
-fn lift_ids(user: &str, answer: &str) -> Option<(String, String)> {
-    let state_text = between(user, "<state>", "</state>")?;
-    let mut state: Value = serde_json::from_str(state_text).ok()?;
-    let up = |v: &mut Value| {
-        if let Some(n) = v.as_i64() {
-            *v = json!(n + EXAMPLE_IDS);
-        }
-    };
-    if let Some(here) = state.get_mut("here").and_then(|h| h.as_array_mut()).and_then(|h| h.first_mut()) {
-        up(here);
-    }
-    for key in ["exits", "people", "items_here", "features", "carrying", "for_sale", "abilities", "places"] {
-        if let Some(list) = state.get_mut(key).and_then(Value::as_array_mut) {
-            for row in list {
-                if let Some(id) = row.as_array_mut().and_then(|r| r.first_mut()) {
-                    up(id);
-                }
-            }
-        }
-    }
-    if let Some(list) = state.get_mut("companions").and_then(Value::as_array_mut) {
-        list.iter_mut().for_each(up);
-    }
-    let mut a: Value = serde_json::from_str(answer.trim()).ok()?;
-    // Only answers in the current shape: they have to teach what the grammar now asks for.
-    a.get("goes")?.as_str()?;
-    for act in a.get_mut("actions")?.as_array_mut()? {
-        for key in ["target", "with", "by"] {
-            if let Some(v) = act.get_mut(key) {
-                up(v);
-            }
-        }
-    }
-    if let Some(to) = a.get_mut("travel").and_then(|t| t.get_mut("to")) {
-        up(to);
-    }
-    serde_json::from_value::<Intent>(a.clone()).ok()?;
-    let user = user.replacen(state_text, &state.to_string(), 1);
-    Some((user, a.to_string()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
+
+    fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
+        let a = s.find(open)? + open.len();
+        let b = s[a..].find(close)? + a;
+        Some(s[a..b].trim())
+    }
 
     fn scene() -> Scene {
         Scene {
@@ -718,27 +562,5 @@ mod tests {
             assert!(!e.user.contains(['\u{2014}', '\u{2013}']) && !e.answer.contains(['\u{2014}', '\u{2013}']), "no dashes");
         }
         assert!(!examples_block().is_empty());
-    }
-
-    #[test]
-    fn the_bank_lifts_ids_and_picks_alike_turns() {
-        let user_turn = format!("<state>\n{}\n</state>\n<story>\nRain.\n</story>\n<player>\nI rent the loft bunk and sleep till dawn.\n</player>", scene().to_json());
-        let answer = json!({ "goes": "stays", "actions": [{ "kind": "buy", "target": 4, "target_name": null, "with": null, "how": "", "edge": [], "by": null }, { "kind": "rest", "target": null, "target_name": null, "with": null, "how": "sleep till dawn", "edge": [], "by": null }], "travel": null, "recall": [], "mood": "none" });
-        let old = json!({ "actions": [], "travel": null, "recall": [], "mood": "none" });
-        let lines = format!(
-            "{}\n{}\nnot json\n{}\n",
-            json!({ "user": user_turn, "answer": answer.to_string() }),
-            json!({ "user": user_turn, "answer": old.to_string() }),
-            json!({ "user": user_turn.replace("loft bunk and sleep till dawn", "punch the cook"), "answer": answer.to_string() })
-        );
-        let entries = parse_bank(&lines);
-        assert_eq!(entries.len(), 2, "the old shape and the broken line are left out");
-        let e = &entries[0].example;
-        assert!(e.answer.contains(&format!("\"target\":{}", 4 + EXAMPLE_IDS)), "{}", e.answer);
-        assert!(e.user.contains(&format!("[{},\"Hesk\"", 3 + EXAMPLE_IDS)), "{}", e.user);
-        let picked = pick(&entries, "I want to sleep in the loft bunk until dawn.");
-        assert_eq!(picked.len(), 1);
-        assert!(picked[0].example.user.contains("sleep till dawn"));
-        assert!(pick(&entries, "I sharpen my sword.").is_empty());
     }
 }

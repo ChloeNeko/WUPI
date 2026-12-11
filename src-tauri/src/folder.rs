@@ -5,13 +5,13 @@
 //! WUPI\
 //!   WUPI.exe
 //!   Backups\   library backups (Settings > Storage)
-//!   Data\      everything WUPI makes as it runs, a folder each:
-//!     Caches\    story caches, cached token bans
-//!     Examples\  the interpreter's bank
-//!     Saves\     one world per story
-//!     Stories\   story bookkeeping
-//!     WebView\   the app's own storage: cards, Codex, Player Cards, stories, preferences
-//!     setup.json, api.json
+//!   Data\      everything WUPI keeps as it runs (store.rs):
+//!     Cache\     story caches and the app's browser cache, all safe to lose
+//!     Cards\     a file per card
+//!     Codex\     a file per Codex
+//!     Player\    a file per Player Card
+//!     Saves\     a folder per story: its chat, its world and the engine's notes
+//!     Settings\  preferences.json, setup.json, api.json
 //!   Engine\    llama.cpp, a folder per build (cuda, vulkan, cpu)
 //!   Logs\      one log per session
 //!   Models\    the storyteller and memory models
@@ -63,9 +63,9 @@ pub fn models() -> PathBuf {
 pub fn backups() -> PathBuf {
     root().join("Backups")
 }
-/// The app's own browser storage (cards, stories and preferences live there).
+/// The app's browser profile. Only a cache: the library is kept in Data's own folders.
 pub fn webview() -> PathBuf {
-    data().join("WebView")
+    webview_in(&data())
 }
 
 /// A path as it's written down: inside the WUPI folder, relative to it, so the whole folder can
@@ -83,7 +83,7 @@ pub fn load(p: &Path) -> PathBuf {
    once, the first time this WUPI starts, before anything opens them. */
 
 /// The same place, however it's spelled (Windows paths ignore case).
-fn same(a: &Path, b: &Path) -> bool {
+pub fn same(a: &Path, b: &Path) -> bool {
     let norm = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().to_lowercase().trim_end_matches(['\\', '/']).to_string();
     norm(a) == norm(b)
 }
@@ -142,15 +142,14 @@ pub fn migrate(app: &AppHandle) -> Vec<String> {
     let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
     if let Some(r) = &roaming {
         let ai = r.join("ai");
-        moves.push((r.join("setup.json"), data.join("setup.json")));
-        moves.push((ai.join("api.json"), data.join("api.json")));
-        moves.push((ai.join("kv"), data.join("Caches")));
+        moves.push((r.join("setup.json"), data.join("Settings").join("setup.json")));
+        moves.push((ai.join("api.json"), data.join("Settings").join("api.json")));
+        moves.push((ai.join("kv"), data.join("Cache")));
         moves.push((ai.join("stories"), data.join("Stories")));
-        moves.push((ai.join("examples"), data.join("Examples")));
         moves.push((ai.join("logs"), root().join("Logs")));
         moves.push((r.join("saves"), data.join("Saves")));
         // What's left of the old data folder (cached token bans) is caches too.
-        moves.push((ai.clone(), data.join("Caches")));
+        moves.push((ai.clone(), data.join("Cache")));
     }
     if let Some(l) = &local {
         moves.push((l.join("EBWebView"), webview().join("EBWebView")));
@@ -161,17 +160,24 @@ pub fn migrate(app: &AppHandle) -> Vec<String> {
     if let Some(d) = &documents {
         moves.push((d.clone(), backups()));
     }
+    // The interpreter's bank of examples is gone with the feature that read it.
+    if let Some(r) = &roaming {
+        if fs::remove_dir_all(r.join("ai").join("examples")).is_ok() {
+            notes.push("[folder] removed the old interpreter examples".into());
+        }
+    }
     for (from, to) in &moves {
         let n = bring(from, to);
         if n > 0 {
             notes.push(format!("[folder] moved {} into {}", from.display(), to.display()));
         }
     }
+    notes.extend(tidy(&data));
 
     // A setup from AppData points at an engine and models that just moved: point it at their new
     // places, written relative to the folder.
     if let Some(l) = &local {
-        let file = data.join("setup.json");
+        let file = data.join("Settings").join("setup.json");
         if let Ok(text) = fs::read_to_string(&file) {
             let old_engine = l.join("engine").display().to_string().replace('\\', "\\\\");
             let old_models = l.join("models").display().to_string().replace('\\', "\\\\");
@@ -190,6 +196,53 @@ pub fn migrate(app: &AppHandle) -> Vec<String> {
         }
     }
     notes
+}
+
+/// Brings the first WUPI folder's Data (Caches, Examples, Stories, WebView, a flat Saves and
+/// the settings loose in Data) into the current layout.
+fn tidy(data: &Path) -> Vec<String> {
+    let mut notes = Vec::new();
+    let mut note = |n: usize, what: &str| {
+        if n > 0 {
+            notes.push(format!("[folder] {what}"));
+        }
+    };
+    note(bring(&data.join("Caches"), &data.join("Cache")), "Caches is now Cache");
+    note(bring(&data.join("WebView"), &webview_in(data)), "the browser profile moved into Cache");
+    for f in ["setup.json", "api.json"] {
+        note(bring(&data.join(f), &data.join("Settings").join(f)), &format!("{f} moved into Settings"));
+    }
+    note(usize::from(fs::remove_dir_all(data.join("Examples")).is_ok()), "removed the old interpreter examples");
+    // A world per story, loose in Saves, goes into the story's own folder, with its notes.
+    let saves = data.join("Saves");
+    let mut stories = 0;
+    if let Ok(rd) = fs::read_dir(&saves) {
+        for e in rd.flatten() {
+            let path = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some((id, rest)) = name.split_once(".db") else { continue };
+            if !path.is_file() || id.is_empty() {
+                continue;
+            }
+            stories += bring(&path, &saves.join(id).join(format!("world.db{rest}")));
+        }
+    }
+    if let Ok(rd) = fs::read_dir(data.join("Stories")) {
+        for e in rd.flatten() {
+            let path = e.path();
+            let Some(id) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
+            if path.extension().is_some_and(|x| x == "json") {
+                stories += bring(&path, &saves.join(id).join("state.json"));
+            }
+        }
+        let _ = fs::remove_dir(data.join("Stories"));
+    }
+    note(stories, "each story now has its own folder in Saves");
+    notes
+}
+
+fn webview_in(data: &Path) -> PathBuf {
+    data.join("Cache").join("WebView")
 }
 
 #[cfg(test)]
@@ -219,6 +272,35 @@ mod tests {
         assert_eq!(bring(&old.join("missing"), &new.join("x")), 0);
         assert_eq!(bring(&new.join("Saves"), &new.join("saves")), 0, "the same folder, spelled differently");
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_first_layout_is_tidied() {
+        let data = std::env::temp_dir().join(format!("wupi-tidy-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        for d in ["Caches", "Examples", "Saves", "Stories", "WebView/EBWebView"] {
+            fs::create_dir_all(data.join(d)).unwrap();
+        }
+        fs::write(data.join("Caches/a.bin"), "kv").unwrap();
+        fs::write(data.join("Examples/interpreter.jsonl"), "").unwrap();
+        fs::write(data.join("Saves/s-1.db"), "world").unwrap();
+        fs::write(data.join("Saves/s-1.db-wal"), "wal").unwrap();
+        fs::write(data.join("Stories/s-1.json"), "{}").unwrap();
+        fs::write(data.join("WebView/EBWebView/x"), "").unwrap();
+        fs::write(data.join("setup.json"), "{}").unwrap();
+
+        tidy(&data);
+        assert!(data.join("Cache/a.bin").is_file());
+        assert!(data.join("Cache/WebView/EBWebView/x").is_file());
+        assert!(data.join("Saves/s-1/world.db").is_file());
+        assert!(data.join("Saves/s-1/world.db-wal").is_file());
+        assert!(data.join("Saves/s-1/state.json").is_file());
+        assert!(data.join("Settings/setup.json").is_file());
+        for gone in ["Caches", "Examples", "Stories", "WebView", "setup.json"] {
+            assert!(!data.join(gone).exists(), "{gone}");
+        }
+        assert!(tidy(&data).is_empty(), "nothing to do the second time");
+        let _ = fs::remove_dir_all(&data);
     }
 
     #[test]

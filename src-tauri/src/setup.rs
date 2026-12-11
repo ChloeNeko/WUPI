@@ -1,6 +1,6 @@
 //! The first-run setup and Settings > Local: how WUPI runs its AI (on this PC, on this PC with an
 //! online model for narration and tracking, or online only) and, for the local model, which
-//! engine build and which model files. Kept in the WUPI folder's `Data\setup.json` (folder.rs).
+//! engine build and which model files. Kept in the WUPI folder's `Data\Settings\setup.json` (folder.rs).
 //!
 //! The engine is llama.cpp's own release, the build WUPI is made for ([`ENGINE_BUILD`]), fetched
 //! for the graphics card this PC has. Models come from a link the player pastes (Hugging Face or
@@ -43,6 +43,9 @@ pub struct Setup {
     pub embed: Option<PathBuf>,
     /// The tour of the app that follows the setup was finished or skipped.
     pub tour: bool,
+    /// The library kept by older versions inside the WebView (cards, Codex, Player Cards, stories)
+    /// was copied into Data's folders (store.rs). The old copy is left where it was.
+    pub imported: bool,
 }
 
 impl Setup {
@@ -80,7 +83,7 @@ impl Setup {
 }
 
 fn file() -> PathBuf {
-    crate::folder::data().join("setup.json")
+    crate::folder::data().join("Settings").join("setup.json")
 }
 
 /// The engine build that fits this PC's graphics: CUDA where NVIDIA's driver is installed,
@@ -440,6 +443,17 @@ pub fn setup_tour_done(app: AppHandle) -> Result<(), String> {
     let mut s = Setup::load(&app);
     s.tour = true;
     s.save(&app)
+}
+
+/// Whether the old library was brought into Data's folders yet; `done` marks it brought.
+#[tauri::command]
+pub fn setup_imported(app: AppHandle, done: bool) -> Result<bool, String> {
+    let mut s = Setup::load(&app);
+    if done && !s.imported {
+        s.imported = true;
+        s.save(&app)?;
+    }
+    Ok(s.imported)
 }
 
 /* This PC, for the setup's suggestions */

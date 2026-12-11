@@ -383,13 +383,12 @@ pub fn author_prompt(s: &StoryIn, before: &str, selected: &str, after: &str, use
 /// and carry (<state>, by short local ids) and the few messages before it, and says what they're
 /// attempting. The system turn never changes, so its slot only processes the new part.
 pub fn interpreter_prompt(s: &StoryIn, state_json: &str, player_text: &str, said: &[String]) -> String {
-    interpreter_request(s, state_json, player_text, said, "", &[])
+    interpreter_request(s, state_json, player_text, said, &[])
 }
 
-/// The interpreter's request in full: its fixed prefix (instructions and worked examples), any
-/// banked examples picked for this turn (interpret::banked, as turns), then the turn, with the
-/// second look's questions when it's being asked again (interpret::second_look).
-pub fn interpreter_request(s: &StoryIn, state_json: &str, player_text: &str, said: &[String], banked: &str, looks: &[&str]) -> String {
+/// The interpreter's request in full: its fixed prefix (instructions and worked examples), then
+/// the turn, with the second look's questions when it's being asked again (interpret::second_look).
+pub fn interpreter_request(s: &StoryIn, state_json: &str, player_text: &str, said: &[String], looks: &[&str]) -> String {
     let before = &s.history[..s.history.len().saturating_sub(1)];
     let story = interpreter_story(s, before);
     let mut user = format!("<state>\n{state_json}\n</state>\n<story>\n{story}\n</story>\n<player>\n{}\n</player>", clean(&speech::without(player_text)));
@@ -399,7 +398,7 @@ pub fn interpreter_request(s: &StoryIn, state_json: &str, player_text: &str, sai
     if !looks.is_empty() {
         user += &format!("\n<second_look>\n{}\n</second_look>", looks.join("\n"));
     }
-    interpreter_prefix() + banked + &turn("user", &user) + MODEL_OPEN
+    interpreter_prefix() + &turn("user", &user) + MODEL_OPEN
 }
 
 /// The few messages before the player's turn, with every piece of dialogue taken out.

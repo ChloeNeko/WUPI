@@ -8,6 +8,7 @@ mod logs;
 mod ai;
 mod folder;
 mod setup;
+mod store;
 mod update;
 mod world;
 
@@ -190,6 +191,12 @@ pub fn run() {
             setup::setup_cancel,
             setup::setup_save,
             setup::setup_tour_done,
+            setup::setup_imported,
+            store::store_list,
+            store::store_put,
+            store::store_delete,
+            store::store_prefs,
+            store::store_set_prefs,
             setup::setup_system,
             update::app_update_check,
             update::app_update_install,

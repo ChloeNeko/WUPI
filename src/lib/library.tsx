@@ -1,15 +1,14 @@
-import { get, set } from "idb-keyval";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Card, Codex, PlayerCard } from "@/lib/cards";
+import { onDisk, readAll, writer } from "@/lib/disk";
 
 /**
- * The user's cards, player cards and codex.
- * TODO: move to the Rust backend (SQLite) once storage lands there. IndexedDB keeps things alive until then.
+ * The user's cards, Player Cards and Codex: a file each in the WUPI folder's Data\Cards,
+ * Data\Player and Data\Codex (disk.ts).
  */
 
-const CARDS_KEY = "wupi.cards.v1";
-const PLAYERS_KEY = "wupi.players.v1";
-const CODEX_KEY = "wupi.codex.v1";
+/** Newest first, as they were shown before they were files. */
+const newest = <T extends { createdAt: number }>(list: T[]) => (onDisk() ? list.slice().sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)) : list);
 
 interface LibraryCtx {
   ready: boolean;
@@ -66,6 +65,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   // Only a library that loaded is ever written back: after a failed read the lists are empty,
   // and saving them would wipe everything the user has.
   const [loaded, setLoaded] = useState(false);
+  const writers = useRef<{ cards: (l: Card[]) => void; players: (l: PlayerCard[]) => void; codex: (l: Codex[]) => void } | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
@@ -73,12 +73,20 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let alive = true;
     setFailed(false);
-    Promise.all([get<LegacyCard[]>(CARDS_KEY), get<PlayerCard[]>(PLAYERS_KEY), get<Codex[]>(CODEX_KEY)])
+    Promise.all([readAll<LegacyCard>("cards"), readAll<PlayerCard>("players"), readAll<Codex>("codex")])
       .then(([c, p, x]) => {
         if (!alive) return;
-        setCards((c ?? []).map(migrateCard));
-        setPlayers((p ?? []).map(migratePlayer));
-        setCodex(x ?? []);
+        const cards = newest(c.map(migrateCard));
+        const players = newest(p.map(migratePlayer));
+        const codex = newest(x);
+        writers.current = {
+          cards: writer("cards", cards, (e) => console.error("cards couldn't be saved", e)),
+          players: writer("players", players, (e) => console.error("player cards couldn't be saved", e)),
+          codex: writer("codex", codex, (e) => console.error("codex couldn't be saved", e)),
+        };
+        setCards(cards);
+        setPlayers(players);
+        setCodex(codex);
         setLoaded(true);
       })
       .catch((e) => {
@@ -92,13 +100,13 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   }, [attempt]);
 
   useEffect(() => {
-    if (loaded) set(CARDS_KEY, cards).catch((e) => console.error("cards couldn't be saved", e));
+    if (loaded) writers.current?.cards(cards);
   }, [cards, loaded]);
   useEffect(() => {
-    if (loaded) set(PLAYERS_KEY, players).catch((e) => console.error("player cards couldn't be saved", e));
+    if (loaded) writers.current?.players(players);
   }, [players, loaded]);
   useEffect(() => {
-    if (loaded) set(CODEX_KEY, codex).catch((e) => console.error("codex couldn't be saved", e));
+    if (loaded) writers.current?.codex(codex);
   }, [codex, loaded]);
 
   const saveCard = useCallback((card: Card) => setCards((l) => upsert(l, card)), []);

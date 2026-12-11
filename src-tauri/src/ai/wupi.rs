@@ -552,7 +552,7 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> &'a str {
 pub async fn ai_wupi_tool(ai: State<'_, AiState>, chat_id: String, tool: String, args: Value) -> Result<Value, String> {
     let ai = ai.get()?;
     let id: String = chat_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-    if !ai.paths.saves_dir().join(format!("{id}.db")).is_file() {
+    if !ai.paths.world_db(&id).is_file() {
         return Err("this story hasn't been played yet, so its world doesn't exist until it's opened".into());
     }
     // The embedder works outside the world's lock.

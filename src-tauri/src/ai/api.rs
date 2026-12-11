@@ -156,7 +156,7 @@ static API: OnceLock<Api> = OnceLock::new();
 
 /// Loads the saved settings and checks the connection in the background.
 pub fn init(data: &Path) {
-    let file = data.join("api.json");
+    let file = data.join("Settings").join("api.json");
     let saved: Saved = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let http = reqwest::Client::builder().pool_idle_timeout(Duration::from_secs(90)).build().unwrap_or_default();
     let _ = API.set(Api {

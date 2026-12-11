@@ -118,6 +118,11 @@ impl Server {
     }
 }
 
+/// A story's id as a folder name: letters, digits and dashes only.
+pub fn story_id(chat: &str) -> String {
+    chat.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect()
+}
+
 /// Where the engine, models and runtime files live.
 #[derive(Clone)]
 pub struct Paths {
@@ -126,25 +131,30 @@ pub struct Paths {
     pub embed_model: PathBuf,
     /// The interpreter's own adapter, when there is one (interpreter-lora.gguf beside the model).
     pub interpreter_lora: Option<PathBuf>,
-    /// The WUPI folder's Data (folder.rs): saves, the story caches, story bookkeeping, settings.
-    /// Logs sit beside it.
+    /// The WUPI folder's Data (folder.rs): Cache, Saves and the rest. Logs sit beside it.
     pub data: PathBuf,
 }
 
 impl Paths {
     /// The narrator's saved caches, and the cached token bans.
     pub fn kv_dir(&self) -> PathBuf {
-        self.data.join("Caches")
-    }
-    pub fn stories_dir(&self) -> PathBuf {
-        self.data.join("Stories")
+        self.data.join("Cache")
     }
     pub fn logs_dir(&self) -> PathBuf {
         self.data.parent().map(|p| p.join("Logs")).unwrap_or_else(|| self.data.join("Logs"))
     }
-    /// One world database per story.
+    /// A folder per story.
     pub fn saves_dir(&self) -> PathBuf {
         self.data.join("Saves")
+    }
+    /// One story's folder: its world (world.db), its chat (chat.json, written by the frontend
+    /// through store.rs) and the engine's notes on it (state.json, story.rs).
+    pub fn story_dir(&self, chat: &str) -> PathBuf {
+        self.saves_dir().join(story_id(chat))
+    }
+    /// One story's world.
+    pub fn world_db(&self, chat: &str) -> PathBuf {
+        self.story_dir(chat).join("world.db")
     }
 
     /// Online Only: no engine and no model files, only the app data.
@@ -497,7 +507,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn start(p: &Paths) -> Result<Engine, String> {
-        for d in [p.kv_dir(), p.stories_dir()] {
+        for d in [p.kv_dir(), p.saves_dir()] {
             fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         let np = free_port()?;
@@ -514,7 +524,7 @@ impl Engine {
     /// Online Only: no local servers at all. Narration and everything else that writes goes to
     /// the online API (api::route); what only the local model can do is switched off.
     pub fn online(p: &Paths) -> Result<Engine, String> {
-        for d in [p.kv_dir(), p.stories_dir()] {
+        for d in [p.kv_dir(), p.saves_dir()] {
             fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         INTERPRETER_LORA.store(false, Ordering::SeqCst);

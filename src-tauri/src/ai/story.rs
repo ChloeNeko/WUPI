@@ -149,6 +149,9 @@ pub fn variant(text: &str) -> String {
 
 /// Writes a file so a crash mid-write can never leave it half written.
 pub fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    if let Some(d) = path.parent() {
+        fs::create_dir_all(d)?;
+    }
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, text)?;
     fs::rename(&tmp, path)
@@ -176,7 +179,7 @@ impl Stories {
     pub fn get(&mut self, chat: &str) -> &mut StoryState {
         let dir = &self.dir;
         self.map.entry(chat.to_string()).or_insert_with(|| {
-            fs::read_to_string(dir.join(format!("{}.json", safe_id(chat))))
+            fs::read_to_string(dir.join(safe_id(chat)).join("state.json"))
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or_default()
@@ -186,11 +189,11 @@ impl Stories {
     /// Forgets a deleted story and removes its file.
     pub fn remove(&mut self, chat: &str) {
         self.map.remove(chat);
-        let _ = fs::remove_file(self.dir.join(format!("{}.json", safe_id(chat))));
+        let _ = fs::remove_file(self.dir.join(safe_id(chat)).join("state.json"));
     }
 
     pub fn save(&mut self, chat: &str) {
-        let path = self.dir.join(format!("{}.json", safe_id(chat)));
+        let path = self.dir.join(safe_id(chat)).join("state.json");
         if let Some(s) = self.map.get_mut(chat) {
             if s.notes.len() > 4000 {
                 // Old notes for long gone turns are never rendered again.

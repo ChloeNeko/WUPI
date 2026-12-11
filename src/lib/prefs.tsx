@@ -1,3 +1,4 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
 export const PRONOUNS = ["He/Him", "She/Her", "They/Them"] as const;
@@ -145,12 +146,26 @@ function oneOf<T extends string>(v: unknown, list: readonly { id: T }[], fallbac
   return list.find((x) => x.id === v)?.id ?? fallback;
 }
 
+/**
+ * Settings live in the WUPI folder's Data\Settings\preferences.json (store.rs). A copy is kept in
+ * the WebView too, so the app opens with them already in place instead of flashing the defaults.
+ */
 const KEY = "wupi.prefs.v1";
 
 function load(): Prefs {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) {
+    if (raw) return clean(JSON.parse(raw));
+  } catch {
+    /* storage unavailable */
+  }
+  return DEFAULTS;
+}
+
+/** Saved Settings brought up to the current shape. */
+function clean(raw: unknown): Prefs {
+  try {
+    if (raw && typeof raw === "object") {
       // Drop fields older versions stored that no longer exist: the first accent picker (the
       // current one is accentColor), and the Suggest Choices switch, which each story now keeps
       // for itself (Chat.choicesOpen).
@@ -163,7 +178,7 @@ function load(): Prefs {
         accent: _c,
         choicesOpen: _o,
         ...saved
-      } = JSON.parse(raw) as Partial<Prefs> & {
+      } = raw as Partial<Prefs> & {
         about?: string;
         description?: string;
         genres?: string[];
@@ -183,7 +198,7 @@ function load(): Prefs {
       };
     }
   } catch {
-    /* storage unavailable */
+    /* not Settings */
   }
   return DEFAULTS;
 }
@@ -197,6 +212,19 @@ const Ctx = createContext<PrefsCtx | null>(null);
 
 export function PrefsProvider({ children }: { children: ReactNode }) {
   const [prefs, setState] = useState<Prefs>(load);
+  // The file is read before anything is written to it, so the copy in the WebView can't
+  // overwrite newer Settings.
+  const [read, setRead] = useState(!isTauri());
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    invoke<unknown>("store_prefs")
+      .then((saved) => {
+        if (saved) setState(clean(saved));
+      })
+      .catch((e) => console.error("settings couldn't be read", e))
+      .finally(() => setRead(true));
+  }, []);
 
   useEffect(() => {
     try {
@@ -204,6 +232,7 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
     } catch {
       /* storage unavailable */
     }
+    if (read && isTauri()) void invoke("store_set_prefs", { prefs }).catch((e) => console.error("settings couldn't be saved", e));
     const root = document.documentElement;
     root.classList.toggle("reduce-motion", prefs.reduceMotion);
     // Appearance is plain CSS from here (index.css): the accent as --primary, the story's prose
@@ -212,7 +241,7 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
     root.style.setProperty("--story-text", (STORY_TEXTS.find((t) => t.id === prefs.storyText) ?? STORY_TEXTS[0]).color);
     root.dataset.dialogue = prefs.dialogue;
     root.dataset.bg = prefs.background;
-  }, [prefs]);
+  }, [prefs, read]);
 
   const setPrefs = (patch: Partial<Prefs>) => setState((p) => ({ ...p, ...patch }));
 
