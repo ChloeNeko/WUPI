@@ -1,0 +1,470 @@
+//! What's affecting a body beyond its wounds: poison, sickness, drink, curses, blessings and
+//! wards, infection, lasting injuries, hunger and thirst. Each has a strength (added to every
+//! check and every fight, as words only to the AIs), may hurt over time, and ends at a set
+//! moment (absolute, so "until dawn" means dawn) or lasts until cured.
+//!
+//! - **Poison** hurts fast and fades; **sickness** and **infection** hurt slowly until treated.
+//!   Infection sets into wounds left untended for a day or more, likelier the worse they are.
+//! - **Drink** stacks: every drink makes it worse for a few hours.
+//! - **Curses** last until lifted; **blessings** and **wards** come only from the engine (an
+//!   ability, an item), never from narration alone.
+//! - **Lasting injuries** come from the worst blows: a cracked rib heals in weeks, a lost eye
+//!   never does.
+//! - **Hunger and thirst** (the player only; meta "survival" = "off" turns them off): hungry
+//!   after most of a day without food, starving after a day and a half, then it starts to kill.
+//!   Food they carry gets eaten when they're hungry. Water is everywhere people live; only deep
+//!   places, deserts and the sea make thirst a danger.
+
+use rusqlite::{params, OptionalExtension};
+
+use super::clock::{DAY, HOUR};
+use super::referee::Referee;
+use super::{err, Result, World};
+
+pub const KINDS: [&str; 9] = ["poison", "sickness", "infection", "drunk", "curse", "blessing", "ward", "injury", "other"];
+/// Kinds narration alone may never put on the player: good things come from the engine.
+pub const GRANTED: [&str; 2] = ["blessing", "ward"];
+
+/// Default strength, health lost per hour, and hours for each kind (0 = until cured).
+fn defaults(kind: &str) -> (f64, f64, i64) {
+    match kind {
+        "poison" => (-1.5, 3.0, 6),
+        "sickness" => (-1.5, 0.5, 72),
+        "infection" => (-1.5, 0.4, 0),
+        "drunk" => (-1.0, 0.0, 3),
+        "curse" => (-2.0, 0.0, 0),
+        "blessing" => (1.5, 0.0, 12),
+        "ward" => (2.0, 0.0, 10),
+        "injury" => (-1.0, 0.0, 0),
+        _ => (-0.5, 0.0, 6),
+    }
+}
+
+/// Lasting injuries from a terrible blow: name, strength, days to heal (0 = never).
+const INJURIES: [(&str, f64, i64); 6] = [
+    ("a deep scar", 0.0, 0),
+    ("a cracked rib", -1.0, 21),
+    ("a broken arm", -1.5, 42),
+    ("a wrecked knee", -1.0, 60),
+    ("a torn shoulder", -1.0, 35),
+    ("a lost eye", -1.5, 0),
+];
+
+const ALCOHOL: [&str; 14] = ["ale", "beer", "wine", "mead", "cider", "whisky", "whiskey", "rum", "grog", "brandy", "gin", "vodka", "sake", "spirits"];
+
+/// A number in 0..1 fixed by the words, so the same moment always decides the same way.
+fn stable_unit(key: &str) -> f64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in key.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    // Mixed, so keys that differ only at the end still land far apart.
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    h ^= h >> 33;
+    (h >> 11) as f64 / (1u64 << 53) as f64
+}
+
+pub fn is_alcohol(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.split(|c: char| !c.is_alphanumeric()).any(|w| ALCOHOL.contains(&w))
+}
+
+fn effect_word(kind: &str, name: &str) -> String {
+    match kind {
+        "poison" => "poisoned".into(),
+        "sickness" => "sick".into(),
+        "infection" => "a wound going bad".into(),
+        "curse" => "cursed".into(),
+        "blessing" => "blessed".into(),
+        "ward" => "warded".into(),
+        _ => name.to_string(),
+    }
+}
+
+impl World {
+    /// Puts an effect on someone. `hours` 0 uses the kind's usual span; negative means until
+    /// cured. Drink stacks; anything else of the same name is refreshed instead of doubled.
+    pub fn add_effect(&self, id: i64, name: &str, kind: &str, hours: i64) -> Result<()> {
+        let now = self.now()?;
+        let kind = if KINDS.contains(&kind) { kind } else { "other" };
+        let (strength, harm, usual) = defaults(kind);
+        let span = if hours > 0 { hours } else if hours < 0 { 0 } else { usual };
+        let until = (span > 0).then_some(now + span * HOUR);
+        let name = name.trim().chars().take(40).collect::<String>();
+        if kind == "drunk" {
+            let existing: Option<(i64, f64)> = self.db.query_row("SELECT id, strength FROM effects WHERE entity_id = ?1 AND kind = 'drunk'", params![id], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(err)?;
+            if let Some((e, s)) = existing {
+                let words = if s - 1.0 <= -3.0 { "very drunk" } else { "drunk" };
+                self.db.execute("UPDATE effects SET strength = MAX(-4.0, strength - 1.0), until = ?2, name = ?3 WHERE id = ?1", params![e, until, words]).map_err(err)?;
+                return Ok(());
+            }
+            self.db.execute("INSERT INTO effects (entity_id, name, kind, strength, harm, since, until) VALUES (?1, 'tipsy', 'drunk', ?2, 0, ?3, ?4)", params![id, strength, now, until]).map_err(err)?;
+            return Ok(());
+        }
+        let same: Option<i64> = self.db.query_row("SELECT id FROM effects WHERE entity_id = ?1 AND kind = ?2 AND name = ?3", params![id, kind, name], |r| r.get(0)).optional().map_err(err)?;
+        match same {
+            Some(e) => {
+                self.db.execute("UPDATE effects SET until = ?2 WHERE id = ?1", params![e, until]).map_err(err)?;
+            }
+            None => {
+                self.db
+                    .execute("INSERT INTO effects (entity_id, name, kind, strength, harm, since, until) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![id, name, kind, strength, harm, now, until])
+                    .map_err(err)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends effects matching a name (or every effect of the given kinds). Returns how many.
+    pub fn cure(&self, id: i64, name: &str, kinds: &[&str]) -> Result<usize> {
+        let mut n = 0;
+        let want = super::build::simplify(name);
+        let rows: Vec<(i64, String, String)> = {
+            let mut stmt = self.db.prepare("SELECT id, name, kind FROM effects WHERE entity_id = ?1").map_err(err)?;
+            let rows = stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(err)?
+        };
+        for (e, n2, k) in rows {
+            let hit = kinds.contains(&k.as_str()) || (!want.is_empty() && (super::build::simplify(&n2).contains(&want) || want.contains(&super::build::simplify(&n2)) || want == k));
+            if hit {
+                self.db.execute("DELETE FROM effects WHERE id = ?1", params![e]).map_err(err)?;
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    /// Everything affecting someone, added up, for checks and fights.
+    pub fn effect_bonus(&self, id: i64) -> Result<f64> {
+        let mut total: f64 = self.db.query_row("SELECT COALESCE(SUM(strength), 0) FROM effects WHERE entity_id = ?1", params![id], |r| r.get(0)).map_err(err)?;
+        if Some(id) == self.player()? {
+            total += self.hunger_penalty()?;
+        }
+        Ok(total.clamp(-6.0, 3.0))
+    }
+
+    /// What's affecting someone, in words, for the narrator.
+    pub fn effect_words(&self, id: i64) -> Result<Vec<String>> {
+        let mut stmt = self.db.prepare("SELECT kind, name FROM effects WHERE entity_id = ?1 ORDER BY id").map_err(err)?;
+        let rows = stmt.query_map(params![id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(err)?;
+        let mut words: Vec<String> = rows.filter_map(|r| r.ok()).map(|(k, n)| effect_word(&k, &n)).collect();
+        if Some(id) == self.player()? {
+            words.extend(self.hunger_words()?);
+        }
+        words.dedup();
+        Ok(words)
+    }
+
+    fn survival_on(&self) -> Result<bool> {
+        Ok(self.meta("survival")?.as_deref() != Some("off"))
+    }
+
+    fn since(&self, key: &str) -> Result<f64> {
+        let now = self.now()?;
+        Ok(match self.meta(key)?.and_then(|v| v.parse::<i64>().ok()) {
+            Some(t) => (now - t) as f64 / HOUR as f64,
+            None => 0.0,
+        })
+    }
+
+    fn hunger_penalty(&self) -> Result<f64> {
+        if !self.survival_on()? {
+            return Ok(0.0);
+        }
+        let (fed, drank) = (self.since("fed_at")?, self.since("drank_at")?);
+        let h = if fed > 36.0 { -1.5 } else if fed > 16.0 { -0.5 } else { 0.0 };
+        let t = if drank > 30.0 { -2.0 } else if drank > 12.0 { -0.5 } else { 0.0 };
+        Ok(h + t)
+    }
+
+    fn hunger_words(&self) -> Result<Vec<String>> {
+        if !self.survival_on()? {
+            return Ok(vec![]);
+        }
+        let (fed, drank) = (self.since("fed_at")?, self.since("drank_at")?);
+        let mut w = Vec::new();
+        if fed > 72.0 {
+            w.push("starving and weakening".to_string());
+        } else if fed > 36.0 {
+            w.push("starving".to_string());
+        } else if fed > 16.0 {
+            w.push("hungry".to_string());
+        }
+        if drank > 48.0 {
+            w.push("dying of thirst".to_string());
+        } else if drank > 30.0 {
+            w.push("parched".to_string());
+        } else if drank > 12.0 {
+            w.push("thirsty".to_string());
+        }
+        Ok(w)
+    }
+
+    /// The player ate, drank, or both.
+    pub fn eat(&self, food: bool, drink: bool) -> Result<()> {
+        let now = self.now()?.to_string();
+        if food {
+            self.set_meta("fed_at", &now)?;
+        }
+        if drink {
+            self.set_meta("drank_at", &now)?;
+        }
+        Ok(())
+    }
+
+    /// Something consumed by the player: food feeds, any drink waters, strong drink goes to
+    /// their head.
+    pub fn consume(&self, pid: i64, category: &str, name: &str) -> Result<()> {
+        match category {
+            "food" => self.eat(true, false)?,
+            "drink" => {
+                self.eat(false, true)?;
+                if is_alcohol(name) {
+                    self.add_effect(pid, "tipsy", "drunk", 0)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// A terrible blow may leave something lasting. Rolled once per hit, kept with the turn.
+    pub fn maybe_injure(&self, referee: &mut Referee, key: &str, id: i64, amount: i32) -> Result<Option<String>> {
+        if amount < 30 {
+            return Ok(None);
+        }
+        let alive: bool = self.db.query_row("SELECT alive FROM entities WHERE id = ?1", params![id], |r| r.get(0)).map_err(err)?;
+        if !alive || !self.happens_once(referee, &format!("{key}:injury:{id}"), ((amount - 25) as f64 / 100.0).min(0.5))? {
+            return Ok(None);
+        }
+        let (name, strength, days) = INJURIES[referee.range(0, INJURIES.len() as i64 - 1) as usize];
+        let now = self.now()?;
+        let until = (days > 0).then_some(now + days * DAY);
+        self.db
+            .execute("INSERT INTO effects (entity_id, name, kind, strength, harm, since, until, lasting) VALUES (?1, ?2, 'injury', ?3, 0, ?4, ?5, 1)", params![id, name, strength, now, until])
+            .map_err(err)?;
+        let who: String = self.db.query_row("SELECT name FROM entities WHERE id = ?1", params![id], |r| r.get(0)).map_err(err)?;
+        Ok(Some(format!("The blow leaves {who} with {name}.")))
+    }
+
+    /// Time passing for every effect (called by `recover`): harm over time, endings, infection
+    /// setting into untended wounds, hunger and thirst. A death from it is recorded.
+    pub fn tick_effects(&self, minutes: i64) -> Result<()> {
+        if minutes <= 0 {
+            return Ok(());
+        }
+        let now = self.now()?;
+        let then = now - minutes;
+        let player = self.player()?;
+        // Harm over time, up to when each effect ends.
+        let rows: Vec<(i64, i64, f64, Option<i64>, f64)> = {
+            let mut stmt = self.db.prepare("SELECT id, entity_id, harm, until, carry FROM effects WHERE harm > 0").map_err(err)?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(err)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(err)?
+        };
+        for (e, who, harm, until, carry) in rows {
+            let end = until.map(|u| u.min(now)).unwrap_or(now);
+            let hours = (end - then).max(0) as f64 / HOUR as f64;
+            let total = harm * hours + carry;
+            let whole = total.floor() as i32;
+            self.db.execute("UPDATE effects SET carry = ?2 WHERE id = ?1", params![e, total - whole as f64]).map_err(err)?;
+            if whole > 0 {
+                self.hurt_over_time(who, whole, player)?;
+            }
+        }
+        self.db.execute("DELETE FROM effects WHERE until IS NOT NULL AND until <= ?1", params![now]).map_err(err)?;
+        // Untended wounds go bad: every full day a wound has been left untended rolls once,
+        // however that day passed (one long step, a night's sleep, a journey's hour long legs or
+        // a scene's minutes). The time left untended so far is kept per body.
+        {
+            let mut ids: Vec<i64> = player.into_iter().collect();
+            ids.extend(self.party()?.iter().map(|m| m.id));
+            for id in ids {
+                let key = format!("untended:{id}");
+                let (health, tended, alive): (i32, bool, bool) = self.db.query_row("SELECT health, tended, alive FROM entities WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?;
+                let infected: bool = self.db.query_row("SELECT COUNT(*) > 0 FROM effects WHERE entity_id = ?1 AND kind = 'infection'", params![id], |r| r.get(0)).map_err(err)?;
+                let kept = self.meta(&key)?;
+                if !alive || tended || infected || health >= 70 {
+                    // Tended, healed or already bad: the count starts over.
+                    if kept.is_some() {
+                        self.db.execute("DELETE FROM meta WHERE key = ?1", params![key]).map_err(err)?;
+                    }
+                    continue;
+                }
+                let mut left = kept.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0) + minutes;
+                let p = (0.15 + 0.2 * (70 - health) as f64 / 70.0).min(0.5);
+                let mut went_bad = false;
+                let mut day = 0;
+                while left >= DAY && !went_bad {
+                    // Stable per wound and day, so the same stretch of time decides the same way.
+                    if stable_unit(&format!("infect:{id}:{}:{day}", now / DAY)) < p {
+                        self.add_effect(id, "a wound going bad", "infection", -1)?;
+                        went_bad = true;
+                    }
+                    left -= DAY;
+                    day += 1;
+                    if day >= 30 {
+                        left = left.min(DAY - 1);
+                    }
+                }
+                if went_bad {
+                    self.db.execute("DELETE FROM meta WHERE key = ?1", params![key]).map_err(err)?;
+                } else {
+                    self.set_meta(&key, &left.to_string())?;
+                }
+            }
+        }
+        // Hunger and thirst, for the player.
+        if let Some(p) = player.filter(|_| self.survival_on().unwrap_or(true)) {
+            if self.meta("fed_at")?.is_none() {
+                self.set_meta("fed_at", &then.to_string())?;
+            }
+            if self.meta("drank_at")?.is_none() {
+                self.set_meta("drank_at", &then.to_string())?;
+            }
+            // Water is everywhere people live; only some places make it scarce.
+            let dry = match self.entity_location(p)? {
+                Some(l) => matches!(self.location_kind(l)?.as_str(), "dungeon" | "cave" | "ship" | "room") && self.settlement_of(l)?.is_none(),
+                None => false,
+            };
+            if !dry {
+                self.set_meta("drank_at", &now.to_string())?;
+            }
+            // Hungry with food in the pack: they eat it.
+            if self.since("fed_at")? > 16.0 {
+                let food: Option<(i64, i64, String)> = self
+                    .db
+                    .query_row("SELECT i.id, i.quantity, i.name FROM items i LEFT JOIN item_types t ON t.id = i.type_id WHERE i.owner_id = ?1 AND COALESCE(t.category, i.category) = 'food' ORDER BY i.id LIMIT 1", params![p], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .optional()
+                    .map_err(err)?;
+                if let Some((item, qty, _)) = food {
+                    if qty > 1 {
+                        self.db.execute("UPDATE items SET quantity = quantity - 1 WHERE id = ?1", params![item]).map_err(err)?;
+                    } else {
+                        self.db.execute("DELETE FROM items WHERE id = ?1", params![item]).map_err(err)?;
+                    }
+                    self.eat(true, false)?;
+                }
+            }
+            let (fed, drank) = (self.since("fed_at")?, self.since("drank_at")?);
+            let hours = minutes as f64 / HOUR as f64;
+            let starving = if fed > 72.0 { (0.5 * hours.min(fed - 72.0)).floor() as i32 } else { 0 };
+            let dying = if drank > 48.0 { (2.0 * hours.min(drank - 48.0)).floor() as i32 } else { 0 };
+            if starving + dying > 0 {
+                self.hurt_over_time(p, starving + dying, player)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn hurt_over_time(&self, who: i64, amount: i32, player: Option<i64>) -> Result<()> {
+        let health: i32 = self.db.query_row("SELECT health FROM entities WHERE id = ?1", params![who], |r| r.get(0)).map_err(err)?;
+        let left = (health - amount).max(0);
+        self.db.execute("UPDATE entities SET health = ?2, alive = ?3 WHERE id = ?1", params![who, left, left > 0]).map_err(err)?;
+        if left == 0 && Some(who) == player {
+            self.record_death()?;
+        } else if left == 0 {
+            self.drop_belongings(who)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::clock::HOUR;
+
+    #[test]
+    fn poison_hurts_then_fades_and_drink_stacks() {
+        let w = World::in_memory().unwrap();
+        let p = w.ensure_player("Wren", "Ashford").unwrap();
+        w.add_effect(p, "nightshade", "poison", 0).unwrap();
+        assert!(w.effect_bonus(p).unwrap() < 0.0);
+        assert!(w.effect_words(p).unwrap().contains(&"poisoned".to_string()));
+        w.advance(3 * HOUR).unwrap();
+        let h: i32 = w.db.query_row("SELECT health FROM entities WHERE id = ?1", params![p], |r| r.get(0)).unwrap();
+        assert!(h < 100, "{h}");
+        w.advance(10 * HOUR).unwrap();
+        assert!(!w.effect_words(p).unwrap().contains(&"poisoned".to_string()), "it wore off");
+        w.consume(p, "drink", "a mug of ale").unwrap();
+        w.consume(p, "drink", "a mug of ale").unwrap();
+        w.consume(p, "drink", "a mug of ale").unwrap();
+        let s: f64 = w.db.query_row("SELECT strength FROM effects WHERE entity_id = ?1 AND kind = 'drunk'", params![p], |r| r.get(0)).unwrap();
+        assert_eq!(s, -3.0);
+    }
+
+    #[test]
+    fn going_hungry_shows_and_food_carried_gets_eaten() {
+        let w = World::in_memory().unwrap();
+        let p = w.ensure_player("Wren", "Ashford").unwrap();
+        w.advance(HOUR).unwrap();
+        w.advance(20 * HOUR).unwrap();
+        assert!(w.effect_words(p).unwrap().contains(&"hungry".to_string()));
+        w.db.execute("INSERT INTO items (name, owner_id, category, quantity) VALUES ('trail rations', ?1, 'food', 2)", params![p]).unwrap();
+        w.advance(HOUR).unwrap();
+        assert!(!w.effect_words(p).unwrap().contains(&"hungry".to_string()));
+        let left: i64 = w.db.query_row("SELECT quantity FROM items WHERE name = 'trail rations'", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn a_wound_left_a_day_catches_infection_in_small_steps() {
+        let w = World::in_memory().unwrap();
+        let p = w.ensure_player("Wren", "Ashford").unwrap();
+        w.set_meta("survival", "off").unwrap();
+        let hurt = || w.db.execute("UPDATE entities SET health = 15, tended = 0 WHERE id = ?1", params![p]).unwrap();
+        let bad = || w.effect_words(p).unwrap().iter().any(|x| x.contains("going bad"));
+        hurt();
+        // Under a day, however it's cut up, rolls nothing yet and is remembered.
+        for _ in 0..23 {
+            w.advance(HOUR).unwrap();
+            hurt();
+        }
+        assert!(!bad());
+        assert_eq!(w.meta(&format!("untended:{p}")).unwrap().as_deref(), Some("1380"));
+        // Tending starts the count over.
+        w.db.execute("UPDATE entities SET tended = 1 WHERE id = ?1", params![p]).unwrap();
+        w.advance(10).unwrap();
+        assert_eq!(w.meta(&format!("untended:{p}")).unwrap(), None);
+        // Left untended for days in hour steps (a journey's legs), it goes bad.
+        hurt();
+        let mut hours = 0;
+        while !bad() && hours < 10 * 24 {
+            w.advance(HOUR).unwrap();
+            hurt();
+            hours += 1;
+        }
+        assert!(bad(), "never went bad in {hours} hours");
+        assert!(hours >= 24, "not before a full day: {hours}");
+        assert_eq!(w.meta(&format!("untended:{p}")).unwrap(), None);
+    }
+
+    #[test]
+    fn untended_bad_wounds_go_bad_and_lasting_injuries_stay() {
+        let mut w = World::in_memory().unwrap();
+        let p = w.ensure_player("Wren", "Ashford").unwrap();
+        w.db.execute("UPDATE entities SET health = 15 WHERE id = ?1", params![p]).unwrap();
+        w.set_meta("survival", "off").unwrap();
+        let mut infected = false;
+        for _ in 0..10 {
+            w.advance(DAY).unwrap();
+            infected |= w.effect_words(p).unwrap().iter().any(|x| x.contains("going bad"));
+            w.db.execute("UPDATE entities SET health = 15 WHERE id = ?1", params![p]).unwrap();
+        }
+        assert!(infected);
+        w.set_turn("t", "").unwrap();
+        let mut got = None;
+        for i in 0..40 {
+            if let Some(l) = w.maybe_injure(&mut Referee::seeded(i), &format!("k{i}"), p, 70).unwrap() {
+                got = Some(l);
+                break;
+            }
+        }
+        assert!(got.is_some());
+    }
+}

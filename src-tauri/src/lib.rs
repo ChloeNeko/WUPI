@@ -1,0 +1,242 @@
+/// Every engine line the backend prints also lands in the session log (logs.rs). Defined before
+/// the modules so it stands in for the standard one everywhere in the crate.
+macro_rules! eprintln {
+    ($($t:tt)*) => { $crate::logs::line(&::std::format!($($t)*)) };
+}
+
+mod logs;
+mod ai;
+mod folder;
+mod setup;
+mod store;
+mod update;
+mod world;
+
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Manager, RunEvent,
+};
+
+/// Bring WUPI back from the tray, still borderless fullscreen.
+fn wake(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_fullscreen(true);
+        let _ = window.set_focus();
+    }
+}
+
+/// Saves the narrator's cache and stops llama.cpp.
+pub(crate) async fn stop_ai(app: &AppHandle) {
+    if let Some(state) = app.try_state::<ai::AiState>() {
+        if let Ok(a) = state.get() {
+            a.shutdown().await;
+        }
+    }
+}
+
+/// The first-run setup or Settings > Local changed how WUPI runs its AI: the engine stops (its
+/// story cache saved) and starts again on what's chosen now. Returns why it couldn't, if so.
+#[tauri::command]
+async fn ai_reload(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<ai::AiState>();
+    if let Ok(old) = state.replace(Err("WUPI's AI is starting again".into())) {
+        old.shutdown().await;
+    }
+    let started = ai_for(&app);
+    if let Err(e) = &started {
+        eprintln!("[ai] not started: {e}");
+    }
+    // Online Only, or back from it, changes which calls the API takes: connect for that.
+    ai::api::recheck(false);
+    let _ = state.replace(started.clone());
+    started.map(|_| ())
+}
+
+/// Paw menu: Sleep hides WUPI into the system tray. The model stays loaded.
+#[tauri::command]
+fn app_sleep(window: tauri::Window) -> Result<(), String> {
+    window.hide().map_err(|e| e.to_string())
+}
+
+/// Paw menu: Restart relaunches WUPI.
+#[tauri::command]
+async fn app_restart(app: AppHandle) {
+    stop_ai(&app).await;
+    app.restart();
+}
+
+/// Paw menu: Shutdown quits WUPI.
+#[tauri::command]
+fn app_quit(app: AppHandle) {
+    app.exit(0);
+}
+
+/// Settings > Storage: writes the library backup the frontend put together (cards, Player Cards,
+/// Codex and stories as JSON) to the WUPI folder's Backups and shows the file. Returns where it went.
+#[tauri::command]
+fn app_export(app: AppHandle, name: String, json: String) -> Result<String, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = folder::backups();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let safe: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(80).collect();
+    let path = dir.join(format!("{}.json", if safe.is_empty() { "wupi-library" } else { safe.as_str() }));
+    std::fs::write(&path, json).map_err(|e| e.to_string())?;
+    let _ = app.opener().reveal_item_in_dir(&path);
+    Ok(path.display().to_string())
+}
+
+/// The frontend's side of the session log: errors, warnings and what the player does.
+#[tauri::command]
+fn app_log(level: String, message: String) {
+    logs::line(&format!("[ui {level}] {message}"));
+}
+
+/// Starts the session log in the WUPI folder's Logs, so it's easy to find and send.
+fn start_logs() {
+    logs::init(folder::root());
+}
+
+/// Starts the AI on what the setup chose: online only (no local engine), or the engine and models
+/// chosen, or a WUPI folder's own.
+fn ai_for(app: &AppHandle) -> Result<std::sync::Arc<ai::Ai>, String> {
+    let data = folder::data();
+    let s = setup::Setup::load(app);
+    // The API's settings load first, so they can be set up before any model is.
+    ai::api::set_online_only(s.online_only());
+    let _ = std::fs::create_dir_all(&data);
+    ai::api::init(&data);
+    let paths = if s.online_only() {
+        Ok(ai::engine::Paths::online(data))
+    } else {
+        ai::engine::Paths::resolve(data, app.path().resource_dir().ok(), s.chosen())
+    };
+    paths.and_then(ai::Ai::start)
+}
+
+/// Starts llama.cpp in the background, or notes why it can't (not set up yet).
+fn start_ai(app: &AppHandle) -> ai::AiState {
+    let started = ai_for(app);
+    if let Err(e) = &started {
+        eprintln!("[ai] not started: {e}");
+    }
+    ai::AiState::new(started)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            // Everything WUPI keeps lives in its own folder (folder.rs). What an older WUPI left
+            // in AppData moves in first, before the log, the AI or the window open any of it.
+            let moved = folder::migrate(app.handle());
+            start_logs();
+            moved.iter().for_each(|m| logs::line(m));
+            logs::line(&format!("[folder] {}", folder::root().display()));
+
+            let state = start_ai(app.handle());
+            app.manage(state);
+            update::manage(app.handle());
+
+            // The window is made here, not from the config, so its browser storage (cards,
+            // stories, preferences) is in the folder too, not in AppData. After the AI's state,
+            // which the page asks for as soon as it loads.
+            let config = app.config().app.windows.first().cloned().ok_or("no window in tauri.conf.json")?;
+            tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?.data_directory(folder::webview()).build()?;
+
+            let wake_item = MenuItem::with_id(app, "wake", "Wake", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Shutdown", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&wake_item, &quit_item])?;
+
+            let mut tray = TrayIconBuilder::with_id("wupi")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "wake" => wake(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        wake(tray.app_handle());
+                    }
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            tray.build(app)?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_sleep,
+            app_restart,
+            app_quit,
+            app_export,
+            app_log,
+            ai_reload,
+            setup::setup_status,
+            setup::setup_engine,
+            setup::setup_model_link,
+            setup::setup_model_pick,
+            setup::setup_cancel,
+            setup::setup_save,
+            setup::setup_tour_done,
+            setup::setup_imported,
+            store::store_list,
+            store::store_put,
+            store::store_delete,
+            store::store_prefs,
+            store::store_set_prefs,
+            setup::setup_system,
+            update::app_update_check,
+            update::app_update_install,
+            ai::ai_glance,
+            ai::ai_info,
+            ai::ai_clear_cache,
+            ai::ai_open_folder,
+            ai::ai_status,
+            ai::ai_api_get,
+            ai::ai_api_set,
+            ai::ai_api_status,
+            ai::ai_api_check,
+            ai::ai_narrate,
+            ai::ai_prewarm,
+            ai::ai_untrack,
+            ai::ai_epilogue,
+            ai::ai_opening,
+            ai::ai_new_life,
+            ai::ai_dev_kill,
+            ai::ai_cancel,
+            ai::ai_director,
+            ai::ai_author,
+            ai::ai_embed,
+            ai::ai_recall,
+            ai::ai_recap,
+            ai::ai_threads,
+            ai::ai_scenario,
+            ai::ai_story_open,
+            ai::ai_story_close,
+            ai::ai_story_delete,
+            ai::wupi::ai_wupi,
+            ai::wupi::ai_wupi_tool,
+            ai::wupi::ai_wupi_help,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application");
+
+    app.run(|app, event| {
+        if let RunEvent::Exit = event {
+            tauri::async_runtime::block_on(stop_ai(app));
+        }
+    });
+}

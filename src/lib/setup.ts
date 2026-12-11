@@ -1,0 +1,401 @@
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { useSyncExternalStore } from "react";
+
+/**
+ * The first-run setup, the tour and Settings > Local (src-tauri/src/setup.rs): how WUPI runs its
+ * AI, what this PC can handle, and the engine and model downloads.
+ */
+
+/** On this PC, on this PC with an online model for narration and tracking, or online only. */
+export type Mode = "local" | "both" | "online";
+export type Backend = "cuda" | "vulkan" | "cpu";
+export type ModelKind = "narrator" | "embed";
+
+export interface SetupItem {
+  path: string | null;
+  ok: boolean;
+  size: number;
+}
+
+export interface SetupStatus {
+  done: boolean;
+  /** The tour that follows the setup was finished or skipped. */
+  tour: boolean;
+  mode: Mode;
+  /** The engine build this PC's graphics card wants. */
+  gpu: Backend;
+  engine: SetupItem;
+  narrator: SetupItem;
+  embed: SetupItem;
+  /** Running from a WUPI folder with its own engine and models (a dev checkout). */
+  folder: string | null;
+  running: boolean;
+  error: string | null;
+}
+
+/** This PC, read by the backend for the setup's suggestions. */
+export interface SystemInfo {
+  gpu: { name: string; vram: number } | null;
+  cpu: string;
+  threads: number;
+  ram: number;
+  /** Free space where downloads go. */
+  free: number;
+  backend: Backend;
+}
+
+export interface Progress {
+  stage: "download" | "unpack";
+  part: number;
+  parts: number;
+  done: number;
+  total: number;
+}
+
+export const MODES: { id: Mode; label: string }[] = [
+  { id: "local", label: "On This PC" },
+  { id: "both", label: "PC + Online" },
+  { id: "online", label: "Online Only" },
+];
+
+export const BACKENDS: { id: Backend; label: string }[] = [
+  { id: "cuda", label: "NVIDIA" },
+  { id: "vulkan", label: "AMD or Intel" },
+  { id: "cpu", label: "No GPU" },
+];
+
+/* What WUPI downloads. The storyteller is Fenrir X 26B (a Gemma 4 model, the family WUPI's prompts
+   are written for) in four sizes; memory is EmbeddingGemma 2. Sizes are the files' own. */
+
+export type TierId = "best" | "balanced" | "light" | "lightest";
+
+export interface Tier {
+  id: TierId;
+  label: string;
+  blurb: string;
+  url: string;
+  bytes: number;
+}
+
+const FENRIR = "https://huggingface.co/mradermacher/Fenrir-X-26B-A4B-i1-GGUF/resolve/main/Fenrir-X-26B-A4B.i1-";
+
+export const TIERS: Tier[] = [
+  { id: "best", label: "Best", blurb: "The richest writing.", url: `${FENRIR}Q5_K_M.gguf`, bytes: 19132894048 },
+  { id: "balanced", label: "Balanced", blurb: "Nearly as good, a little lighter.", url: `${FENRIR}Q4_K_M.gguf`, bytes: 16796019552 },
+  { id: "light", label: "Light", blurb: "Made for smaller graphics cards.", url: `${FENRIR}IQ4_XS.gguf`, bytes: 13917729632 },
+  { id: "lightest", label: "Lightest", blurb: "Fits the most PCs, writes a little plainer.", url: `${FENRIR}IQ3_M.gguf`, bytes: 12392567136 },
+];
+
+export const MEMORY_MODEL = {
+  url: "https://huggingface.co/unsloth/embeddinggemma-2-GGUF/resolve/main/embeddinggemma-2-Q8_0.gguf",
+  bytes: 309855520,
+};
+
+/** llama.cpp b12024's own downloads for each build (CUDA also takes its runtime). */
+export const ENGINE_BYTES: Record<Backend, number> = { cuda: 588692523, vulkan: 37516123, cpu: 24574821 };
+
+const GB = 1024 ** 3;
+
+/**
+ * How a storyteller size runs here: all on the graphics card (fastest), shared with the PC's
+ * memory (a Mixture of Experts model like this one still runs well that way), or not well at all.
+ * Room is left for the story caches, Windows and everything else that's open.
+ */
+export type Fit = "gpu" | "shared" | "no";
+
+export function fitOf(tier: Tier, sys: SystemInfo): Fit {
+  const vram = sys.gpu?.vram ?? 0;
+  if (sys.backend === "cpu" || vram < 6 * GB) return "no";
+  if (tier.bytes + 3 * GB <= vram) return "gpu";
+  if (tier.bytes + 3 * GB <= vram + sys.ram - 10 * GB) return "shared";
+  return "no";
+}
+
+export const FIT_LABEL: Record<Fit, string> = {
+  gpu: "Fits Your Graphics Card",
+  shared: "Shares Your Memory",
+  no: "Too Big for This PC",
+};
+
+/** What each fit means, said once under the sizes. */
+export const FIT_NOTE: Record<Fit, string> = {
+  gpu: "It fits on your graphics card, the fastest way to run.",
+  shared: "Your graphics card and memory share the work: it runs well, a little slower than all on the card.",
+  no: "This PC doesn't have the room for it, so it may not run well.",
+};
+
+/** The graphics card's name without the maker's marks: "GeForce RTX 5070 Ti Laptop GPU". */
+export function gpuName(sys: SystemInfo) {
+  return (sys.gpu?.name ?? "")
+    .replace(/\((R|TM)\)/gi, "")
+    .replace(/^NVIDIA\s+/i, "")
+    .replace(/\s+(GPU|Graphics)$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const SOLD = [2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64, 96, 128, 192, 256];
+
+/** Memory as it's sold: 12820938752 bytes (11.9 GB that Windows can see) is "12 GB", and the
+    31.4 GB a 32 GB laptop reports is "32 GB". */
+export function gb(n: number) {
+  const v = n / GB;
+  const sold = SOLD.find((s) => v <= s && v >= s * 0.9);
+  return `${sold ?? Math.round(v)} GB`;
+}
+
+export interface Advice {
+  mode: Mode;
+  tier: TierId;
+  /** Why, in a sentence about this PC. */
+  why: string;
+}
+
+/** What this PC should do: the best storyteller that runs well here, else Online Only. */
+export function advise(sys: SystemInfo): Advice {
+  const full = TIERS.find((t) => fitOf(t, sys) === "gpu");
+  const shared = TIERS.find((t) => fitOf(t, sys) === "shared");
+  const card = gpuName(sys) || "graphics card";
+  if (full) return { mode: "local", tier: full.id, why: `Your ${card} can run WUPI's storyteller all on its own, the fastest way to play.` };
+  if (shared)
+    return {
+      mode: "local",
+      tier: shared.id,
+      why: `Your ${card} and ${gb(sys.ram)} of memory can run WUPI's storyteller together. Private, free, and it works offline.`,
+    };
+  if (sys.backend === "cpu" || !sys.gpu)
+    return { mode: "online", tier: "lightest", why: "WUPI didn't find a graphics card it can use, so an online model will tell your stories much faster." };
+  return {
+    mode: "online",
+    tier: "lightest",
+    why: `Your ${card} has ${gb(sys.gpu.vram)} of its own memory, less than WUPI's storyteller needs. An online model is the smoother choice.`,
+  };
+}
+
+/* Calls to the backend */
+
+/** In `bun run dev` in a plain browser, `?onboarding` (or `?tour`) previews the setup with this
+    PC made up, and downloads that only pretend. Never in a real build. */
+const PREVIEW = import.meta.env.DEV && !isTauri() && typeof location !== "undefined" && /[?&](onboarding|tour)\b/.test(location.search);
+
+const PREVIEW_STATUS: SetupStatus = {
+  done: false,
+  tour: false,
+  mode: "local",
+  gpu: "cuda",
+  engine: { path: null, ok: false, size: 0 },
+  narrator: { path: null, ok: false, size: 0 },
+  embed: { path: null, ok: false, size: 0 },
+  folder: null,
+  running: false,
+  error: null,
+};
+
+export async function setupStatus(): Promise<SetupStatus | null> {
+  if (PREVIEW) return { ...PREVIEW_STATUS, done: !/[?&]onboarding\b/.test(location.search) };
+  if (!isTauri()) return null;
+  return invoke<SetupStatus>("setup_status").catch(() => null);
+}
+
+export async function systemInfo(): Promise<SystemInfo | null> {
+  if (PREVIEW) {
+    await new Promise((r) => setTimeout(r, 900));
+    return { gpu: { name: "NVIDIA GeForce RTX 5070 Ti Laptop GPU", vram: 12820938752 }, cpu: "Intel(R) Core(TM) Ultra 9 275HX", threads: 24, ram: 33752997888, free: 412 * GB, backend: "cuda" };
+  }
+  if (!isTauri()) return null;
+  return invoke<SystemInfo>("setup_system").catch(() => null);
+}
+
+/** Where the app starts: the setup, the tour that follows it, or straight in. */
+export async function startPhase(): Promise<"setup" | "tour" | "app"> {
+  const s = await setupStatus();
+  if (!s) return "app";
+  if (!s.done) return "setup";
+  return s.tour ? "app" : "tour";
+}
+
+function channel(on: (p: Progress) => void) {
+  const c = new Channel<Progress>();
+  c.onmessage = on;
+  return c;
+}
+
+/** Downloads that only pretend, for the browser preview. */
+async function pretend(bytes: number, on: (p: Progress) => void) {
+  for (let i = 1; i <= 20; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    if (pretendCancel) {
+      pretendCancel = false;
+      throw "cancelled";
+    }
+    on({ stage: "download", part: 1, parts: 1, done: (bytes * i) / 20, total: bytes });
+  }
+  return "preview";
+}
+let pretendCancel = false;
+
+/** Fetches the engine build for this PC (or the one picked). Rejects with the reason. */
+export async function downloadEngine(backend: Backend, on: (p: Progress) => void): Promise<string> {
+  if (PREVIEW) return pretend(ENGINE_BYTES[backend], on);
+  return invoke<string>("setup_engine", { backend, on: channel(on) });
+}
+
+/** Fetches a model from a link (Hugging Face or a direct address). Rejects with the reason. */
+export async function downloadModel(kind: ModelKind, url: string, on: (p: Progress) => void): Promise<string> {
+  if (PREVIEW) return pretend(kind === "embed" ? MEMORY_MODEL.bytes : TIERS[0].bytes, on);
+  return invoke<string>("setup_model_link", { kind, url, on: channel(on) });
+}
+
+/** Picks a .gguf already on this PC. Null when the picker was closed. */
+export async function pickModel(kind: ModelKind): Promise<string | null> {
+  return invoke<string | null>("setup_model_pick", { kind });
+}
+
+export function cancelDownload() {
+  if (PREVIEW) pretendCancel = true;
+  if (isTauri()) void invoke("setup_cancel").catch(() => {});
+}
+
+/** Saves the mode and, with `done`, that the setup is over. Takes effect with reloadAi. */
+export async function saveSetup(mode: Mode, done: boolean): Promise<void> {
+  if (isTauri()) await invoke("setup_save", { mode, done });
+}
+
+/** Starts the AI again on what's set up now. Null when it started, else why it couldn't. */
+export async function reloadAi(): Promise<string | null> {
+  if (!isTauri()) return null;
+  return invoke("ai_reload")
+    .then(() => null)
+    .catch((e) => String(e));
+}
+
+/** Saves the mode, then starts the AI on it. Rejects when the AI couldn't start. */
+export async function applySetup(mode: Mode, done: boolean): Promise<void> {
+  await saveSetup(mode, done);
+  const why = await reloadAi();
+  if (why) throw why;
+}
+
+export async function tourDone(): Promise<void> {
+  if (isTauri()) await invoke("setup_tour_done").catch(() => {});
+}
+
+/** 19132894048 is "17.8 GB". */
+export function bytes(n: number) {
+  if (n >= 100 * 1024 ** 3) return `${Math.round(n / 1024 ** 3)} GB`;
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
+  if (n >= 1024 ** 2) return `${Math.round(n / 1024 ** 2)} MB`;
+  return `${Math.max(n > 0 ? 1 : 0, Math.round(n / 1024))} KB`;
+}
+
+/* The download queue: everything the local model needs, one after another, kept going in the
+   background through the setup, the tour and the app. When the last part is in, the AI starts. */
+
+export type PartId = "engine" | "narrator" | "embed";
+
+export interface PlanPart {
+  id: PartId;
+  label: string;
+  bytes: number;
+  done: number;
+  state: "waiting" | "active" | "done" | "failed";
+}
+
+export interface PlanState {
+  parts: PlanPart[];
+  running: boolean;
+  /** Why the queue stopped, when it failed. */
+  error: string | null;
+  /** Every part arrived. */
+  finished: boolean;
+}
+
+export interface Job {
+  id: PartId;
+  label: string;
+  bytes: number;
+  run: (on: (p: Progress) => void) => Promise<unknown>;
+}
+
+let plan: PlanState = { parts: [], running: false, error: null, finished: false };
+let jobs: Job[] = [];
+const planListeners = new Set<() => void>();
+
+function setPlan(next: PlanState) {
+  plan = next;
+  planListeners.forEach((l) => l());
+}
+
+function patchPart(id: PartId, patch: Partial<PlanPart>) {
+  setPlan({ ...plan, parts: plan.parts.map((p) => (p.id === id ? { ...p, ...patch } : p)) });
+}
+
+export function usePlan(): PlanState {
+  return useSyncExternalStore(
+    (l) => {
+      planListeners.add(l);
+      return () => planListeners.delete(l);
+    },
+    () => plan,
+  );
+}
+
+/** How far the whole queue is, 0 to 1. */
+export function planShare(p: PlanState) {
+  const total = p.parts.reduce((n, x) => n + x.bytes, 0);
+  return total > 0 ? p.parts.reduce((n, x) => n + Math.min(x.done, x.bytes), 0) / total : 0;
+}
+
+/** The downloads a choice needs, leaving out what's already on this PC. */
+export function jobsFor(status: SetupStatus, backend: Backend, tier: TierId): Job[] {
+  const t = TIERS.find((x) => x.id === tier) ?? TIERS[0];
+  const out: Job[] = [];
+  if (!status.engine.ok) out.push({ id: "engine", label: "The Engine", bytes: ENGINE_BYTES[backend], run: (on) => downloadEngine(backend, on) });
+  if (!status.narrator.ok) out.push({ id: "narrator", label: "The Storyteller", bytes: t.bytes, run: (on) => downloadModel("narrator", t.url, on) });
+  if (!status.embed.ok) out.push({ id: "embed", label: "The Memory", bytes: MEMORY_MODEL.bytes, run: (on) => downloadModel("embed", MEMORY_MODEL.url, on) });
+  return out;
+}
+
+/** Downloads each part in turn. Parts already in from an earlier run are skipped. */
+export async function startPlan(list: Job[]): Promise<void> {
+  if (plan.running) return;
+  jobs = list;
+  const kept = new Map(plan.parts.map((p) => [p.id, p]));
+  setPlan({
+    parts: list.map((j) => ({ id: j.id, label: j.label, bytes: j.bytes, done: kept.get(j.id)?.state === "done" ? j.bytes : 0, state: kept.get(j.id)?.state === "done" ? "done" : "waiting" })),
+    running: list.length > 0,
+    error: null,
+    finished: false,
+  });
+  for (const job of list) {
+    if (plan.parts.find((p) => p.id === job.id)?.state === "done") continue;
+    patchPart(job.id, { state: "active", done: 0 });
+    try {
+      await job.run((p) => {
+        // An engine can be two downloads: each is its share of the whole.
+        const share = p.stage === "unpack" ? 1 : p.total > 0 ? (p.part - 1 + p.done / p.total) / p.parts : 0;
+        const size = p.parts === 1 && p.total > 0 && p.stage === "download" ? p.total : job.bytes;
+        patchPart(job.id, { done: share * size, bytes: size });
+      });
+      patchPart(job.id, { state: "done", done: plan.parts.find((p) => p.id === job.id)?.bytes ?? job.bytes });
+    } catch (e) {
+      const why = String(e);
+      const cancelled = why === "cancelled";
+      patchPart(job.id, { state: cancelled ? "waiting" : "failed" });
+      setPlan({ ...plan, running: false, error: cancelled ? null : why.charAt(0).toUpperCase() + why.slice(1) });
+      return;
+    }
+  }
+  setPlan({ ...plan, running: false, finished: true });
+  // Everything's here: start the AI on it.
+  await reloadAi();
+}
+
+/** Picks the queue up again after it stopped. */
+export function retryPlan() {
+  void startPlan(jobs);
+}
+
+export function cancelPlan() {
+  if (plan.running) cancelDownload();
+}

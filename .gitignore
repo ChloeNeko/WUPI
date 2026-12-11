@@ -1,0 +1,46 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+public
+models
+blueprint.md
+
+# The stable-diffusion.cpp tools, for later (gigabytes, downloaded)
+stable diffusion/
+
+# llama.cpp builds (downloaded, hundreds of MB)
+engine/cuda/
+engine/vulkan/
+engine/cpu/
+engine/downloads/
+engine/*.log
+
+# What WUPI keeps in its folder when run from here (src-tauri/src/folder.rs)
+/Backups/
+/Data/
+
+# tsc artifacts. vite.config.js would shadow vite.config.ts (Vite loads .js first).
+vite.config.js
+vite.config.d.ts
+*.tsbuildinfo

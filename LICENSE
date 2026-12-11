@@ -1,0 +1,50 @@
+WUPI License
+
+Copyright (c) 2026 ChloeNeko. All rights reserved.
+
+WUPI, including its source code, design, artwork, icons, text, prompts and documentation
+(together, "the Software"), is owned by ChloeNeko and is protected by copyright law.
+The source code is published so people can see how WUPI works. It is not open source.
+
+WHAT YOU MAY DO
+
+1. Download, install and use the official releases of WUPI, for free, for personal or
+   commercial purposes.
+2. Read the source code on GitHub.
+3. Create your own content in WUPI (cards, stories, Codex, Player Cards and the like).
+   What you create is yours; this license claims no ownership of it.
+4. Share links to the official WUPI repository and releases.
+
+WHAT YOU MAY NOT DO
+
+Unless you have written permission from ChloeNeko, you may not:
+
+1. Copy, reproduce or reuse the Software, or any part of it, in another project, product or
+   service.
+2. Modify the Software, or distribute modified versions of it.
+3. Redistribute, re-upload, mirror, sell, rent, sublicense or otherwise share the Software or
+   its installer, outside of linking to the official repository and releases.
+4. Publish or present the Software, or work derived from it, as your own, or remove or change
+   this notice or any credit to ChloeNeko.
+5. Use the Software's source code, prompts or other material to train machine learning
+   models or build a competing product.
+
+Viewing and forking this repository on GitHub is allowed only as far as GitHub's Terms of
+Service require, and a fork gives no rights beyond this license.
+
+THIRD PARTY COMPONENTS
+
+WUPI uses third party libraries and tools (for example Tauri, React and llama.cpp), and works
+with AI models made by others. Each of those is covered by its own license, which this
+license does not change.
+
+NO WARRANTY
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OF IT.
+
+For permission beyond this license, contact ChloeNeko on GitHub:
+https://github.com/ChloeNeko

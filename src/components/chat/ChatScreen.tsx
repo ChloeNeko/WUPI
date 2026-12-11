@@ -1,0 +1,1378 @@
+import {
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  CircleUser,
+  Crown,
+  Feather,
+  Flag,
+  History,
+  Pencil,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Skull,
+  Sparkles,
+  Sprout,
+  Trash2,
+  TriangleAlert,
+  Undo2,
+  WandSparkles,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
+import { SendIcon } from "@/components/chat/SendIcon";
+import { MenuItem, PopMenu } from "@/components/common/Menu";
+import { KIND_BY_ID, PLAYER_META, type Card, type PlayerCard } from "@/lib/cards";
+import { messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/chats";
+import { smartQuotes, snapToWords, toParagraphs, type Mark } from "@/lib/chatText";
+import { useLibrary } from "@/lib/library";
+import {
+  devKill,
+  epilogue,
+  narrate,
+  newLife,
+  opening,
+  prewarm,
+  recap,
+  rewritePassage,
+  storyClosed,
+  suggestChoices,
+  untrack,
+  type Fate,
+  type NarratorContext,
+  withRetries,
+} from "@/lib/narrator";
+import { TEXT_SCALE, usePrefs } from "@/lib/prefs";
+import { phaseOf, setSkyPhase, setSkyTint } from "@/lib/sky";
+import { cn, composing } from "@/lib/utils";
+
+export interface ChatPlayer {
+  name: string;
+  description: string;
+  image: string | null;
+}
+
+interface ChatScreenProps {
+  initial: Chat;
+  card: Card;
+  player: ChatPlayer;
+  /** Opens another story (a New Life). */
+  onPlay?: (chatId: string) => void;
+}
+
+type Choices = { key: string | null; status: "none" | "loading" | "ready"; list: string[] };
+type Selection = { id: string; start: number; end: number; x: number; y: number; note: string; busy: boolean; placed: boolean };
+type Pending = { id: string; fresh: boolean } | null;
+
+const POP_HALF = 176;
+
+/* A typo or a rephrase, not a different deed: a few characters changed, at most about a twelfth
+   of the message. Those keep what happened without asking. */
+function smallEdit(a: string, b: string) {
+  if (Math.abs(a.length - b.length) > 20) return false;
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  const d = row[b.length];
+  return d <= Math.min(20, Math.max(3, Math.round(Math.max(a.length, b.length) / 12)));
+}
+
+function lastIndexWhere<T>(list: T[], test: (x: T) => boolean) {
+  for (let i = list.length - 1; i >= 0; i--) if (test(list[i])) return i;
+  return -1;
+}
+
+function Portrait({ image, icon: Icon, className }: { image: string | null; icon: LucideIcon; className: string }) {
+  return (
+    <div className={cn("chat-av", className)} aria-hidden>
+      {image ? <img src={image} alt="" draggable={false} /> : <Icon strokeWidth={2} />}
+    </div>
+  );
+}
+
+function Dots() {
+  return (
+    <div className="chat-dots" aria-hidden>
+      <span />
+      <span />
+      <span />
+    </div>
+  );
+}
+
+/* Splitting a message into styled runs walks it letter by letter, and every streamed word
+   re-renders the whole story: in a long story that was every message parsed again per token.
+   A message only parses again when its own text or highlights change. */
+const sameMarks = (a: Mark[] | undefined, b: Mark[] | undefined) =>
+  (a?.length ?? 0) === (b?.length ?? 0) && (a ?? []).every((m, i) => m.start === b![i].start && m.end === b![i].end && m.className === b![i].className);
+const Paragraphs = memo(ParagraphsInner, (p, n) => p.text === n.text && p.speech === n.speech && sameMarks(p.marks, n.marks));
+
+function ParagraphsInner({ text, speech, marks }: { text: string; speech: string; marks?: Mark[] }) {
+  return (
+    <>
+      {toParagraphs(text, marks).map((segs, i) => (
+        <p key={i}>
+          {segs.map((s) => (
+            <span key={s.offset} data-o={s.offset} className={cn(s.speech && speech, s.marks)}>
+              {s.text}
+            </span>
+          ))}
+        </p>
+      ))}
+    </>
+  );
+}
+
+function ToolButton({ label, onClick, className, children }: { label: string; onClick: () => void; className?: string; children: ReactNode }) {
+  return (
+    <button type="button" aria-label={label} className={cn("chat-ib", className)} onClick={onClick}>
+      {children}
+    </button>
+  );
+}
+
+/** The play screen: the story so far, the choices drawer and the message box. */
+export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
+  const { prefs } = usePrefs();
+  const { saveChat } = useChats();
+  const { cards, codex, players } = useLibrary();
+  const kind = KIND_BY_ID[card.kind];
+  const narratorName = card.name.trim() || "Untitled";
+
+  const [chat, setChat] = useState<Chat>(initial);
+  const [pending, setPending] = useState<Pending>(null);
+  const [thinking, setThinking] = useState(false);
+  const [stream, setStream] = useState<{ id: string; text: string } | null>(null);
+  const [choices, setChoices] = useState<Choices>({ key: null, status: "none", list: [] });
+  const [picked, setPicked] = useState(-1);
+  const [draft, setDraft] = useState("");
+  const [editing, setEditing] = useState<{ id: string; draft: string } | null>(null);
+  const [sel, setSel] = useState<Selection | null>(null);
+  const [fresh, setFresh] = useState<{ id: string; start: number; end: number } | null>(null);
+  const [trashAsk, setTrashAsk] = useState<number | null>(null);
+  /* An answered message of the player's was edited: keep what happened, or replay from it. */
+  const [editAsk, setEditAsk] = useState<{ i: number; text: string } | null>(null);
+  const [replayHot, setReplayHot] = useState(false);
+  const [armed, setArmed] = useState<string | null>(null);
+  const [fate, setFate] = useState<Fate | null>(null);
+  /* Something failed three times in a row: an error card with a retry. */
+  const [failure, setFailure] = useState<{ title: string; retry: () => void } | null>(null);
+  const [choicesNonce, setChoicesNonce] = useState(0);
+  const [lifeMenu, setLifeMenu] = useState(false);
+  const [starting, setStarting] = useState(false);
+  /* "Previously": shown when coming back to a story after time away, until dismissed or the story moves on. */
+  const [previously, setPreviously] = useState<{ text: string; at: number } | null>(null);
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const stick = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
+  // A narrator run is under way. Set and cleared synchronously, unlike `busy`, so two clicks
+  // landing before a render (New Life, Give Up) can't both start one.
+  const running = useRef(false);
+  const mimicRef = useRef<number | null>(null);
+  // The whole choice being typed into the box, while it's still typing.
+  const mimicFull = useRef<string | null>(null);
+  const followRef = useRef(0);
+  const baseline = useRef(initial);
+  const latest = useRef(chat);
+  latest.current = chat;
+  // Messages already there when the story opened, all but the newest two: they appear at once.
+  // Each message fades in with a blur, and a long story starting a thousand of those together
+  // stalled the screen on opening.
+  const settled = useRef(new Set(initial.messages.slice(0, -2).map((m) => m.id)));
+  // The engine's work after a reply (tracking what changed, people's reactions) runs while the
+  // player reads and types. Calls still running, and whether any are.
+  const syncs = useRef(0);
+  const [syncing, setSyncing] = useState(false);
+  // A message sent before that work finished waits for it in the backend's queue. Until its
+  // reply starts, the box is locked, so nothing else can be sent on top of it.
+  const [queued, setQueued] = useState(false);
+  /* The change notice: what the engine read from the newest reply, with Undo (Settings > Story >
+     Show Changes). It goes when the story moves on, and Undo is only offered until then. */
+  const [notice, setNotice] = useState<{ reply: string; lines: string[]; state: "shown" | "undoing" | "undone" | "late" } | null>(null);
+  const [noticeHeld, setNoticeHeld] = useState(false);
+  const noticesOn = useRef(prefs.changeNotices);
+  noticesOn.current = prefs.changeNotices;
+
+  // Each story keeps its own drawer: closed in a new story, as it was left in an old one.
+  const drawerOpen = !!chat.choicesOpen;
+  const story = prefs.chatStyle !== "bubbles";
+  // A highlight being rewritten counts too: a reroll, edit or send meanwhile would land in the
+  // same version and one of the two would be lost.
+  const busy = thinking || stream !== null || starting || !!sel?.busy;
+  const messages = chat.messages;
+  const last = messages[messages.length - 1];
+  const lastNarrator = lastIndexWhere(messages, (m) => m.role === "narrator");
+  /* Death: the story stops until the player tries again or gives up. Giving up writes the
+     epilogue; after it the player can keep talking, outside the story. */
+  const ended = messages.some((m) => m.epilogue);
+  const dead = !!fate?.dead && !ended;
+  /* An ending the story reached: the player keeps playing in the world, or lets it close with an
+     epilogue (then afterword, as after giving up). */
+  const ending = fate?.ending && !ended && !dead && chat.endingSeen !== fate.ending.name ? fate.ending : null;
+
+  /* Saving: quietly after changes settle, and once more when leaving. */
+  useEffect(() => {
+    if (busy || chat === baseline.current) return;
+    const t = window.setTimeout(() => {
+      saveChat(chat);
+      baseline.current = chat;
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [chat, busy, saveChat]);
+
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+      if (mimicRef.current !== null) window.clearTimeout(mimicRef.current);
+      cancelAnimationFrame(followRef.current);
+      if (latest.current !== baseline.current) saveChat(latest.current);
+    },
+    [saveChat],
+  );
+
+  const chatId = chat.id;
+  const { pronouns, tone, perspective, length, systems } = prefs;
+  const legacy = chat.legacy;
+  const ctxFor = useCallback(
+    (history: ChatMessage[], rerollOf?: string): NarratorContext => ({
+      rerollOf,
+      legacy,
+      chatId,
+      card,
+      members: (card.members ?? [])
+        .map((id) => cards.find((c) => c.id === id))
+        .filter((c): c is Card => !!c)
+        .map((c) => ({ name: c.name, description: c.description })),
+      player: { name: player.name, description: player.description },
+      codex: codex.filter((x) => card.codex.includes(x.id)).flatMap((x) => x.entries),
+      profile: { pronouns, tone, perspective, length },
+      systems,
+      history: history
+        .map((m) => ({ id: m.id, role: m.role, text: messageText(m), afterword: m.afterword, epilogue: m.epilogue, finale: m.finale, opening: m.opening }))
+        .filter((h) => h.text.trim()),
+    }),
+    [chatId, legacy, card, cards, codex, player.name, player.description, pronouns, tone, perspective, length, systems],
+  );
+
+  /* Whenever the story changes without the narrator writing, the backend brings the world in line
+     (undoing deleted turns, swapping reroll versions), readies the next turn, and reports fate.
+     With `resume` (the story just opened), a newest message of the player's that never got its
+     answer gets it now: a turn cut off by the screen reloading or the story being left mid
+     reply once sat unanswered with no way forward but deleting it (playtest 3, B04). */
+  const resync = useCallback(
+    (history: ChatMessage[], resume = false) => {
+      syncs.current += 1;
+      setSyncing(true);
+      prewarm(ctxFor(history))
+        .finally(() => {
+          syncs.current -= 1;
+          if (syncs.current === 0) setSyncing(false);
+        })
+        .then((f) => {
+          if (!f) return;
+          setFate(f);
+          const now = latest.current.messages;
+          const tail = now[now.length - 1];
+          // Only while that reply is still the newest message: anything later can't be undone.
+          if (f.changes?.lines.length && noticesOn.current && tail?.id === f.changes.reply) {
+            setNotice({ reply: f.changes.reply, lines: f.changes.lines, state: "shown" });
+          }
+          if (resume && !f.dead && !running.current && now === history && tail?.role === "player" && !tail.intro) actions.current.send();
+        })
+        .catch(() => setFailure({ title: "Couldn't Update the World", retry: () => actions.current.resync() }));
+    },
+    [ctxFor],
+  );
+
+  /* Retry buttons always act on the story as it is now, not as it was when something failed. */
+  const actions = useRef({ resync: () => {}, send: () => {}, reroll: () => {}, rewrite: () => {}, newLife: () => {}, opening: () => {} });
+
+  /* Opening the story warms its cache; closing it stops its jobs and saves the cache. */
+  useEffect(() => {
+    // A New Life story starts by having the narrator open it.
+    if (latest.current.legacy && latest.current.messages.length === 0) actions.current.opening();
+    else resync(latest.current.messages, true);
+    // Back after time away: a short recap, for the player only.
+    setPreviously(null);
+    const opened = latest.current.messages;
+    let live = true;
+    if (opened.length) {
+      void recap(ctxFor(opened)).then((text) => {
+        if (live && text && latest.current.id === chatId) setPreviously({ text, at: opened.length });
+      });
+    }
+    return () => {
+      live = false;
+      storyClosed(chatId);
+    };
+    // Only when the story itself changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatId]);
+
+  /* The sky behind the story: the card's color, and the hour it is in the story's world. */
+  const skyPart = fate?.sky;
+  const livingSky = prefs.livingSky;
+  useEffect(() => {
+    setSkyTint(kind.color);
+    setSkyPhase(livingSky ? phaseOf(skyPart) : "night");
+  }, [kind.color, skyPart, livingSky]);
+
+  /* The recap goes once the story moves on (a message sent, deleted or rerolled). */
+  useEffect(() => {
+    if (previously && (messages.length !== previously.at || busy)) setPreviously(null);
+  }, [previously, messages.length, busy]);
+
+  /* Dev builds: window.__wupiDevKill() pretends the player died, to try the death flow. */
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const w = window as unknown as { __wupiDevKill?: () => void };
+    w.__wupiDevKill = () => void devKill(ctxFor(latest.current.messages)).then((f) => f && setFate(f));
+    return () => {
+      delete w.__wupiDevKill;
+    };
+  }, [ctxFor]);
+
+  /* Choices: made fresh for every narrator message, only while the drawer is open. Each version
+     keeps its own, so cycling back to an older reroll shows its choices without regenerating. */
+  const lastVersion = last && last.role === "narrator" ? versionKey(messageText(last)) : null;
+  const lastKey = last && lastVersion ? `${last.id}:${lastVersion}` : null;
+  useEffect(() => {
+    if (!drawerOpen || busy || ended || dead || !lastKey || !lastVersion || choices.key === lastKey) return;
+    const target = latest.current.messages[latest.current.messages.length - 1];
+    const saved = target?.choices?.[lastVersion];
+    setPicked(-1);
+    if (saved?.length) {
+      setChoices({ key: lastKey, status: "ready", list: saved });
+      return;
+    }
+    const ctrl = new AbortController();
+    setChoices({ key: lastKey, status: "loading", list: [] });
+    withRetries(() => suggestChoices(ctxFor(latest.current.messages), ctrl.signal), ctrl.signal)
+      .then((raw) => {
+        const list = raw.map(smartQuotes);
+        setChoices((c) => (c.key === lastKey ? { key: lastKey, status: list.length ? "ready" : "none", list } : c));
+        if (list.length && target) {
+          setChat((c) => ({
+            ...c,
+            messages: c.messages.map((m) => (m.id === target.id ? { ...m, choices: { ...m.choices, [lastVersion]: list } } : m)),
+          }));
+        }
+      })
+      .catch(() => {
+        if (ctrl.signal.aborted) return;
+        setChoices((c) => (c.key === lastKey ? { key: null, status: "none", list: [] } : c));
+        setFailure({ title: "Couldn't Make Choices", retry: () => setChoicesNonce((n) => n + 1) });
+      });
+    return () => {
+      ctrl.abort();
+      setChoices((c) => (c.key === lastKey && c.status === "loading" ? { key: null, status: "none", list: [] } : c));
+    };
+    // choices.key is read, not tracked: new choices are only needed when the story changes.
+  }, [drawerOpen, busy, ended, dead, lastKey, lastVersion, ctxFor, choicesNonce]);
+
+  /* Keep the newest message in view. */
+  useLayoutEffect(() => {
+    if (!stick.current || editing || sel) return;
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  });
+  const follow = (ms: number) => {
+    const end = performance.now() + ms;
+    const tick = () => {
+      const el = listRef.current;
+      if (stick.current && el) el.scrollTop = el.scrollHeight;
+      if (performance.now() < end) followRef.current = requestAnimationFrame(tick);
+    };
+    cancelAnimationFrame(followRef.current);
+    followRef.current = requestAnimationFrame(tick);
+  };
+
+  /* Place the rewrite popup over the first line of the highlight. */
+  useLayoutEffect(() => {
+    if (!sel || sel.placed || !wrapRef.current) return;
+    const span = wrapRef.current.querySelector(".chat-sel");
+    if (!span) return;
+    const w = wrapRef.current.getBoundingClientRect();
+    const r = span.getClientRects()[0] ?? span.getBoundingClientRect();
+    const x = Math.max(POP_HALF, Math.min(Math.max(POP_HALF, w.width - POP_HALF), r.left - w.left + r.width / 2));
+    setSel({ ...sel, x, y: r.top - w.top, placed: true });
+  }, [sel]);
+
+  /* Esc closes the delete warning and the edit question. */
+  useEffect(() => {
+    if (trashAsk === null && editAsk === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setTrashAsk(null);
+        setEditAsk(null);
+        setReplayHot(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [trashAsk, editAsk]);
+
+  const clearTransient = () => {
+    setSel(null);
+    setFresh(null);
+    setEditing(null);
+    setArmed(null);
+    setNotice(null);
+  };
+
+  /* Unlocked again once the queued message's reply begins: the cursor goes back in the box. */
+  const wasQueued = useRef(false);
+  useEffect(() => {
+    if (wasQueued.current && !queued) inputRef.current?.focus();
+    wasQueued.current = queued;
+  }, [queued]);
+
+  /* The change notice fades on its own after a while, unless the mouse is resting on it. */
+  useEffect(() => {
+    if (!notice || noticeHeld || notice.state === "undoing") return;
+    const t = window.setTimeout(() => setNotice(null), notice.state === "shown" ? 14000 : 2400);
+    return () => window.clearTimeout(t);
+  }, [notice, noticeHeld]);
+  useEffect(() => {
+    if (!prefs.changeNotices) setNotice(null);
+  }, [prefs.changeNotices]);
+  // A notice that goes while the mouse rests on it never hears the mouse leave: the next one
+  // starts unheld.
+  const noticeReply = notice?.reply;
+  useEffect(() => {
+    setNoticeHeld(false);
+  }, [noticeReply]);
+
+  /* Undo on the notice: the world forgets what the engine read from that reply. */
+  const undoChanges = async () => {
+    if (!notice || notice.state !== "shown" || busy) return;
+    const n = notice;
+    setNotice({ ...n, state: "undoing" });
+    try {
+      const f = await untrack(chatId, n.reply);
+      if (f) setFate(f);
+      setNotice((x) => (x?.reply === n.reply ? { ...n, state: "undone" } : x));
+    } catch {
+      setNotice((x) => (x?.reply === n.reply ? { ...n, state: "late" } : x));
+    }
+  };
+
+  /* Typing a picked choice into the box, like the player would. */
+  const stopMimic = () => {
+    if (mimicRef.current !== null) {
+      window.clearTimeout(mimicRef.current);
+      mimicRef.current = null;
+    }
+    mimicFull.current = null;
+  };
+  const mimic = (full: string) => {
+    stopMimic();
+    setDraft("");
+    mimicFull.current = full;
+    let i = 0;
+    const step = () => {
+      i += 1;
+      setDraft(full.slice(0, i));
+      const el = inputRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+      if (i >= full.length) {
+        mimicRef.current = null;
+        mimicFull.current = null;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(full.length, full.length);
+        }
+        return;
+      }
+      const ch = full[i - 1];
+      let d = 9 + Math.random() * 20;
+      if (".!?".includes(ch)) d += 200;
+      else if (",;:".includes(ch)) d += 100;
+      mimicRef.current = window.setTimeout(step, d);
+    };
+    mimicRef.current = window.setTimeout(step, 200);
+  };
+
+  /* WUPI writing a move for the player (its write_turn tool): typed into the box like a choice,
+     for the player to read and send themselves. */
+  const typeForWupi = useRef(mimic);
+  typeForWupi.current = mimic;
+  useEffect(() => {
+    const onTurn = (e: Event) => {
+      const text = (e as CustomEvent<unknown>).detail;
+      if (typeof text === "string" && text.trim()) typeForWupi.current(text.trim());
+    };
+    window.addEventListener("wupi:turn", onTurn);
+    return () => window.removeEventListener("wupi:turn", onTurn);
+  }, []);
+
+  /* The narrator writes into a new message, or into a new version of an existing one.
+     job "epilogue" writes the epilogue after the player gives up. Returns the finished text
+     with the message list it belongs to, so callers needn't wait for a render to see it. */
+  const runNarrator = async (
+    history: ChatMessage[],
+    target: { id: string; fresh: boolean },
+    opts: { job?: "reply" | "epilogue" | "opening"; rerollOf?: string; flags?: Partial<ChatMessage>; onFail?: () => void } = {},
+  ): Promise<{ text: string; list: ChatMessage[] } | null> => {
+    // Only one narrator run at a time. A second one started before the screen caught up (a
+    // double click on New Life) cuts the first off, and the first must then count as cancelled,
+    // never as finished: its few words once became an epilogue and a New Life of their own.
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    running.current = true;
+    stick.current = true;
+    setFailure(null);
+    setPending(target);
+    let text = "";
+    let created = !target.fresh;
+    const ctx = ctxFor(history, opts.rerollOf);
+    // Up to three tries. A try that errors or writes nothing counts as a failure.
+    for (let attempt = 1; attempt <= 3 && !ctrl.signal.aborted; attempt++) {
+      text = "";
+      setThinking(true);
+      setStream(null);
+      const gen =
+        opts.job === "epilogue" ? epilogue(ctx, ctrl.signal) : opts.job === "opening" ? opening(ctx, ctrl.signal) : narrate(ctx, ctrl.signal, (f) => setFate(f));
+      try {
+        for await (const chunk of gen) {
+          text += chunk;
+          if (text.trim()) {
+            setThinking(false);
+            setQueued(false);
+            if (!created) {
+              created = true;
+              setChat((c) => ({ ...c, messages: [...c.messages, { id: target.id, role: "narrator", versions: [""], current: 0, ...opts.flags }] }));
+            }
+          }
+          setStream({ id: target.id, text });
+        }
+      } catch {
+        text = "";
+      }
+      if (text.trim()) break;
+      if (attempt < 3 && !ctrl.signal.aborted) await new Promise((r) => setTimeout(r, 400 * attempt));
+    }
+    if (abortRef.current === ctrl) running.current = false;
+    setQueued(false);
+    if (ctrl.signal.aborted) {
+      // Cut off: whatever it wrote so far goes, and so does the message it opened.
+      if (target.fresh && created) setChat((c) => ({ ...c, messages: c.messages.filter((m) => m.id !== target.id) }));
+      return null;
+    }
+    const final = smartQuotes(text.trim());
+    setThinking(false);
+    setStream(null);
+    setPending(null);
+    // Work out the finished list now, so the backend hears exactly what ends up on screen.
+    const cur = latest.current.messages;
+    let next = cur;
+    const i = cur.findIndex((m) => m.id === target.id);
+    if (i >= 0) {
+      const m = cur[i];
+      if (!final) {
+        if (target.fresh) next = cur.filter((x) => x.id !== target.id);
+        else {
+          const versions = m.versions.filter((_, j) => j !== m.current);
+          next = cur.slice();
+          next[i] = { ...m, versions, current: Math.max(0, versions.length - 1) };
+        }
+      } else {
+        next = cur.slice();
+        next[i] = withText(m, final);
+      }
+    }
+    setChat((c) => ({ ...c, messages: next }));
+    resync(next);
+    if (!final) setFailure({ title: "The Narrator Couldn't Answer", retry: opts.onFail ?? (() => {}) });
+    return final ? { text: final, list: next } : null;
+  };
+
+  const send = () => {
+    if (busy || dead) return;
+    // Sent while a picked choice is still typing itself in: the whole choice goes, not the part
+    // typed so far (a half-typed "I'll take the deal. I" once went out on its own).
+    const text = smartQuotes((mimicRef.current !== null && mimicFull.current ? mimicFull.current : draft).trim());
+    const flags = ended ? { afterword: true } : {};
+    let history = messages;
+    if (text) {
+      history = [...messages, { id: crypto.randomUUID(), role: "player", versions: [text], current: 0, ...flags }];
+      setChat((c) => ({ ...c, messages: history }));
+      // Saved at once, not after the reply: if the screen reloads mid reply, the message is
+      // still there to be answered when the story opens again.
+      saveChat({ ...latest.current, messages: history });
+      setDraft("");
+    } else if (!last || last.role !== "player") {
+      return;
+    }
+    stopMimic();
+    setPicked(-1);
+    clearTransient();
+    // Sent while the engine is still reading the last reply: the turn waits for it (so nothing
+    // that reply changed is lost), and the box stays locked until its own reply begins.
+    if (syncs.current > 0) setQueued(true);
+    void runNarrator(history, { id: crypto.randomUUID(), fresh: true }, { flags, onFail: () => actions.current.send() }).finally(() => setQueued(false));
+  };
+
+  const reroll = () => {
+    if (busy || !last || last.role !== "narrator" || last.intro) return;
+    const history = messages.slice(0, -1);
+    setChat((c) => ({
+      ...c,
+      messages: c.messages.map((m) => (m.id === last.id ? { ...m, versions: [...m.versions, ""], current: m.versions.length } : m)),
+    }));
+    stopMimic();
+    setPicked(-1);
+    clearTransient();
+    const job = last.epilogue ? "epilogue" : last.opening ? "opening" : "reply";
+    void runNarrator(history, { id: last.id, fresh: false }, { job, rerollOf: last.id, onFail: () => actions.current.reroll() });
+  };
+
+  /* Cycling versions of the newest message swaps the world to that version's state too. */
+  const setVersion = (id: string, j: number) => {
+    if (busy) return;
+    const next = messages.map((m) => (m.id === id ? { ...m, current: j } : m));
+    setChat((c) => ({ ...c, messages: next }));
+    clearTransient();
+    if (next[next.length - 1]?.id === id) resync(next);
+  };
+
+  /* Try Again: rewind to just before the latest major moment (entering the boss chamber, the
+     fight starting), with that move back in the message box to change. */
+  const tryAgain = () => {
+    if (busy || !fate) return;
+    let i = -1;
+    for (const id of [fate.checkpoint, fate.deathTurn]) {
+      if (!id) continue;
+      i = messages.findIndex((m) => m.id === id);
+      if (i >= 0) break;
+    }
+    if (i < 0) i = lastIndexWhere(messages, (m) => m.role === "player");
+    while (i > 0 && messages[i].role !== "player") i--;
+    if (i < 0 || messages[i].intro || messages[i].role !== "player") return;
+    const text = messageText(messages[i]);
+    setFate(null);
+    cutFrom(i);
+    // The move goes back in the box to change, after the cut has rendered, with the box ready.
+    setDraft(text);
+    window.setTimeout(() => {
+      setDraft((d) => d || text);
+      inputRef.current?.focus();
+    }, 0);
+  };
+
+  /* Give Up: the narrator writes what happens after the player's death. */
+  const giveUp = () => {
+    if (busy || running.current) return;
+    stopMimic();
+    clearTransient();
+    void runNarrator(messages, { id: crypto.randomUUID(), fresh: true }, { job: "epilogue", flags: { epilogue: true }, onFail: giveUp });
+  };
+
+  const keepPlaying = () => {
+    if (!ending) return;
+    const name = ending.name;
+    setChat((c) => ({ ...c, endingSeen: name }));
+  };
+  const closeStory = () => {
+    if (busy || running.current) return;
+    stopMimic();
+    clearTransient();
+    void runNarrator(messages, { id: crypto.randomUUID(), fresh: true }, { job: "epilogue", flags: { epilogue: true, finale: true }, onFail: closeStory });
+  };
+
+  /* New Life: the epilogue is written (covering however much time the story calls for), then
+     a new character starts in the same world that much later, as a new save. */
+  const newLifeName = (p: PlayerCard | null) => p?.name.trim() || prefs.callName.trim() || "Traveler";
+  const startNewLife = async (p: PlayerCard | null) => {
+    if (busy || running.current) return;
+    setLifeMenu(false);
+    stopMimic();
+    clearTransient();
+    const written = await runNarrator(messages, { id: crypto.randomUUID(), fresh: true }, { job: "epilogue", flags: { epilogue: true }, onFail: () => void startNewLife(p) });
+    if (written) await continueNewLife(p, written.text, written.list);
+  };
+  const continueNewLife = async (p: PlayerCard | null, epilogueText: string, list?: ChatMessage[]) => {
+    setStarting(true);
+    setFailure(null);
+    const newId = crypto.randomUUID();
+    try {
+      // The list comes straight from the finished epilogue: the state behind `latest` hasn't
+      // rendered yet, and the retry below runs after it has.
+      const { elapsed } = await withRetries(() => newLife(ctxFor(list ?? latest.current.messages), newId, newLifeName(p)));
+      const now = Date.now();
+      saveChat({
+        id: newId,
+        cardId: card.id,
+        playerId: p?.id ?? null,
+        messages: [],
+        legacy: { fromChat: chatId, previousName: player.name, epilogue: epilogueText, elapsed },
+        createdAt: now,
+        updatedAt: now,
+      });
+      onPlay?.(newId);
+    } catch {
+      setFailure({ title: "Couldn't Start a New Life", retry: () => void continueNewLife(p, epilogueText) });
+    } finally {
+      setStarting(false);
+    }
+  };
+  const openNewLife = () => {
+    if (busy) return;
+    if (players.length) setLifeMenu((o) => !o);
+    else void startNewLife(null);
+  };
+
+  /* The opening of a New Life story. */
+  const startOpening = () => {
+    if (busy) return;
+    void runNarrator([], { id: crypto.randomUUID(), fresh: true }, { job: "opening", flags: { opening: true }, onFail: () => actions.current.opening() });
+  };
+
+  const stepVersion = (m: ChatMessage, d: number) => setVersion(m.id, (m.current + d + m.versions.length) % m.versions.length);
+
+  const startEdit = (m: ChatMessage) => {
+    if (busy) return;
+    clearTransient();
+    setEditing({ id: m.id, draft: messageText(m) });
+  };
+  const saveEdit = () => {
+    if (!editing) return;
+    const text = smartQuotes(editing.draft.trim());
+    const i = messages.findIndex((m) => m.id === editing.id);
+    const before = messages[i];
+    if (!text || !before || text === messageText(before)) {
+      setEditing(null);
+      return;
+    }
+    // A move of the player's the story already answered: the story after it was written from
+    // what those words did. New words that may do something else ask first: keep what happened
+    // and change only the words, or replay from here. A typo fix just keeps it.
+    const answered = before.role === "player" && !before.afterword && !before.intro && i < messages.length - 1;
+    if (answered && !smallEdit(messageText(before), text)) {
+      setEditAsk({ i, text });
+      return;
+    }
+    keepWording(before.id, text);
+  };
+  /* The words change and what happened stays: the turn keeps the outcome it was resolved with. */
+  const keepWording = (id: string, text: string) => {
+    const next = messages.map((m) => (m.id === id ? withText(m, text) : m));
+    setChat((c) => ({ ...c, messages: next }));
+    // The story changed without the narrator writing, so the backend hears about it now:
+    // it rereads the story from the edit on while the player carries on (left for the next
+    // Send, that reread was a silent wait of many seconds after editing an old message),
+    // tracks the newest narrator message again as its own version, and starts the world
+    // over when it was the introduction that changed before the first turn.
+    resync(next);
+    setEditing(null);
+    setEditAsk(null);
+    setReplayHot(false);
+  };
+  /* Replay from the edited move: everything after it goes (the world undoes it), the edited move
+     is resolved again from its new words with fresh dice, and the narrator answers it. */
+  const replayFrom = (i: number, text: string) => {
+    if (busy || running.current) return;
+    const m = messages[i];
+    if (!m) return;
+    const next = [...messages.slice(0, i), withText(m, text)];
+    setChat((c) => ({ ...c, messages: next }));
+    saveChat({ ...latest.current, messages: next });
+    setEditAsk(null);
+    setReplayHot(false);
+    setFate(null);
+    stopMimic();
+    setPicked(-1);
+    clearTransient();
+    void runNarrator(next, { id: crypto.randomUUID(), fresh: true }, { flags: m.afterword ? { afterword: true } : {}, onFail: () => actions.current.send() });
+  };
+  /* Messages the open question would remove: below a delete, or below a replay being pointed at. */
+  const doomed = (i: number) => (trashAsk !== null && i >= trashAsk) || (editAsk !== null && replayHot && i > editAsk.i);
+  const onEditKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (composing(e)) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setEditing(null);
+    } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      saveEdit();
+    }
+  };
+
+  /* Deleting the newest message takes a second click. Anything older asks first, then takes everything below too. */
+  const cutFrom = (i: number) => {
+    stopMimic();
+    const next = messages.slice(0, i);
+    setChat((c) => ({ ...c, messages: next }));
+    resync(next);
+    setTrashAsk(null);
+    setPicked(-1);
+    clearTransient();
+  };
+  const trash = (i: number, id: string) => {
+    if (busy) return;
+    if (i === messages.length - 1) {
+      if (armed === id) return cutFrom(i);
+      setArmed(id);
+      window.setTimeout(() => setArmed((a) => (a === id ? null : a)), 2600);
+      return;
+    }
+    clearTransient();
+    setTrashAsk(i);
+  };
+
+  /* Highlight to rewrite, on the narrator's newest message. */
+  const onSelect = (e: ReactMouseEvent<HTMLDivElement>, m: ChatMessage) => {
+    const box = e.currentTarget;
+    const s = window.getSelection();
+    if (!s || s.rangeCount === 0 || s.isCollapsed) {
+      if (sel && !sel.busy) setSel(null);
+      return;
+    }
+    const r = s.getRangeAt(0);
+    let a: number | null = null;
+    let b = 0;
+    for (const sp of Array.from(box.querySelectorAll<HTMLElement>("[data-o]"))) {
+      if (!r.intersectsNode(sp)) continue;
+      const o = Number(sp.dataset.o);
+      const startHere = sp.contains(r.startContainer) && r.startContainer.nodeType === Node.TEXT_NODE ? o + r.startOffset : o;
+      const endHere = sp.contains(r.endContainer) && r.endContainer.nodeType === Node.TEXT_NODE ? o + r.endOffset : o + (sp.textContent?.length ?? 0);
+      if (a === null) a = startHere;
+      b = endHere;
+    }
+    if (a === null || b <= a) return setSel(null);
+    const [start, end] = snapToWords(messageText(m), a, b);
+    if (end <= start) return setSel(null);
+    s.removeAllRanges();
+    setFresh(null);
+    setSel({ id: m.id, start, end, x: 0, y: 0, note: "", busy: false, placed: false });
+  };
+  const onThreadDown = (e: ReactMouseEvent) => {
+    if (!sel || sel.busy) return;
+    const t = e.target as HTMLElement;
+    if (t.closest(".chat-rw") || t.closest(".chat-selectable")) return;
+    setSel(null);
+  };
+  const rewrite = async () => {
+    if (!sel || sel.busy) return;
+    const s = sel;
+    const idx = messages.findIndex((x) => x.id === s.id);
+    if (idx < 0) return setSel(null);
+    setSel({ ...s, busy: true });
+    const full = messageText(messages[idx]);
+    const selected = full.slice(s.start, s.end);
+    let rep = selected;
+    try {
+      rep = smartQuotes(
+        (await withRetries(() =>
+          rewritePassage(ctxFor(messages.slice(0, idx)), { before: full.slice(0, s.start), selected, after: full.slice(s.end) }, s.note.trim()),
+        )) || selected,
+      );
+    } catch {
+      // Keep the highlight so the retry button can run it again.
+      setSel({ ...s, busy: false });
+      setFailure({ title: "Couldn't Rewrite That", retry: () => actions.current.rewrite() });
+      return;
+    }
+    // The message moved on while the Author worked (another version, an edit): the rewrite was
+    // of words that aren't there anymore, so it's dropped rather than pasted over them.
+    const now = latest.current.messages.find((x) => x.id === s.id);
+    if (!now || messageText(now) !== full) return setSel(null);
+    const out = full.slice(0, s.start) + rep + full.slice(s.end);
+    const next = latest.current.messages.map((x) => (x.id === s.id ? withText(x, out) : x));
+    setChat((c) => ({ ...c, messages: next }));
+    // A rewritten passage is a new version of the message: the backend rereads and tracks it.
+    if (rep !== selected) resync(next);
+    setSel(null);
+    const mark = { id: s.id, start: s.start, end: s.start + rep.length };
+    setFresh(mark);
+    window.setTimeout(() => setFresh((f) => (f === mark ? null : f)), 2500);
+  };
+
+  /* Choices drawer: opened and closed per story, and remembered with it. */
+  const setDrawer = (open: boolean) => {
+    if (open === !!latest.current.choicesOpen) return;
+    if (!open) {
+      stopMimic();
+      setPicked(-1);
+    }
+    setChat((c) => ({ ...c, choicesOpen: open }));
+    follow(600);
+  };
+  const toggleDrawer = () => setDrawer(!drawerOpen);
+  /* WUPI switching Suggest Choices for the open story (its change_settings tool). */
+  const drawerForWupi = useRef(setDrawer);
+  drawerForWupi.current = setDrawer;
+  useEffect(() => {
+    const onChoices = (e: Event) => {
+      const open = (e as CustomEvent<unknown>).detail;
+      if (typeof open === "boolean") drawerForWupi.current(open);
+    };
+    window.addEventListener("wupi:choices", onChoices);
+    return () => window.removeEventListener("wupi:choices", onChoices);
+  }, []);
+  const pick = (i: number) => {
+    if (busy || choices.status !== "ready") return;
+    setPicked(i);
+    mimic(choices.list[i]);
+  };
+
+  actions.current = {
+    resync: () => resync(latest.current.messages),
+    send: () => {
+      const l = latest.current.messages[latest.current.messages.length - 1];
+      if (l?.role === "player") void runNarrator(latest.current.messages, { id: crypto.randomUUID(), fresh: true }, { flags: l.afterword ? { afterword: true } : {}, onFail: () => actions.current.send() });
+    },
+    reroll,
+    rewrite: () => void rewrite(),
+    newLife: () => {},
+    opening: startOpening,
+  };
+
+  const lastIsNarrator = last?.role === "narrator";
+  const showShimmer = busy || choices.status === "loading";
+  const showChoices = !showShimmer && lastIsNarrator && choices.status === "ready" && choices.key === lastKey;
+  const canSend = !busy && !dead && (draft.trim().length > 0 || last?.role === "player");
+  const mode = story ? "is-story" : "is-bubbles";
+
+  const tools = (m: ChatMessage, i: number) => {
+    if (editing?.id === m.id) {
+      return (
+        <>
+          <ToolButton label="Save" className="is-save" onClick={saveEdit}>
+            <Save />
+          </ToolButton>
+          <ToolButton label="Cancel" onClick={() => setEditing(null)}>
+            <X strokeWidth={2.4} />
+          </ToolButton>
+        </>
+      );
+    }
+    if (busy) return null;
+    return (
+      <>
+        {m.role === "narrator" && i === messages.length - 1 && !m.intro && (
+          <ToolButton label="Reroll" onClick={reroll}>
+            <RefreshCw />
+          </ToolButton>
+        )}
+        <ToolButton label="Edit" onClick={() => startEdit(m)}>
+          <Pencil />
+        </ToolButton>
+        {!m.intro && (
+          <ToolButton label="Delete" className={cn("chat-trash", armed === m.id && "is-armed")} onClick={() => trash(i, m.id)}>
+            <Trash2 />
+          </ToolButton>
+        )}
+      </>
+    );
+  };
+
+  const editBox = (extra?: string) =>
+    editing && (
+      <textarea
+        className={cn("chat-edit", extra)}
+        aria-label="Edit Message"
+        autoFocus
+        value={editing.draft}
+        onFocus={(e) => e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length)}
+        onChange={(e) => setEditing({ ...editing, draft: e.target.value })}
+        onKeyDown={onEditKey}
+      />
+    );
+
+  const renderNarrator = (m: ChatMessage, i: number) => {
+    const isEditing = editing?.id === m.id;
+    const newest = i === lastNarrator;
+    const selectable = newest && !busy && !editing;
+    const waiting = thinking && pending?.id === m.id && !pending.fresh;
+    const text = stream?.id === m.id ? stream.text : messageText(m);
+    const marks: Mark[] = [];
+    if (sel?.id === m.id) marks.push({ start: sel.start, end: sel.end, className: sel.busy ? "chat-sel is-busy" : "chat-sel" });
+    if (fresh?.id === m.id) marks.push({ start: fresh.start, end: fresh.end, className: "chat-fresh" });
+
+    return (
+      <article
+        key={m.id}
+        className={cn("chat-msg chat-ai", mode, settled.current.has(m.id) && "is-settled", doomed(i) && "is-doomed", isEditing && "is-editing")}
+      >
+        <Portrait image={card.image} icon={kind.icon} className="is-narrator" />
+        <div className="chat-body">
+          <div className="chat-head">
+            <div className="chat-name">{narratorName}</div>
+            <div className="chat-tools">{tools(m, i)}</div>
+          </div>
+          {waiting ? (
+            <Dots />
+          ) : isEditing ? (
+            editBox()
+          ) : (
+            <div className="chat-textwrap" ref={newest ? wrapRef : undefined}>
+              <div className={cn("chat-text", selectable && "chat-selectable")} onMouseUp={selectable ? (e) => onSelect(e, m) : undefined}>
+                <Paragraphs text={text} speech="chat-speech" marks={marks} />
+              </div>
+              {sel?.id === m.id && sel.placed && (
+                <div className="chat-rw" style={{ left: Math.round(sel.x), top: Math.round(sel.y) }}>
+                  <input
+                    className="chat-rw-input"
+                    type="text"
+                    autoFocus
+                    placeholder="Add Instructions (Optional)"
+                    aria-label="Rewrite Instructions"
+                    value={sel.note}
+                    disabled={sel.busy}
+                    onChange={(e) => setSel({ ...sel, note: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void rewrite();
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        setSel(null);
+                      }
+                    }}
+                  />
+                  <button type="button" className="chat-rw-go" aria-label="Rewrite" disabled={sel.busy} onClick={() => void rewrite()}>
+                    <WandSparkles strokeWidth={2.1} />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {m.versions.length > 1 && !isEditing && (
+            <div className="chat-cycle">
+              <button type="button" className="chat-cy" aria-label="Previous Version" disabled={busy} onClick={() => stepVersion(m, -1)}>
+                <ChevronLeft strokeWidth={2.6} />
+              </button>
+              {m.versions.map((_, j) => (
+                <button
+                  key={j}
+                  type="button"
+                  className={cn("chat-dot", j === m.current && "is-on")}
+                  aria-label={`Version ${j + 1}`}
+                  aria-current={j === m.current}
+                  disabled={busy}
+                  onClick={() => setVersion(m.id, j)}
+                />
+              ))}
+              <button type="button" className="chat-cy" aria-label="Next Version" disabled={busy} onClick={() => stepVersion(m, 1)}>
+                <ChevronRight strokeWidth={2.6} />
+              </button>
+            </div>
+          )}
+        </div>
+      </article>
+    );
+  };
+
+  const renderPlayer = (m: ChatMessage, i: number) => {
+    const isEditing = editing?.id === m.id;
+    return (
+      <article
+        key={m.id}
+        className={cn("chat-msg chat-player", mode, settled.current.has(m.id) && "is-settled", doomed(i) && "is-doomed", isEditing && "is-editing")}
+      >
+        <div className="chat-tools">{tools(m, i)}</div>
+        {isEditing ? (
+          editBox("is-player")
+        ) : (
+          <div className="chat-pb chat-text">
+            <Paragraphs text={messageText(m)} speech="chat-speech-p" />
+          </div>
+        )}
+        <div className="chat-pav" aria-hidden>
+          {player.image ? <img src={player.image} alt="" draggable={false} /> : (player.name.trim()[0] ?? "?").toUpperCase()}
+        </div>
+      </article>
+    );
+  };
+
+  return (
+    <div className="chat-root" style={{ "--c": kind.color, "--chat-scale": TEXT_SCALE[prefs.textSize] ?? 1 } as CSSProperties}>
+      <div
+        ref={listRef}
+        className="chat-scroll"
+        onMouseDown={onThreadDown}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+        }}
+      >
+        <div className="chat-thread">
+          {messages.map((m, i) => (m.role === "narrator" ? renderNarrator(m, i) : renderPlayer(m, i)))}
+          {previously && !busy && !dead && (
+            <aside className="chat-recap" aria-label="Previously">
+              <div className="chat-recap-head">
+                <History strokeWidth={2.4} aria-hidden />
+                Previously
+              </div>
+              <p className="chat-recap-text">{previously.text}</p>
+              <button type="button" className="chat-db" aria-label="Dismiss" onClick={() => setPreviously(null)}>
+                <X strokeWidth={2.4} />
+              </button>
+            </aside>
+          )}
+          {dead && !busy && (
+            <div className="chat-fate" role="group" aria-label="You Have Fallen">
+              <Skull className="chat-fate-icon" strokeWidth={2} aria-hidden />
+              <div className="chat-fate-title">You Have Fallen</div>
+              <div className="chat-fate-row">
+                <div className="relative">
+                  <button type="button" className="chat-fate-btn is-life" aria-expanded={players.length ? lifeMenu : undefined} onClick={openNewLife}>
+                    <Sprout strokeWidth={2.4} />
+                    New Life
+                  </button>
+                  {players.length > 0 && (
+                    <div className="chat-life-menu">
+                      <PopMenu open={lifeMenu} origin="left" className="relative w-full">
+                        <MenuItem icon={CircleUser} label={prefs.callName.trim() || "Traveler"} color="var(--primary)" onClick={() => void startNewLife(null)} />
+                        {players.map((p) => (
+                          <MenuItem key={p.id} icon={PLAYER_META.icon} label={p.name.trim() || "Untitled"} color={PLAYER_META.color} onClick={() => void startNewLife(p)} />
+                        ))}
+                      </PopMenu>
+                    </div>
+                  )}
+                </div>
+                <button type="button" className="chat-fate-btn is-again" onClick={tryAgain}>
+                  <RotateCcw strokeWidth={2.4} />
+                  Try Again
+                </button>
+                <button type="button" className="chat-fate-btn is-end" onClick={giveUp}>
+                  <Flag strokeWidth={2.4} />
+                  Give Up
+                </button>
+              </div>
+            </div>
+          )}
+          {ending && !busy && (
+            <div className={cn("chat-fate", ending.kind === "bad" || ending.kind === "failure" ? "is-lost" : "is-ending")} role="group" aria-label={ending.name}>
+              {ending.kind === "bad" || ending.kind === "failure" ? (
+                <Skull className="chat-fate-icon" strokeWidth={2} aria-hidden />
+              ) : ending.kind === "secret" ? (
+                <Sparkles className="chat-fate-icon" strokeWidth={2} aria-hidden />
+              ) : (
+                <Crown className="chat-fate-icon" strokeWidth={2} aria-hidden />
+              )}
+              <div className="chat-fate-title">{ending.name}</div>
+              <div className="chat-fate-row">
+                <button type="button" className="chat-fate-btn is-again" onClick={keepPlaying}>
+                  <Play strokeWidth={2.4} />
+                  Keep Playing
+                </button>
+                <button type="button" className="chat-fate-btn is-life" onClick={closeStory}>
+                  <Feather strokeWidth={2.4} />
+                  Epilogue
+                </button>
+              </div>
+            </div>
+          )}
+          {failure && !busy && (
+            <div className="chat-fate is-error" role="alert">
+              <TriangleAlert className="chat-fate-icon" strokeWidth={2} aria-hidden />
+              <div className="chat-fate-title">{failure.title}</div>
+              <div className="chat-dialog-row">
+                <button
+                  type="button"
+                  className="chat-db"
+                  aria-label="Retry"
+                  onClick={() => {
+                    const f = failure;
+                    setFailure(null);
+                    f.retry();
+                  }}
+                >
+                  <RefreshCw />
+                </button>
+                <button type="button" className="chat-db" aria-label="Dismiss" onClick={() => setFailure(null)}>
+                  <X strokeWidth={2.4} />
+                </button>
+              </div>
+            </div>
+          )}
+          {thinking && pending?.fresh && (
+            <article className={cn("chat-msg chat-ai", mode)} aria-label={`${narratorName} Is Writing`}>
+              <Portrait image={card.image} icon={kind.icon} className="is-narrator" />
+              <div className="chat-body">
+                <div className="chat-head">
+                  <div className="chat-name">{narratorName}</div>
+                </div>
+                <Dots />
+              </div>
+            </article>
+          )}
+        </div>
+      </div>
+
+      {notice && (
+        <aside
+          className="chat-notice glass-strong"
+          aria-label="Changes"
+          role="status"
+          onMouseEnter={() => setNoticeHeld(true)}
+          onMouseLeave={() => setNoticeHeld(false)}
+        >
+          <ul className="chat-notice-list">
+            {notice.lines.map((l, i) => (
+              <li key={i} className={notice.state === "undone" ? "is-undone" : undefined}>
+                {l}
+              </li>
+            ))}
+          </ul>
+          <div className="chat-notice-row">
+            {notice.state === "undone" ? (
+              <span className="chat-notice-note">Undone</span>
+            ) : notice.state === "late" ? (
+              <span className="chat-notice-note">Too Late to Undo</span>
+            ) : (
+              <button type="button" className="chat-db" aria-label="Undo Changes" disabled={notice.state !== "shown" || busy || syncing} onClick={() => void undoChanges()}>
+                <Undo2 />
+              </button>
+            )}
+            <button type="button" className="chat-db" aria-label="Dismiss" onClick={() => setNotice(null)}>
+              <X strokeWidth={2.4} />
+            </button>
+          </div>
+        </aside>
+      )}
+
+      <div className="chat-dock">
+        <div className={cn("chat-unit", drawerOpen && "is-open")}>
+          <button type="button" className="chat-tab" aria-label="Choices" aria-expanded={drawerOpen} onClick={toggleDrawer}>
+            <ChevronUp strokeWidth={2.8} />
+          </button>
+
+          <div className="chat-drawer">
+            <div className="chat-clip">
+              <div className="chat-inner">
+                {drawerOpen && showShimmer && [0, 1, 2].map((k) => <div key={k} className="chat-shim" aria-hidden />)}
+                {drawerOpen &&
+                  showChoices &&
+                  choices.list.map((c, i) => (
+                    <button
+                      key={`${choices.key}-${i}`}
+                      type="button"
+                      className={cn("chat-opt", `opt-${i % 3}`, picked === i && "is-picked", picked >= 0 && picked !== i && "is-dim")}
+                      onClick={() => pick(i)}
+                    >
+                      <span className="chat-gem" aria-hidden />
+                      <span>
+                        <Paragraphs text={c} speech="chat-speech-o" />
+                      </span>
+                    </button>
+                  ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="chat-row">
+            <textarea
+              ref={inputRef}
+              className="chat-input"
+              rows={1}
+              aria-label="Message"
+              placeholder="Type a Message..."
+              disabled={queued}
+              value={draft}
+              onChange={(e) => {
+                stopMimic();
+                setDraft(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                if (composing(e)) return;
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
+            />
+            <button type="button" className="chat-send" aria-label="Send" disabled={!canSend} onClick={send}>
+              <SendIcon />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {trashAsk !== null && (
+        <div className="chat-modal" onMouseDown={() => setTrashAsk(null)}>
+          <div
+            className="chat-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Delete Messages"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <Trash2 className="chat-dialog-icon" strokeWidth={2} aria-hidden />
+            <div className="chat-dialog-title">Delete This and Everything Below?</div>
+            <div className="chat-dialog-row">
+              <button type="button" className="chat-db" aria-label="Cancel" autoFocus onClick={() => setTrashAsk(null)}>
+                <X strokeWidth={2.4} />
+              </button>
+              <button type="button" className="chat-db is-danger" aria-label="Delete" onClick={() => cutFrom(trashAsk)}>
+                <Trash2 />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editAsk !== null && (
+        <div className="chat-modal" onMouseDown={() => setEditAsk(null)}>
+          <div className="chat-dialog" role="dialog" aria-modal="true" aria-label="Edit Message" onMouseDown={(e) => e.stopPropagation()}>
+            <Pencil className="chat-dialog-icon is-calm" strokeWidth={2} aria-hidden />
+            <div className="chat-dialog-title">Change Only the Words, or What Happened?</div>
+            <div className="chat-dialog-row">
+              <button
+                type="button"
+                className="chat-db"
+                aria-label="Cancel"
+                autoFocus
+                onClick={() => {
+                  setEditAsk(null);
+                  setReplayHot(false);
+                }}
+              >
+                <X strokeWidth={2.4} />
+              </button>
+              <button type="button" className="chat-fate-btn" onClick={() => keepWording(messages[editAsk.i].id, editAsk.text)}>
+                <Pencil strokeWidth={2.2} />
+                Fix Wording
+              </button>
+              <button
+                type="button"
+                className="chat-fate-btn is-again"
+                onMouseEnter={() => setReplayHot(true)}
+                onMouseLeave={() => setReplayHot(false)}
+                onFocus={() => setReplayHot(true)}
+                onBlur={() => setReplayHot(false)}
+                onClick={() => replayFrom(editAsk.i, editAsk.text)}
+              >
+                <RotateCcw strokeWidth={2.2} />
+                Replay From Here
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

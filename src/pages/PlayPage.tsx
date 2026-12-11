@@ -1,0 +1,34 @@
+import { BookX } from "lucide-react";
+import { ChatScreen } from "@/components/chat/ChatScreen";
+import { EmptyState, Page } from "@/components/common/Page";
+import { useChats } from "@/lib/chats";
+import { useLibrary } from "@/lib/library";
+import { usePrefs } from "@/lib/prefs";
+
+/** The roleplay itself. Opened from a card, Continue on Home, or Saves. */
+export function PlayPage({ chatId, onPlay }: { chatId: string; onPlay: (chatId: string) => void }) {
+  const { ready: chatsReady, chats } = useChats();
+  const { ready: libraryReady, cards, players } = useLibrary();
+  const { prefs } = usePrefs();
+
+  if (!chatsReady || !libraryReady) return null;
+
+  const chat = chats.find((c) => c.id === chatId);
+  const card = chat && cards.find((c) => c.id === chat.cardId);
+  if (!chat || !card) {
+    return (
+      <Page>
+        <EmptyState icon={BookX} title="Story Not Found" />
+      </Page>
+    );
+  }
+
+  const pc = chat.playerId ? players.find((p) => p.id === chat.playerId) : undefined;
+  const player = {
+    name: pc?.name.trim() || prefs.callName.trim() || "Traveler",
+    description: pc?.description ?? "",
+    image: pc?.image ?? null,
+  };
+
+  return <ChatScreen key={chat.id} initial={chat} card={card} player={player} onPlay={onPlay} />;
+}

@@ -1,0 +1,439 @@
+import { ArrowLeft, ArrowRight, Check, Compass, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Button } from "@/components/common/Button";
+import type { CardsIntent } from "@/pages/CardsPage";
+import { NAV, type PageId } from "@/lib/nav";
+import { usePrefs } from "@/lib/prefs";
+import { tourDone, usePlan } from "@/lib/setup";
+
+/** What of the app is built so far. The tour adds to it step by step; outside the tour it's all. */
+export interface Reveal {
+  /** How many hub icons are in. */
+  hub: number;
+  /** The hub held open, to show it off. */
+  hubOpen: boolean;
+  /** The page itself. */
+  page: boolean;
+  paw: boolean;
+  cat: boolean;
+}
+
+export const REVEAL_ALL: Reveal = { hub: NAV.length, hubOpen: false, page: true, paw: true, cat: true };
+export const REVEAL_NONE: Reveal = { hub: 0, hubOpen: false, page: false, paw: false, cat: false };
+
+/** Where a step happens: a page, or a new Character open in the card editor. */
+type Place = PageId | "editor";
+
+interface Step {
+  id: string;
+  title: string;
+  text: string;
+  place: Place;
+  /** What it adds to the app. hubOpen only lasts the step. */
+  reveal?: Partial<Reveal>;
+  /** What to light up, all of it together. Nothing: the coach sits in the middle. */
+  target?: string[];
+  extra?: "hub";
+}
+
+const STEPS: Step[] = [
+  {
+    id: "build",
+    title: "Let's Build Your WUPI",
+    text: "Here's a quick look around. Watch it come together, piece by piece.",
+    place: "home",
+  },
+  {
+    id: "hub",
+    title: "The Hub",
+    text: "Every page lives up here. It tucks away while you play; bring your mouse to the top center of the screen and it drops down.",
+    place: "home",
+    reveal: { hub: NAV.length, hubOpen: true },
+    target: ['nav[aria-label="Quick Access"] ul'],
+    extra: "hub",
+  },
+  {
+    id: "home",
+    title: "Home",
+    text: "WUPI always opens here. Pick up your newest story in one click, see your recent ones, or begin something new.",
+    place: "home",
+    reveal: { page: true },
+    target: ["main"],
+  },
+  {
+    id: "paw",
+    title: "The Paw",
+    text: "Your menu. Sleep tucks WUPI into the system tray with its AI still loaded, and here are Restart, Shutdown and Check for Updates. WUPI also updates itself whenever it starts.",
+    place: "home",
+    reveal: { paw: true },
+    target: ['[aria-label="WUPI Menu"]'],
+  },
+  {
+    id: "cards",
+    title: "Cards",
+    text: "Every story starts with a card: a Character to talk to, a Scenario already in motion, or a World to explore. The plus makes a new one, and the button at the top right brings in cards from other apps.",
+    place: "cards",
+    target: ['[aria-label="Import Cards"]', '[aria-label="New Card"]'],
+  },
+  {
+    id: "art",
+    title: "Making a Character",
+    text: "Let's make one together. Start with a portrait: click or drop an image here and crop it to fit.",
+    place: "editor",
+    target: ['[data-tour="card-art"]'],
+  },
+  {
+    id: "name",
+    title: "A Name",
+    text: "What everyone in the story will call them.",
+    place: "editor",
+    target: ['[data-tour="card-name"]'],
+  },
+  {
+    id: "description",
+    title: "The Description",
+    text: "Everything the storyteller knows about them: how they look, talk and act, what they want, their past, and the world around them. The more vivid you make it, the more alive they feel.",
+    place: "editor",
+    target: ['[data-tour="card-description"]'],
+  },
+  {
+    id: "introductions",
+    title: "Introductions",
+    text: "How the story opens: the first scene, with you in it. Write a few, and each new story can start a different way.",
+    place: "editor",
+    target: ['[data-tour="card-introductions"]'],
+  },
+  {
+    id: "card-codex",
+    title: "Attach a Codex",
+    text: "Give the card your lorebooks, so the storyteller knows the places, people and history of its world.",
+    place: "editor",
+    target: ['[data-tour="card-codex"]'],
+  },
+  {
+    id: "save",
+    title: "Save It",
+    text: "Cards save with this button, not as you type. Then to play, hover any card on the Cards page and press its triangle.",
+    place: "editor",
+    target: ['[aria-label="Save"]'],
+  },
+  {
+    id: "codex",
+    title: "Codex",
+    text: "Lorebooks for your worlds. Each entry has keywords, and when one comes up in a story, that entry reaches the storyteller right when it matters.",
+    place: "codex",
+    target: ['[aria-label="New Codex"]'],
+  },
+  {
+    id: "player",
+    title: "Player",
+    text: "Who you play as. Give a Player Card your hero's looks, skills, gear and money, and WUPI asks who you are when a story starts.",
+    place: "player",
+    target: ['[aria-label="Import Player Cards"]', '[aria-label="Add Player"]'],
+  },
+  {
+    id: "settings",
+    title: "Settings",
+    text: "Your name, how stories are told, how WUPI looks, and where its AI runs. Everything saves the moment you change it.",
+    place: "settings",
+    target: ["main aside"],
+  },
+  {
+    id: "wupi",
+    title: "Meet WUPI",
+    text: "That's me, the cat in the corner! Ask me anything about the app, or ask me to do things: make a card, change a setting, even peek inside a story. The little arrow hides me, and I peek back out when your mouse comes near.",
+    place: "home",
+    reveal: { cat: true },
+    target: [".cat-dock"],
+  },
+  {
+    id: "done",
+    title: "You're Ready",
+    text: "",
+    place: "home",
+  },
+];
+
+const HUB_LINES: Record<PageId, string> = {
+  home: "Where you left off",
+  explore: "Coming soon",
+  cards: "Who and what you play",
+  codex: "Lore for your worlds",
+  saves: "All your stories",
+  player: "Who you play as",
+  settings: "Make WUPI yours",
+};
+
+/** What the app looks like at step `i`: everything earlier steps added, plus this step's own. */
+function revealAt(i: number): Reveal {
+  const r = STEPS.slice(0, i + 1).reduce<Reveal>((acc, s) => ({ ...acc, ...s.reveal }), REVEAL_NONE);
+  return { ...r, hubOpen: !!STEPS[i].reveal?.hubOpen };
+}
+
+type Box = { left: number; top: number; width: number; height: number };
+const PAD = 10;
+
+/** A target on screen with room around it, kept inside the window. */
+function padded(r: DOMRect): Box {
+  const left = Math.max(8, r.left - PAD);
+  const top = Math.max(8, r.top - PAD);
+  const right = Math.min(window.innerWidth - 8, r.right + PAD);
+  const bottom = Math.min(window.innerHeight - 8, r.bottom + PAD);
+  return { left, top, width: right - left, height: bottom - top };
+}
+
+const same = (a: Box[], b: Box[]) =>
+  a.length === b.length &&
+  a.every((x, i) => Math.abs(x.left - b[i].left) < 1 && Math.abs(x.top - b[i].top) < 1 && Math.abs(x.width - b[i].width) < 1 && Math.abs(x.height - b[i].height) < 1);
+
+/** All the boxes together, for placing the coach beside them. */
+function union(boxes: Box[]): Box | null {
+  if (!boxes.length) return null;
+  const left = Math.min(...boxes.map((b) => b.left));
+  const top = Math.min(...boxes.map((b) => b.top));
+  return { left, top, width: Math.max(...boxes.map((b) => b.left + b.width)) - left, height: Math.max(...boxes.map((b) => b.top + b.height)) - top };
+}
+
+/** Where each of the step's targets is on screen, followed as the layout moves. */
+function useTarget(selectors: string[] | undefined, step: number): Box[] {
+  const [boxes, setBoxes] = useState<Box[]>([]);
+  useEffect(() => {
+    if (!selectors?.length) {
+      setBoxes([]);
+      return;
+    }
+    const measure = () => {
+      const next = selectors
+        .map((s) => document.querySelector(s)?.getBoundingClientRect())
+        .filter((r): r is DOMRect => !!r && r.width > 0 && r.height > 0)
+        .map(padded);
+      setBoxes((b) => (same(b, next) ? b : next));
+    };
+    // A page that just opened can take a moment to lay out.
+    measure();
+    const t = window.setInterval(measure, 140);
+    window.addEventListener("resize", measure);
+    // What's lit has to be on screen: a long page scrolls to it.
+    const scroll = window.setTimeout(() => {
+      const el = document.querySelector(selectors[0]);
+      const r = el?.getBoundingClientRect();
+      if (el && r && (r.top < 0 || r.bottom > window.innerHeight)) el.scrollIntoView({ block: "center", behavior: "smooth" });
+    }, 300);
+    return () => {
+      window.clearInterval(t);
+      window.clearTimeout(scroll);
+      window.removeEventListener("resize", measure);
+    };
+    // The step is what matters: its selectors are fixed per step.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step]);
+  return boxes;
+}
+
+/** A hole in the dim, or (nothing to light) a point in the middle of the screen. */
+function holeStyle(b: Box | undefined): CSSProperties {
+  const x = b ?? { left: window.innerWidth / 2, top: window.innerHeight / 2, width: 0, height: 0 };
+  return { x: x.left, y: x.top, width: x.width, height: x.height } as CSSProperties;
+}
+
+function ringStyle(b: Box | undefined): CSSProperties {
+  const x = b ?? { left: window.innerWidth / 2, top: window.innerHeight / 2, width: 0, height: 0 };
+  return { left: x.left, top: x.top, width: x.width, height: x.height };
+}
+
+/** Where the coach card goes: beside the light, wherever it fits, else in the middle. */
+function placeCoach(box: Box | null, w: number, h: number): CSSProperties {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const gap = 18;
+  const m = 16;
+  if (!box) return { left: (vw - w) / 2, top: (vh - h) / 2 };
+  const cx = Math.min(Math.max(box.left + box.width / 2 - w / 2, m), vw - w - m);
+  const cy = Math.min(Math.max(box.top + box.height / 2 - h / 2, m), vh - h - m);
+  if (box.top + box.height + gap + h <= vh - m) return { left: cx, top: box.top + box.height + gap };
+  if (box.top - gap - h >= m) return { left: cx, top: box.top - gap - h };
+  if (box.left + box.width + gap + w <= vw - m) return { left: box.left + box.width + gap, top: cy };
+  if (box.left - gap - w >= m) return { left: box.left - gap - w, top: cy };
+  // The light covers most of the screen (a whole page): the coach sits low in the middle.
+  return { left: (vw - w) / 2, top: vh - h - 40 };
+}
+
+/**
+ * The tour after the setup. The app builds itself in front of the player: the hub's icons drop
+ * in one by one, then the page, the paw and the cat, while a coach card explains each piece with
+ * a light on it. Then it walks through making a Character in the real card editor (nothing is
+ * saved), and the Codex, Player and Settings pages. It can be skipped at any point, with a word
+ * about asking WUPI instead.
+ */
+export function Tour({
+  onReveal,
+  go,
+  openCards,
+  onEnd,
+}: {
+  onReveal: (r: Reveal) => void;
+  go: (id: PageId) => void;
+  openCards: (intent: CardsIntent) => void;
+  onEnd: () => void;
+}) {
+  const { prefs } = usePrefs();
+  const plan = usePlan();
+  const [at, setAt] = useState(0);
+  const [hubCount, setHubCount] = useState(0);
+  const [asking, setAsking] = useState(false);
+  const place = useRef<Place>("home");
+  const coach = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ w: 400, h: 240 });
+
+  const step = STEPS[at];
+  const boxes = useTarget(step.target, at);
+  const box = union(boxes);
+  const reveal = revealAt(at);
+
+  // The app as built so far. The hub's icons come in one at a time.
+  useEffect(() => {
+    if (hubCount === reveal.hub) return;
+    const t = window.setTimeout(() => setHubCount((n) => (n < reveal.hub ? n + 1 : reveal.hub)), hubCount === 0 ? 350 : 170);
+    return () => window.clearTimeout(t);
+  }, [hubCount, reveal.hub]);
+
+  useEffect(() => {
+    onReveal({ ...reveal, hub: hubCount });
+    // reveal is derived from `at`; listing it would loop.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [at, hubCount, onReveal]);
+
+  // Each step happens in its place: the page it's about, or a new Character in the editor.
+  useEffect(() => {
+    if (step.place === place.current) return;
+    place.current = step.place;
+    if (step.place === "editor") openCards({ filter: "character", create: "character" });
+    else go(step.place);
+  }, [step.place, go, openCards]);
+
+  // Nothing on the page keeps the keyboard while the tour talks (the editor focuses its name).
+  useEffect(() => {
+    const t = window.setTimeout(() => (document.activeElement as HTMLElement | null)?.blur?.(), 60);
+    return () => window.clearTimeout(t);
+  }, [at]);
+
+  // The coach's own size, for placing it. Only a real change is kept, or this would loop.
+  useLayoutEffect(() => {
+    const el = coach.current;
+    if (!el) return;
+    const next = { w: el.offsetWidth, h: el.offsetHeight };
+    setSize((s) => (s.w === next.w && s.h === next.h ? s : next));
+  }, [at, asking, boxes, hubCount]);
+
+  const end = useCallback(() => {
+    void tourDone();
+    onEnd();
+  }, [onEnd]);
+
+  const next = useCallback(() => (at === STEPS.length - 1 ? end() : setAt((i) => Math.min(i + 1, STEPS.length - 1))), [at, end]);
+  const back = useCallback(() => setAt((i) => Math.max(i - 1, 0)), []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (asking) {
+        if (e.key === "Escape") setAsking(false);
+        return;
+      }
+      if (e.key === "ArrowRight" || e.key === "Enter") next();
+      else if (e.key === "ArrowLeft") back();
+      else if (e.key === "Escape") setAsking(true);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [asking, next, back]);
+
+  const name = prefs.callName.trim();
+  const text =
+    step.id === "done"
+      ? `Have fun out there${name ? `, ${name}` : ""}. Make your first card, or ask WUPI for help anytime.${plan.running ? " The storyteller is still downloading; the bar at the top right shows how far along it is." : ""}`
+      : step.text;
+
+  let body: ReactNode;
+  if (asking) {
+    body = (
+      <>
+        <p className="font-display text-[19px] font-semibold tracking-wide text-[var(--pastel-butter)]">Skip the Tour?</p>
+        <p className="mt-2 text-[14.5px] leading-relaxed text-muted-foreground">
+          No problem. If you ever get stuck, ask WUPI, the cat in the bottom right corner. It knows the whole app and can even do things for you.
+        </p>
+        <div className="mt-5 flex items-center justify-end gap-3">
+          <Button variant="glass" size="icon" aria-label="Keep Going" onClick={() => setAsking(false)} autoFocus>
+            <Compass />
+          </Button>
+          <Button variant="primary" size="icon" aria-label="Skip the Tour" onClick={end}>
+            <Check />
+          </Button>
+        </div>
+      </>
+    );
+  } else {
+    body = (
+      <>
+        <p className="pr-8 font-display text-[19px] font-semibold tracking-wide">{step.title}</p>
+        <p className="mt-2 text-[14.5px] leading-relaxed text-muted-foreground">{text}</p>
+        {step.extra === "hub" && (
+          <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2.5">
+            {NAV.map((n, i) => (
+              <div key={n.id} className="tour-hub-line flex items-center gap-2.5" data-in={i < hubCount} style={{ "--c": n.color } as CSSProperties}>
+                <n.icon className="size-4 shrink-0" style={{ color: n.color }} strokeWidth={2} />
+                <div className="min-w-0">
+                  <p className="font-display text-[13px] font-semibold tracking-wide">{n.label}</p>
+                  <p className="truncate text-[11.5px] text-faint">{HUB_LINES[n.id]}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="mt-5 flex items-center gap-3">
+          <span className="flex-1 font-display text-[12px] tracking-[0.12em] text-faint tabular-nums">
+            {at + 1} of {STEPS.length}
+          </span>
+          {at > 0 && (
+            <Button variant="glass" size="icon" aria-label="Back" onClick={back}>
+              <ArrowLeft />
+            </Button>
+          )}
+          <Button variant="primary" size="icon" aria-label={at === STEPS.length - 1 ? "Finish the Tour" : "Next"} onClick={next} autoFocus>
+            {at === STEPS.length - 1 ? <Check /> : <ArrowRight />}
+          </Button>
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <div className="tour fixed inset-0 z-[85]" role="dialog" aria-modal="true" aria-label="Tour of WUPI">
+      {/* The lights: everything outside them dims, a hole for each target. Clicks stay with the
+          tour. Two holes are always drawn so each can glide to its next place. */}
+      <svg className="tour-dim" data-empty={!boxes.length} aria-hidden>
+        <defs>
+          <mask id="tour-holes">
+            <rect width="100%" height="100%" fill="white" />
+            {[0, 1].map((i) => (
+              <rect key={i} className="tour-hole" rx={20} fill="black" style={holeStyle(boxes[i] ?? boxes[0])} />
+            ))}
+          </mask>
+        </defs>
+        <rect width="100%" height="100%" mask="url(#tour-holes)" />
+      </svg>
+      {[0, 1].map((i) => (
+        <div key={i} className="tour-ring" data-on={!!boxes[i]} style={ringStyle(boxes[i] ?? boxes[0])} />
+      ))}
+      <div ref={coach} key={asking ? "ask" : step.id} className="tour-coach glass-strong fixed w-[25rem] rounded-[1.75rem] px-6 pt-5 pb-5" style={placeCoach(box, size.w, size.h)}>
+        {!asking && (
+          <Button variant="ghost" size="icon" className="absolute top-3 right-3" aria-label="Skip the Tour" onClick={() => setAsking(true)}>
+            <X />
+          </Button>
+        )}
+        {body}
+      </div>
+    </div>
+  );
+}
