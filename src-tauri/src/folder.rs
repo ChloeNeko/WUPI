@@ -88,8 +88,24 @@ pub fn same(a: &Path, b: &Path) -> bool {
     norm(a) == norm(b)
 }
 
-/// Copies a folder (or file) whole, for when moving it isn't possible (another drive).
+/// Whether `a` is `b` or somewhere inside it (Windows paths ignore case).
+pub fn within(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        let mut s = p.canonicalize().unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().to_lowercase().replace('/', "\\");
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            s = rest.to_string();
+        }
+        s.trim_end_matches('\\').to_string() + "\\"
+    };
+    norm(a).starts_with(&norm(b))
+}
+
+/// Copies a folder (or file) whole, for when moving it isn't possible (another drive). Never
+/// into itself: that would copy what it just copied, forever.
 fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
+    if within(to, from) {
+        return Err(std::io::Error::other("can't copy a folder into itself"));
+    }
     if from.is_dir() {
         fs::create_dir_all(to)?;
         for e in fs::read_dir(from)?.flatten() {
@@ -104,7 +120,7 @@ fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Moves `from` to `to`. Into a folder that's already there, what it holds is moved in one by
 /// one, and nothing already there is replaced. Returns how many things moved.
 fn bring(from: &Path, to: &Path) -> usize {
-    if !from.exists() || same(from, to) {
+    if !from.exists() || same(from, to) || within(to, from) {
         return 0;
     }
     if to.exists() {
@@ -166,6 +182,10 @@ pub fn migrate(app: &AppHandle) -> Vec<String> {
             notes.push("[folder] removed the old interpreter examples".into());
         }
     }
+    // An old place that is the WUPI folder, holds it or is inside it (WUPI installed into
+    // Documents\WUPI, say) is where WUPI already is: nothing comes from there.
+    moves.retain(|(from, _)| !within(root(), from) && !within(from, root()));
+    notes.extend(unloop());
     for (from, to) in &moves {
         let n = bring(from, to);
         if n > 0 {
@@ -191,11 +211,29 @@ pub fn migrate(app: &AppHandle) -> Vec<String> {
     // The old folders go once they're empty; anything else left in them stays put.
     let ai = roaming.as_ref().map(|r| r.join("ai"));
     for dir in [ai, roaming, local, documents].into_iter().flatten() {
-        if !same(&dir, root()) {
+        if !within(root(), &dir) {
             let _ = fs::remove_dir(&dir);
         }
     }
     notes
+}
+
+/// 0.1.1, installed into Documents\WUPI, tried to bring Documents\WUPI (itself) into its own
+/// Backups, which copied Backups into Backups without end and never opened. That copy is taken
+/// away: a backup is a file, so a Backups folder inside Backups is only ever that copy.
+fn unloop() -> Vec<String> {
+    unloop_in(&backups())
+}
+
+fn unloop_in(backups: &Path) -> Vec<String> {
+    let looped = backups.join("Backups");
+    if !looped.is_dir() {
+        return Vec::new();
+    }
+    let _ = fs::remove_dir_all(&looped);
+    // Nothing else was ever in Backups then; it goes too when it's empty.
+    let _ = fs::remove_dir(&backups);
+    vec!["[folder] removed the endless copy of Backups that 0.1.1 made".into()]
 }
 
 /// Brings the first WUPI folder's Data (Caches, Examples, Stories, WebView, a flat Saves and
@@ -271,6 +309,39 @@ mod tests {
         assert!(new.join("Data").join("setup.json").is_file());
         assert_eq!(bring(&old.join("missing"), &new.join("x")), 0);
         assert_eq!(bring(&new.join("Saves"), &new.join("saves")), 0, "the same folder, spelled differently");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn nothing_is_ever_moved_into_itself() {
+        let base = std::env::temp_dir().join(format!("wupi-loop-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("Data")).unwrap();
+        fs::write(base.join("WUPI.exe"), "").unwrap();
+        assert_eq!(bring(&base, &base.join("Backups")), 0);
+        assert!(copy_all(&base, &base.join("Backups")).is_err());
+        assert!(!base.join("Backups").exists());
+        assert!(within(&base.join("Data"), &base));
+        assert!(within(&base, &base));
+        assert!(!within(&base, &base.join("Data")));
+        assert!(!within(&PathBuf::from(r"C:\WUPI2"), &PathBuf::from(r"C:\WUPI")));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_endless_backups_copy_is_taken_away() {
+        let base = std::env::temp_dir().join(format!("wupi-unloop-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let mut deep = base.join("Backups");
+        for _ in 0..40 {
+            deep = deep.join("Backups");
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(base.join("Backups").join("library.json"), "{}").unwrap();
+        assert!(!unloop_in(&base.join("Backups")).is_empty());
+        assert!(!base.join("Backups").join("Backups").exists());
+        assert!(base.join("Backups").join("library.json").is_file(), "real backups stay");
+        assert!(unloop_in(&base.join("Backups")).is_empty());
         let _ = fs::remove_dir_all(&base);
     }
 
