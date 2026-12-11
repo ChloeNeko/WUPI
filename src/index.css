@@ -558,8 +558,18 @@ html[data-dialogue="plain"] { --speech: currentColor; }
   transition:
     opacity 360ms var(--ease-out),
     translate 620ms var(--ease-spring),
+    scale 620ms var(--ease-spring),
     filter 360ms var(--ease-out);
   transition-delay: calc(var(--i) * 30ms);
+}
+/* Not built yet (the tour adds the icons one by one). */
+.hub .hub-item[data-shown="false"] {
+  opacity: 0;
+  translate: 0 -30px;
+  scale: 0.3;
+  filter: blur(4px);
+  pointer-events: none;
+  transition-delay: 0ms;
 }
 .hub[data-open="false"] .hub-item {
   opacity: 0;
@@ -2028,4 +2038,169 @@ html.reduce-motion *::after {
 .update-bob { animation: update-bob 2.4s ease-in-out infinite; }
 @keyframes update-bob {
   50% { transform: translateY(-6px) rotate(-4deg); }
+}
+
+/* The setup's own screen (onboarding/Setup.tsx): just the sky behind it. */
+.setup-screen {
+  background: radial-gradient(ellipse at center, transparent 30%, oklch(0.08 0.01 295 / 45%));
+  animation: welcome-fade 500ms var(--ease-out) both;
+}
+.setup-link {
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: var(--muted-foreground);
+  padding: 6px 12px;
+  border-radius: 12px;
+  outline: none;
+  transition: color 200ms var(--ease-out), background 200ms var(--ease-out);
+}
+.setup-link:hover,
+.setup-link:focus-visible {
+  color: var(--foreground);
+  background: oklch(1 0 0 / 5%);
+}
+/* "Looking at Your PC": a soft light sweeping across while the backend reads it. */
+.pc-scan {
+  position: relative;
+  overflow: hidden;
+}
+.pc-scan::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 30%, color-mix(in oklch, var(--pastel-sky) 16%, transparent) 50%, transparent 70%);
+  animation: pc-scan 1.4s ease-in-out infinite;
+}
+@keyframes pc-scan {
+  from { translate: -100% 0; }
+  to { translate: 100% 0; }
+}
+/* "For Your PC" on the suggested choice. */
+.plan-badge {
+  position: absolute;
+  top: -9px;
+  right: 14px;
+  height: 20px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: 0.06em;
+  color: oklch(0.22 0.03 170);
+  background: var(--pastel-mint);
+  box-shadow: 0 0 14px -2px var(--pastel-mint);
+  z-index: 1;
+}
+
+/* The downloads, said simply (onboarding/LocalPlan.tsx). --c is each part's pastel. */
+.plan-part {
+  background:
+    linear-gradient(180deg, color-mix(in oklch, var(--c) 6%, transparent), transparent 80%),
+    linear-gradient(180deg, oklch(0.225 0.02 295 / 66%), oklch(0.185 0.016 295 / 66%));
+  border: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 8%);
+}
+.plan-tier {
+  --c: var(--pastel-pink);
+  background: oklch(1 0 0 / 3%);
+  border: 1px solid var(--border);
+  transition:
+    transform 300ms var(--ease-spring),
+    border-color 200ms var(--ease-out),
+    background 200ms var(--ease-out),
+    box-shadow 240ms var(--ease-out);
+}
+.plan-tier:hover,
+.plan-tier:focus-visible {
+  transform: translateY(-2px);
+  border-color: var(--border-strong);
+}
+.plan-tier[data-on="true"] {
+  border-color: color-mix(in oklch, var(--c) 55%, transparent);
+  background: color-mix(in oklch, var(--c) 10%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--c) 14%, transparent);
+}
+.plan-tier:disabled { opacity: 0.6; }
+
+/* Downloads still going after the setup (shell/Downloads.tsx). */
+.downloads {
+  animation: welcome-rise 520ms var(--ease-spring) both;
+}
+.downloads-icon {
+  animation: downloads-bob 1.6s ease-in-out infinite;
+}
+@keyframes downloads-bob {
+  50% { translate: 0 2px; }
+}
+
+/* The tour (onboarding/Tour.tsx): lights on what's being explained, the rest dimmed. */
+.tour-dim {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.tour-dim > rect {
+  fill: oklch(0.08 0.012 295);
+  fill-opacity: 0.64;
+  transition: fill-opacity 400ms var(--ease-out);
+}
+/* Nothing to light: the whole screen dims a little less. */
+.tour-dim[data-empty="true"] > rect {
+  fill-opacity: 0.4;
+}
+.tour-hole {
+  transition:
+    x 520ms var(--ease-spring),
+    y 520ms var(--ease-spring),
+    width 520ms var(--ease-spring),
+    height 520ms var(--ease-spring);
+}
+/* A soft glowing frame around each light. */
+.tour-ring {
+  position: fixed;
+  border-radius: 20px;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 2px color-mix(in oklch, var(--primary) 60%, transparent),
+    0 0 36px 4px color-mix(in oklch, var(--primary) 28%, transparent);
+  transition:
+    left 520ms var(--ease-spring),
+    top 520ms var(--ease-spring),
+    width 520ms var(--ease-spring),
+    height 520ms var(--ease-spring),
+    opacity 300ms var(--ease-out);
+}
+.tour-ring[data-on="false"] {
+  opacity: 0;
+}
+.tour-coach {
+  animation: tour-coach-in 480ms var(--ease-spring) both;
+  transition:
+    left 520ms var(--ease-spring),
+    top 520ms var(--ease-spring);
+}
+@keyframes tour-coach-in {
+  from { opacity: 0; scale: 0.94; translate: 0 8px; }
+}
+.tour-hub-line {
+  transition: opacity 360ms var(--ease-out), translate 420ms var(--ease-spring);
+}
+.tour-hub-line[data-in="false"] {
+  opacity: 0;
+  translate: 0 6px;
+}
+/* While the tour builds the app, the paw and the cat pop in when they arrive. */
+@keyframes tour-pop {
+  0% { scale: 0.2; opacity: 0; }
+  60% { scale: 1.14; opacity: 1; }
+  100% { scale: 1; }
+}
+body.touring .paw-button,
+body.touring .cat-button {
+  animation: tour-pop 760ms var(--ease-spring) both;
 }

@@ -38,7 +38,15 @@ tauri-plugin-dialog = "2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  # The first-run setup reads this PC's graphics card, memory and free disk space.
+  "Win32_System_Registry",
+  "Win32_System_SystemInformation",
+  "Win32_Storage_FileSystem",
+] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

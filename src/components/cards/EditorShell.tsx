@@ -66,7 +66,7 @@ export function EditorShell({ title, icon, color, image, onImage, canSave, onSav
 
       {onImage ? (
         <div className="grid grid-cols-[320px_1fr] items-start gap-6">
-          <div className="sticky top-6 flex flex-col gap-5">
+          <div className="sticky top-6 flex flex-col gap-5" data-tour="card-art">
             <ImagePicker value={image ?? null} onChange={onImage} color={color} />
             {belowImage}
           </div>

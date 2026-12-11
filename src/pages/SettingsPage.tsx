@@ -32,7 +32,25 @@ import { useLibrary } from "@/lib/library";
 import { clearCache, engineInfo, exportFile, openFolder, type EngineInfo } from "@/lib/narrator";
 import { NAV_BY_ID } from "@/lib/nav";
 import { ACCENTS, BACKGROUNDS, DIALOGUES, STORY_TEXTS, TEXT_SCALE, usePrefs } from "@/lib/prefs";
-import { MODES, applySetup, setupStatus, type Mode, type SetupStatus } from "@/lib/setup";
+import { LocalPlan } from "@/components/onboarding/LocalPlan";
+import {
+  MODES,
+  TIERS,
+  advise,
+  applySetup,
+  fitOf,
+  gb,
+  gpuName,
+  jobsFor,
+  setupStatus,
+  startPlan,
+  systemInfo,
+  usePlan,
+  type Mode,
+  type SetupStatus,
+  type SystemInfo,
+  type TierId,
+} from "@/lib/setup";
 import { checkForUpdates, installUpdate, useUpdate } from "@/lib/update";
 import { cn } from "@/lib/utils";
 
@@ -358,10 +376,15 @@ function Storage({ info, reload }: Loaded) {
 
 function Local({ color, reload }: { color: string; reload: () => void }) {
   const [status, setStatus] = useState<SetupStatus | null>(null);
+  const [system, setSystem] = useState<SystemInfo | null>(null);
+  const [tier, setTier] = useState<TierId>("best");
+  const [recommended, setRecommended] = useState<TierId | null>(null);
+  const [own, setOwn] = useState(false);
   const [loading, setLoading] = useState(true);
   const [applying, setApplying] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const plan = usePlan();
 
   const refresh = useCallback(() => {
     void setupStatus().then((s) => {
@@ -371,7 +394,29 @@ function Local({ color, reload }: { color: string; reload: () => void }) {
   }, []);
   useEffect(refresh, [refresh]);
 
+  useEffect(() => {
+    void systemInfo().then((sys) => {
+      if (!sys) return;
+      setSystem(sys);
+      const a = advise(sys);
+      setRecommended(a.mode === "local" ? a.tier : null);
+      setTier(a.mode === "local" ? a.tier : (TIERS.find((t) => fitOf(t, sys) !== "no")?.id ?? "lightest"));
+    });
+  }, []);
+
+  // Downloads that finished change what's on this PC (and the AI has started on them). The
+  // engine info's reload is a new function every render, so it's read through a ref.
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+  useEffect(() => {
+    if (!plan.finished) return;
+    refresh();
+    reloadRef.current();
+  }, [plan.finished, refresh]);
+
   if (!status) return <Nothing loading={loading} error={null} />;
+  const backend = system?.backend ?? status.gpu;
+  const jobs = jobsFor(status, backend, tier);
 
   // Saves the choice and starts the AI again on it.
   const apply = async (mode: Mode) => {
@@ -405,16 +450,39 @@ function Local({ color, reload }: { color: string; reload: () => void }) {
         </p>
       )}
       {problem && <p className="border-b border-[var(--border)] py-4 text-sm leading-relaxed text-destructive">{problem}</p>}
-      <LocalSetup
-        color={color}
-        status={status}
-        onBusy={setBusy}
-        onChanged={() => {
-          refresh();
-          // A new engine or model takes effect once the AI starts again on it.
-          if (status.mode !== "online") void apply(status.mode);
-        }}
-      />
+      {system && (
+        <Row label="This PC">
+          <Value>
+            {[gpuName(system) && `${gpuName(system)}${system.gpu?.vram ? `, ${gb(system.gpu.vram)}` : ""}`, `${gb(system.ram)} Memory`].filter(Boolean).join("  ·  ")}
+          </Value>
+        </Row>
+      )}
+      {own ? (
+        <LocalSetup
+          color={color}
+          status={status}
+          onBusy={setBusy}
+          onChanged={() => {
+            refresh();
+            // A new engine or model takes effect once the AI starts again on it.
+            if (status.mode !== "online") void apply(status.mode);
+          }}
+        />
+      ) : (
+        <div className="border-b border-[var(--border)] py-5">
+          <LocalPlan status={status} system={system} backend={backend} tier={tier} onTier={setTier} recommended={recommended} />
+          {jobs.length > 0 && !plan.running && !plan.error && (
+            <div className="mt-1 flex justify-end">
+              <Button variant="primary" size="icon-lg" aria-label="Download Everything" onClick={() => void startPlan(jobs)}>
+                <Download />
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+      <Row label="My Own Model Files">
+        <Toggle label="My Own Model Files" checked={own} onChange={setOwn} />
+      </Row>
       {status.folder && <p className="py-4 text-[13px] text-faint">Without a choice here, WUPI uses the engine and models in {status.folder}</p>}
     </>
   );

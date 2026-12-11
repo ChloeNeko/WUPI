@@ -41,6 +41,8 @@ pub struct Setup {
     pub engine: Option<PathBuf>,
     pub narrator: Option<PathBuf>,
     pub embed: Option<PathBuf>,
+    /// The tour of the app that follows the setup was finished or skipped.
+    pub tour: bool,
 }
 
 impl Setup {
@@ -247,6 +249,8 @@ fn item(p: Option<&Path>, check: impl Fn(&Path) -> bool) -> Item {
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub done: bool,
+    /// The tour that follows the setup was finished or skipped.
+    pub tour: bool,
     pub mode: String,
     /// The engine build this PC should use: cuda, vulkan or cpu.
     pub gpu: String,
@@ -279,6 +283,7 @@ pub fn setup_status(app: AppHandle) -> Status {
     };
     Status {
         done: s.done,
+        tour: s.tour,
         mode: if s.mode.is_empty() { "local".into() } else { s.mode.clone() },
         gpu: detect_gpu().into(),
         engine: item(engine.as_deref(), |_| true),
@@ -423,6 +428,183 @@ pub fn setup_save(app: AppHandle, mode: String, done: bool) -> Result<(), String
     s.save(&app)
 }
 
+/// The tour of the app was finished or skipped, so it isn't shown again.
+#[tauri::command]
+pub fn setup_tour_done(app: AppHandle) -> Result<(), String> {
+    let mut s = Setup::load(&app);
+    s.tour = true;
+    s.save(&app)
+}
+
+/* This PC, for the setup's suggestions */
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Gpu {
+    pub name: String,
+    /// Its own memory in bytes (0 when Windows doesn't say).
+    pub vram: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct System {
+    /// The graphics card with the most memory of its own, when there is one.
+    pub gpu: Option<Gpu>,
+    pub cpu: String,
+    /// Logical processors.
+    pub threads: u32,
+    /// Installed memory in bytes.
+    pub ram: u64,
+    /// Free space where downloads go, in bytes.
+    pub free: u64,
+    /// The engine build that fits: cuda, vulkan or cpu.
+    pub backend: String,
+}
+
+/// The graphics card, processor, memory and free disk space, so the setup can suggest how to run.
+#[tauri::command]
+pub fn setup_system(app: AppHandle) -> System {
+    let dir = local_dir(&app).ok();
+    if let Some(d) = &dir {
+        let _ = fs::create_dir_all(d);
+    }
+    let gpu = machine::gpus().into_iter().max_by_key(|g| g.vram);
+    let backend = match &gpu {
+        Some(g) => backend_for(&g.name),
+        None => detect_gpu(),
+    };
+    System {
+        gpu,
+        cpu: machine::cpu(),
+        threads: std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(0),
+        ram: machine::ram(),
+        free: dir.as_deref().map(machine::free).unwrap_or(0),
+        backend: backend.into(),
+    }
+}
+
+/// The engine build for a graphics card by its name, falling back to what drivers are installed.
+fn backend_for(name: &str) -> &'static str {
+    let n = name.to_lowercase();
+    let installed = detect_gpu();
+    if n.contains("nvidia") || n.contains("geforce") || n.contains("rtx") || n.contains("quadro") {
+        if installed == "cuda" { "cuda" } else { installed }
+    } else if n.contains("amd") || n.contains("radeon") || n.contains("intel") || n.contains(" arc") {
+        if installed == "cpu" { "cpu" } else { "vulkan" }
+    } else {
+        installed
+    }
+}
+
+#[cfg(windows)]
+mod machine {
+    use std::path::Path;
+
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_ANY};
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    use super::Gpu;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    /// A value under HKEY_LOCAL_MACHINE, as its raw bytes.
+    fn value(key: &str, name: &str) -> Option<Vec<u8>> {
+        let (k, n) = (wide(key), wide(name));
+        let mut len: u32 = 0;
+        // SAFETY: the strings are NUL terminated and outlive the calls; the second call writes at
+        // most `len` bytes, the size the first call reported.
+        unsafe {
+            if RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), n.as_ptr(), RRF_RT_ANY, std::ptr::null_mut(), std::ptr::null_mut(), &mut len) != 0 || len == 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; len as usize];
+            if RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), n.as_ptr(), RRF_RT_ANY, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len) != 0 {
+                return None;
+            }
+            buf.truncate(len as usize);
+            Some(buf)
+        }
+    }
+
+    fn text(key: &str, name: &str) -> Option<String> {
+        let b = value(key, name)?;
+        let w: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+        Some(String::from_utf16_lossy(&w).trim().to_string()).filter(|s| !s.is_empty())
+    }
+
+    fn number(key: &str, name: &str) -> Option<u64> {
+        let b = value(key, name)?;
+        match b.len() {
+            8 => Some(u64::from_le_bytes(b[..8].try_into().ok()?)),
+            4 => Some(u32::from_le_bytes(b[..4].try_into().ok()?) as u64),
+            _ => None,
+        }
+    }
+
+    /// Every display adapter the drivers list, with its own memory. The 64 bit size is the true
+    /// one (the older 32 bit value stops at 4 GB).
+    pub fn gpus() -> Vec<Gpu> {
+        const CLASS: &str = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+        (0..32)
+            .filter_map(|i| {
+                let key = format!(r"{CLASS}\{i:04}");
+                let name = text(&key, "DriverDesc")?;
+                let lower = name.to_lowercase();
+                if ["basic display", "basic render", "remote", "virtual", "parsec", "idd"].iter().any(|s| lower.contains(s)) {
+                    return None;
+                }
+                let vram = number(&key, "HardwareInformation.qwMemorySize").or_else(|| number(&key, "HardwareInformation.MemorySize")).unwrap_or(0);
+                Some(Gpu { name, vram })
+            })
+            .collect()
+    }
+
+    pub fn cpu() -> String {
+        text(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
+    }
+
+    pub fn ram() -> u64 {
+        // SAFETY: a zeroed MEMORYSTATUSEX with its length set is what the call expects.
+        unsafe {
+            let mut m: MEMORYSTATUSEX = std::mem::zeroed();
+            m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+            if GlobalMemoryStatusEx(&mut m) != 0 { m.ullTotalPhys } else { 0 }
+        }
+    }
+
+    pub fn free(dir: &Path) -> u64 {
+        let w = wide(&dir.display().to_string());
+        let mut free: u64 = 0;
+        // SAFETY: the path is NUL terminated; the other two outputs are optional.
+        let ok = unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+        if ok != 0 { free } else { 0 }
+    }
+}
+
+#[cfg(not(windows))]
+mod machine {
+    use std::path::Path;
+
+    use super::Gpu;
+
+    pub fn gpus() -> Vec<Gpu> {
+        Vec::new()
+    }
+    pub fn cpu() -> String {
+        String::new()
+    }
+    pub fn ram() -> u64 {
+        0
+    }
+    pub fn free(_: &Path) -> u64 {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,5 +620,22 @@ mod tests {
         assert!(direct_link("C:\\models\\model.gguf").is_err());
         assert_eq!(engine_assets("cuda").unwrap().len(), 2, "the build and its CUDA runtime");
         assert!(engine_assets("metal").is_err());
+    }
+
+    #[test]
+    fn graphics_cards_pick_their_engine() {
+        let nvidia = backend_for("NVIDIA GeForce RTX 4090");
+        assert!(nvidia == "cuda" || nvidia == detect_gpu(), "CUDA, when NVIDIA's driver is there");
+        assert_ne!(backend_for("AMD Radeon RX 7900 XTX"), "cuda");
+        assert_ne!(backend_for("Intel(R) Arc(TM) A770 Graphics"), "cuda");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn this_pc_can_be_read() {
+        assert!(machine::ram() > 0, "installed memory");
+        assert!(machine::free(&std::env::temp_dir()) > 0, "free disk space");
+        // Graphics cards and the processor name depend on the PC; reading them mustn't fail.
+        eprintln!("graphics {:?}, processor {:?}, memory {}", machine::gpus(), machine::cpu(), machine::ram());
     }
 }

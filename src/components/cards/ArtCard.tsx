@@ -83,6 +83,7 @@ export function AddCard({ label, icon: Icon, color, onClick, className }: AddCar
   return (
     <button
       type="button"
+      aria-label={label}
       onClick={onClick}
       className={cn("add-card group relative aspect-[3/4] w-full rounded-3xl p-px text-left outline-none", className)}
       style={{ "--c": color } as CSSProperties}

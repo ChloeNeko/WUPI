@@ -183,6 +183,8 @@ pub fn run() {
             setup::setup_model_pick,
             setup::setup_cancel,
             setup::setup_save,
+            setup::setup_tour_done,
+            setup::setup_system,
             update::app_update_check,
             update::app_update_install,
             ai::ai_glance,

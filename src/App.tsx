@@ -1,12 +1,15 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
+import { Setup } from "@/components/onboarding/Setup";
+import { REVEAL_ALL, REVEAL_NONE, Tour, type Reveal } from "@/components/onboarding/Tour";
 import { Backdrop } from "@/components/shell/Backdrop";
+import { Downloads } from "@/components/shell/Downloads";
 import { QuickHub } from "@/components/shell/QuickHub";
 import { AssistantChat } from "@/components/shell/AssistantChat";
 import { LoadFailed } from "@/components/shell/LoadFailed";
 import { PawMenu } from "@/components/shell/PawMenu";
 import { Updating } from "@/components/shell/Updating";
-import { Welcome } from "@/components/shell/Welcome";
-import { isTauri } from "@tauri-apps/api/core";
+import { startPhase } from "@/lib/setup";
 import { checkForUpdates } from "@/lib/update";
 import { NAV_BY_ID, type PageId } from "@/lib/nav";
 import { installLockdown } from "@/lib/lockdown";
@@ -26,7 +29,13 @@ import { SettingsPage } from "@/pages/SettingsPage";
 /** Where the open story is remembered, so a reload of the page lands back in it. */
 const PLAYING_KEY = "wupi.playing";
 
+/** Finding out where to start, the first-run setup on its own screen, its tour, or the app. */
+type Phase = "loading" | "setup" | "tour" | "app";
+
 function Shell() {
+  const [phase, setPhase] = useState<Phase>("loading");
+  /** What of the app is built: all of it, except while the tour builds it piece by piece. */
+  const [reveal, setReveal] = useState<Reveal>(REVEAL_ALL);
   const [page, setPage] = useState<PageId>("home");
   const [cardsIntent, setCardsIntent] = useState<CardsIntent>({ filter: "all" });
   const [visit, setVisit] = useState(0);
@@ -74,6 +83,35 @@ function Shell() {
     if (isTauri()) void checkForUpdates(true);
   }, []);
 
+  // The first time, the setup comes first and then the tour; a tour cut short starts again.
+  useEffect(() => {
+    void startPhase().then((p) => {
+      if (p === "tour") startTour();
+      else setPhase(p);
+    });
+    // startTour is stable; this runs once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const startTour = useCallback(() => {
+    setReveal(REVEAL_NONE);
+    setPlaying(null);
+    setPage("home");
+    setVisit((v) => v + 1);
+    setPhase("tour");
+  }, []);
+
+  const endTour = useCallback(() => {
+    setReveal(REVEAL_ALL);
+    setPhase("app");
+    go("home");
+  }, [go]);
+
+  // While the tour builds the app, each new piece pops in.
+  useEffect(() => {
+    document.body.classList.toggle("touring", phase === "tour");
+  }, [phase]);
+
   // The sky takes the color of the section on screen and, outside a story, the real time of
   // day. A story sets both itself while it's open (ChatScreen): its card's color, its own clock.
   const { prefs } = usePrefs();
@@ -87,19 +125,30 @@ function Shell() {
     return () => window.clearInterval(t);
   }, [page, playing, livingSky]);
 
+  // The setup has the sky to itself: none of the app shows until it's done.
+  if (phase === "loading" || phase === "setup") {
+    return (
+      <>
+        <Backdrop matte={false} reroll="setup" />
+        {phase === "setup" && <Setup onDone={(tour) => (tour ? startTour() : endTour())} />}
+        <Updating />
+      </>
+    );
+  }
+
   return (
     <>
       <Backdrop matte={!!playing} reroll={playing ? `play-${playing}` : `${page}-${visit}`} />
-      <PawMenu />
-      <QuickHub current={playing ? null : page} onNavigate={go} />
-      <AssistantChat page={page} playing={playing} go={go} play={play} openCards={openCards} />
+      {reveal.paw && <PawMenu />}
+      <QuickHub current={playing ? null : page} onNavigate={go} shown={reveal.hub} forceOpen={reveal.hubOpen} />
+      {reveal.cat && <AssistantChat page={page} playing={playing} go={go} play={play} openCards={openCards} />}
 
       {playing ? (
         <main className="h-full" key={`play-${playing}-${visit}`}>
           <PlayPage chatId={playing} onPlay={play} />
         </main>
       ) : (
-        <main className="scroll-area h-full" key={`${page}-${visit}`}>
+        <main className="scroll-area h-full transition-opacity duration-700" style={{ opacity: reveal.page ? 1 : 0 }} key={`${page}-${visit}`}>
           {page === "home" && <HomePage go={go} play={play} openCards={openCards} />}
           {page === "explore" && <ExplorePage />}
           {page === "cards" && <CardsPage intent={cardsIntent} onPlay={play} />}
@@ -109,8 +158,9 @@ function Shell() {
           {page === "settings" && <SettingsPage />}
         </main>
       )}
+      {phase === "tour" && <Tour onReveal={setReveal} go={go} openCards={openCards} onEnd={endTour} />}
       <LoadFailed />
-      <Welcome />
+      <Downloads />
       <Updating />
     </>
   );

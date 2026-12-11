@@ -5,6 +5,10 @@ interface QuickHubProps {
   /** Null while playing a story, so no page is marked. */
   current: PageId | null;
   onNavigate: (id: PageId) => void;
+  /** How many icons are in (the tour adds them one by one). All, by default. */
+  shown?: number;
+  /** Held open, whatever the cursor does (the tour, showing it off). */
+  forceOpen?: boolean;
 }
 
 /** Cursor within this many px of the top, near the middle, drops the hub in. */
@@ -20,8 +24,9 @@ const SCALE = [1.45, 1.16, 1.05];
 /** Closing folds in from the edges toward the middle icon. */
 const MID = (NAV.length - 1) / 2;
 
-export function QuickHub({ current, onNavigate }: QuickHubProps) {
-  const [open, setOpen] = useState(false);
+export function QuickHub({ current, onNavigate, shown = NAV.length, forceOpen = false }: QuickHubProps) {
+  const [hoverOpen, setOpen] = useState(false);
+  const open = hoverOpen || forceOpen;
   const [hover, setHover] = useState<number | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const openRef = useRef(false);
@@ -97,6 +102,7 @@ export function QuickHub({ current, onNavigate }: QuickHubProps) {
           return (
             <li
               key={item.id}
+              data-shown={i < shown}
               className="hub-item pointer-events-auto"
               style={{ "--i": i, "--d": MID - Math.abs(i - MID) } as CSSProperties}
             >

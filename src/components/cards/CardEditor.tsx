@@ -66,13 +66,18 @@ export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
             }
       }
     >
-      <Field label="Name" htmlFor="card-name">
-        <Input id="card-name" value={card.name} maxLength={80} onChange={(e) => patch({ name: e.target.value })} autoFocus={isNew} />
-      </Field>
+      {/* data-tour: what the first-run tour points at (onboarding/Tour.tsx). */}
+      <div data-tour="card-name">
+        <Field label="Name" htmlFor="card-name">
+          <Input id="card-name" value={card.name} maxLength={80} onChange={(e) => patch({ name: e.target.value })} autoFocus={isNew} />
+        </Field>
+      </div>
 
-      <Field label="Codex" htmlFor="card-codex">
-        <CodexPicker id="card-codex" value={card.codex} onChange={(codex) => patch({ codex })} />
-      </Field>
+      <div data-tour="card-codex">
+        <Field label="Codex" htmlFor="card-codex">
+          <CodexPicker id="card-codex" value={card.codex} onChange={(codex) => patch({ codex })} />
+        </Field>
+      </div>
 
       {isGroup && (
         <Field label="Members">
@@ -120,11 +125,15 @@ export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
         </Field>
       )}
 
-      <Field label="Description" htmlFor="card-desc">
-        <Textarea id="card-desc" className="min-h-44" value={card.description} onChange={(e) => patch({ description: e.target.value })} />
-      </Field>
+      <div data-tour="card-description">
+        <Field label="Description" htmlFor="card-desc">
+          <Textarea id="card-desc" className="min-h-44" value={card.description} onChange={(e) => patch({ description: e.target.value })} />
+        </Field>
+      </div>
 
-      <Introductions id="card-intro" value={card.introductions} onChange={(introductions) => patch({ introductions })} color={color} />
+      <div data-tour="card-introductions">
+        <Introductions id="card-intro" value={card.introductions} onChange={(introductions) => patch({ introductions })} color={color} />
+      </div>
     </EditorShell>
   );
 }
