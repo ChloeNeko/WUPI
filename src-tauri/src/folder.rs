@@ -1,0 +1,227 @@
+//! The WUPI folder: everything WUPI keeps lives in it, and nowhere else on the PC (no AppData,
+//! no Documents). Only an update's installer passes through the system's temp folder.
+//!
+//! ```text
+//! WUPI\
+//!   WUPI.exe
+//!   Backups\   library backups (Settings > Storage)
+//!   Data\      settings, the story caches and bookkeeping, the app's own browser storage
+//!   Engine\    llama.cpp, a folder per build (cuda, vulkan, cpu)
+//!   Logs\      one log per session
+//!   Models\    the storyteller and memory models
+//!   Saves\     one world per story
+//! ```
+//!
+//! The uninstaller sits beside WUPI.exe, hidden (windows/hooks.nsh): Windows runs it from there.
+//!
+//! The folder is the one WUPI.exe is in. A dev build runs from `<repo>\src-tauri\target\...`, so
+//! there it's the repo (C:\WUPI), where these folders are gitignored. `WUPI_ROOT` overrides both.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use tauri::{AppHandle, Manager};
+
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// The WUPI folder.
+pub fn root() -> &'static Path {
+    ROOT.get_or_init(find)
+}
+
+fn find() -> PathBuf {
+    if let Ok(r) = std::env::var("WUPI_ROOT") {
+        if !r.trim().is_empty() {
+            return PathBuf::from(r);
+        }
+    }
+    let exe = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    if let Some(dir) = &exe {
+        // A dev build: the repo holding src-tauri.
+        if let Some(repo) = dir.ancestors().find(|a| a.join("src-tauri").join("tauri.conf.json").is_file()) {
+            return repo.to_path_buf();
+        }
+    }
+    exe.or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn data() -> PathBuf {
+    root().join("Data")
+}
+pub fn engine() -> PathBuf {
+    root().join("Engine")
+}
+pub fn models() -> PathBuf {
+    root().join("Models")
+}
+pub fn backups() -> PathBuf {
+    root().join("Backups")
+}
+/// The app's own browser storage (cards, stories and preferences live there).
+pub fn webview() -> PathBuf {
+    data().join("WebView")
+}
+
+/// A path as it's written down: inside the WUPI folder, relative to it, so the whole folder can
+/// be moved or copied to another PC and still work.
+pub fn store(p: &Path) -> PathBuf {
+    p.strip_prefix(root()).map(Path::to_path_buf).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// A path as it was written down, made whole again.
+pub fn load(p: &Path) -> PathBuf {
+    if p.is_relative() { root().join(p) } else { p.to_path_buf() }
+}
+
+/* Moving in: an older WUPI kept things in AppData and Documents. They're brought into the folder
+   once, the first time this WUPI starts, before anything opens them. */
+
+/// The same place, however it's spelled (Windows paths ignore case).
+fn same(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().to_lowercase().trim_end_matches(['\\', '/']).to_string();
+    norm(a) == norm(b)
+}
+
+/// Copies a folder (or file) whole, for when moving it isn't possible (another drive).
+fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        fs::create_dir_all(to)?;
+        for e in fs::read_dir(from)?.flatten() {
+            copy_all(&e.path(), &to.join(e.file_name()))?;
+        }
+        Ok(())
+    } else {
+        fs::copy(from, to).map(|_| ())
+    }
+}
+
+/// Moves `from` to `to`. Into a folder that's already there, what it holds is moved in one by
+/// one, and nothing already there is replaced. Returns how many things moved.
+fn bring(from: &Path, to: &Path) -> usize {
+    if !from.exists() || same(from, to) {
+        return 0;
+    }
+    if to.exists() {
+        if !(from.is_dir() && to.is_dir()) {
+            return 0;
+        }
+        let moved = fs::read_dir(from).map(|rd| rd.flatten().map(|e| bring(&e.path(), &to.join(e.file_name()))).sum()).unwrap_or(0);
+        let _ = fs::remove_dir(from);
+        return moved;
+    }
+    if let Some(parent) = to.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::rename(from, to).is_ok() {
+        return 1;
+    }
+    // Another drive: copy, and only once that worked remove the original.
+    if copy_all(from, to).is_ok() {
+        let _ = if from.is_dir() { fs::remove_dir_all(from) } else { fs::remove_file(from) };
+        return 1;
+    }
+    0
+}
+
+/// Brings an older WUPI's things into the folder. Returns what it did, for the session log
+/// (which can only start once its own old folder has moved).
+pub fn migrate(app: &AppHandle) -> Vec<String> {
+    let mut notes = Vec::new();
+    let paths = app.path();
+    let roaming = paths.app_data_dir().ok();
+    let local = paths.app_local_data_dir().ok();
+    let documents = paths.document_dir().ok().map(|d| d.join("WUPI"));
+    let data = data();
+
+    let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
+    if let Some(r) = &roaming {
+        let ai = r.join("ai");
+        moves.push((r.join("setup.json"), data.join("setup.json")));
+        moves.push((ai.join("api.json"), data.join("api.json")));
+        moves.push((ai.join("kv"), data.join("Caches")));
+        moves.push((ai.join("stories"), data.join("Stories")));
+        moves.push((ai.join("examples"), data.join("Examples")));
+        moves.push((ai.join("logs"), root().join("Logs")));
+        moves.push((r.join("saves"), root().join("Saves")));
+        // What's left of the old data folder (cached token bans) is caches too.
+        moves.push((ai.clone(), data.join("Caches")));
+    }
+    if let Some(l) = &local {
+        moves.push((l.join("EBWebView"), webview().join("EBWebView")));
+        moves.push((l.join("engine"), engine()));
+        moves.push((l.join("models"), models()));
+        moves.push((l.join("logs"), root().join("Logs")));
+    }
+    if let Some(d) = &documents {
+        moves.push((d.clone(), backups()));
+    }
+    for (from, to) in &moves {
+        let n = bring(from, to);
+        if n > 0 {
+            notes.push(format!("[folder] moved {} into {}", from.display(), to.display()));
+        }
+    }
+
+    // A setup from AppData points at an engine and models that just moved: point it at their new
+    // places, written relative to the folder.
+    if let Some(l) = &local {
+        let file = data.join("setup.json");
+        if let Ok(text) = fs::read_to_string(&file) {
+            let old_engine = l.join("engine").display().to_string().replace('\\', "\\\\");
+            let old_models = l.join("models").display().to_string().replace('\\', "\\\\");
+            let fixed = text.replace(&old_engine, "Engine").replace(&old_models, "Models");
+            if fixed != text && fs::write(&file, fixed).is_ok() {
+                notes.push("[folder] the setup now points at the engine and models in the WUPI folder".into());
+            }
+        }
+    }
+
+    // The old folders go once they're empty; anything else left in them stays put.
+    let ai = roaming.as_ref().map(|r| r.join("ai"));
+    for dir in [ai, roaming, local, documents].into_iter().flatten() {
+        if !same(&dir, root()) {
+            let _ = fs::remove_dir(&dir);
+        }
+    }
+    notes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn things_are_brought_in_without_replacing_anything() {
+        let base = std::env::temp_dir().join(format!("wupi-folder-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let old = base.join("old");
+        let new = base.join("new");
+        fs::create_dir_all(old.join("saves")).unwrap();
+        fs::write(old.join("saves").join("a.db"), "old a").unwrap();
+        fs::write(old.join("saves").join("b.db"), "old b").unwrap();
+        fs::create_dir_all(new.join("Saves")).unwrap();
+        fs::write(new.join("Saves").join("a.db"), "new a").unwrap();
+
+        assert_eq!(bring(&old.join("saves"), &new.join("Saves")), 1, "only b moves");
+        assert_eq!(fs::read_to_string(new.join("Saves").join("a.db")).unwrap(), "new a", "nothing replaced");
+        assert_eq!(fs::read_to_string(new.join("Saves").join("b.db")).unwrap(), "old b");
+        assert!(old.join("saves").join("a.db").exists(), "what couldn't move stays");
+
+        fs::write(old.join("setup.json"), "{}").unwrap();
+        assert_eq!(bring(&old.join("setup.json"), &new.join("Data").join("setup.json")), 1);
+        assert!(new.join("Data").join("setup.json").is_file());
+        assert_eq!(bring(&old.join("missing"), &new.join("x")), 0);
+        assert_eq!(bring(&new.join("Saves"), &new.join("saves")), 0, "the same folder, spelled differently");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn paths_inside_the_folder_are_written_down_relative() {
+        let inside = root().join("Models").join("m.gguf");
+        assert_eq!(store(&inside), PathBuf::from("Models").join("m.gguf"));
+        assert_eq!(load(&store(&inside)), inside);
+        let outside = PathBuf::from(r"D:\elsewhere\m.gguf");
+        assert_eq!(store(&outside), outside);
+    }
+}

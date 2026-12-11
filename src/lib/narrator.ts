@@ -117,7 +117,7 @@ export function openFolder(which: "saves" | "logs" | "models") {
   if (isTauri()) void invoke("ai_open_folder", { which }).catch(() => {});
 }
 
-/** Writes a backup file to Documents\WUPI and shows it. Returns where it went. */
+/** Writes a backup file to the WUPI folder's Backups and shows it. Returns where it went. */
 export async function exportFile(name: string, json: string): Promise<string | null> {
   if (!isTauri()) return null;
   return invoke<string>("app_export", { name, json });

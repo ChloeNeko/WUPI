@@ -126,23 +126,25 @@ pub struct Paths {
     pub embed_model: PathBuf,
     /// The interpreter's own adapter, when there is one (interpreter-lora.gguf beside the model).
     pub interpreter_lora: Option<PathBuf>,
-    /// App data: logs, saved KV caches, story bookkeeping, cached token bans.
+    /// The WUPI folder's Data (folder.rs): the story caches, story bookkeeping, settings. Saves
+    /// and Logs sit beside it.
     pub data: PathBuf,
 }
 
 impl Paths {
+    /// The narrator's saved caches, and the cached token bans.
     pub fn kv_dir(&self) -> PathBuf {
-        self.data.join("kv")
+        self.data.join("Caches")
     }
     pub fn stories_dir(&self) -> PathBuf {
-        self.data.join("stories")
+        self.data.join("Stories")
     }
     pub fn logs_dir(&self) -> PathBuf {
-        self.data.join("logs")
+        self.data.parent().map(|p| p.join("Logs")).unwrap_or_else(|| self.data.join("Logs"))
     }
     /// One world database per story.
     pub fn saves_dir(&self) -> PathBuf {
-        self.data.parent().map(|p| p.join("saves")).unwrap_or_else(|| self.data.join("saves"))
+        self.data.parent().map(|p| p.join("Saves")).unwrap_or_else(|| self.data.join("Saves"))
     }
 
     /// Online Only: no engine and no model files, only the app data.

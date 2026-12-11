@@ -43,7 +43,7 @@ export default defineConfig(() => ({
       // 3. tell Vite to ignore watching `src-tauri`
       // Session logs are written all the time while WUPI runs; the engine, models and the
       // stable diffusion tools are gigabytes nothing in the page imports.
-      ignored: ["**/src-tauri/**", "**/logs/**", "**/engine/**", "**/models/**", "**/stable diffusion/**"],
+      ignored: ["**/src-tauri/**", "**/logs/**", "**/Logs/**", "**/engine/**", "**/models/**", "**/Data/**", "**/Saves/**", "**/Backups/**", "**/stable diffusion/**"],
     },
   },
 }));

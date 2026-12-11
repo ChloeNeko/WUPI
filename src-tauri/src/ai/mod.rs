@@ -288,7 +288,7 @@ fn load_bans(p: &Paths) -> Vec<u32> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     // "bans2": dashes and "<" (v1 was dashes only).
-    let cache = p.data.join(format!("bans2-{len}-{mtime}.json"));
+    let cache = p.kv_dir().join(format!("bans2-{len}-{mtime}.json"));
     if let Some(v) = fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str::<Vec<u32>>(&t).ok()) {
         return v;
     }

@@ -33,7 +33,13 @@ stable diffusion/
 engine/cuda/
 engine/vulkan/
 engine/cpu/
+engine/downloads/
 engine/*.log
+
+# What WUPI keeps in its folder when run from here (src-tauri/src/folder.rs)
+/Backups/
+/Data/
+/Saves/
 
 # tsc artifacts. vite.config.js would shadow vite.config.ts (Vite loads .js first).
 vite.config.js

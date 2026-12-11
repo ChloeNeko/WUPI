@@ -455,9 +455,10 @@ struct Loaded {
 
 static BANK: Mutex<Option<Loaded>> = Mutex::new(None);
 
-/// Where the bank lives: `<app data>/examples/interpreter.jsonl`, one verified turn per line.
+/// Where the bank lives: the WUPI folder's `Data\Examples\interpreter.jsonl`, one verified turn
+/// per line.
 pub fn bank_path(data: &Path) -> PathBuf {
-    data.join("examples").join("interpreter.jsonl")
+    data.join("Examples").join("interpreter.jsonl")
 }
 
 /// The banked examples most like this turn, as turns ready for the request. Empty when there's

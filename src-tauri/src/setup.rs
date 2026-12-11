@@ -1,11 +1,11 @@
 //! The first-run setup and Settings > Local: how WUPI runs its AI (on this PC, on this PC with an
 //! online model for narration and tracking, or online only) and, for the local model, which
-//! engine build and which model files. Kept in `<app data>/setup.json`.
+//! engine build and which model files. Kept in the WUPI folder's `Data\setup.json` (folder.rs).
 //!
 //! The engine is llama.cpp's own release, the build WUPI is made for ([`ENGINE_BUILD`]), fetched
 //! for the graphics card this PC has. Models come from a link the player pastes (Hugging Face or
-//! any direct address) or files they already have. Everything fetched goes in the local app data
-//! folder (`%LOCALAPPDATA%\wupi`), where updates to WUPI never touch it.
+//! any direct address) or files they already have. Everything fetched goes in the WUPI folder
+//! (Engine, Models), where updates to WUPI never touch it.
 //!
 //! A dev checkout (`engine/` and `models/` beside or above the exe, as in C:\WUPI) still runs with
 //! no setup at all (ai::engine::Paths::locate).
@@ -46,17 +46,26 @@ pub struct Setup {
 }
 
 impl Setup {
-    pub fn load(app: &AppHandle) -> Setup {
-        file(app).ok().and_then(|f| fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    /// Paths inside the WUPI folder are kept relative to it, so the folder can move.
+    pub fn load(_app: &AppHandle) -> Setup {
+        let mut s: Setup = fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        for p in [&mut s.engine, &mut s.narrator, &mut s.embed].into_iter().flatten() {
+            *p = crate::folder::load(p);
+        }
+        s
     }
 
-    pub fn save(&self, app: &AppHandle) -> Result<(), String> {
-        let f = file(app)?;
+    pub fn save(&self, _app: &AppHandle) -> Result<(), String> {
+        let f = file();
         if let Some(d) = f.parent() {
             fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
+        let mut s = self.clone();
+        for p in [&mut s.engine, &mut s.narrator, &mut s.embed].into_iter().flatten() {
+            *p = crate::folder::store(p);
+        }
         let tmp = f.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(self).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        fs::write(&tmp, serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         fs::rename(&tmp, &f).map_err(|e| e.to_string())
     }
 
@@ -70,13 +79,8 @@ impl Setup {
     }
 }
 
-fn file(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("setup.json"))
-}
-
-/// Where downloads go: the local (not roaming) app data folder.
-fn local_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path().app_local_data_dir().map_err(|e| e.to_string())
+fn file() -> PathBuf {
+    crate::folder::data().join("setup.json")
 }
 
 /// The engine build that fits this PC's graphics: CUDA where NVIDIA's driver is installed,
@@ -301,7 +305,7 @@ pub fn setup_status(app: AppHandle) -> Status {
 pub async fn setup_engine(app: AppHandle, backend: String, on: Channel<Progress>) -> Result<String, String> {
     let _slot = Slot::take()?;
     let assets = engine_assets(&backend)?;
-    let base = local_dir(&app)?.join("engine");
+    let base = crate::folder::engine();
     let dir = base.join(&backend);
     let downloads = base.join("downloads");
     fs::create_dir_all(&downloads).map_err(|e| e.to_string())?;
@@ -352,6 +356,8 @@ pub async fn setup_engine(app: AppHandle, backend: String, on: Channel<Progress>
     })
     .await
     .map_err(|e| e.to_string())??;
+    // The zips are gone; their folder goes too, so Engine holds only the builds.
+    let _ = fs::remove_dir(&downloads);
     let mut s = Setup::load(&app);
     s.engine = Some(server.clone());
     s.save(&app)?;
@@ -366,7 +372,7 @@ pub async fn setup_model_link(app: AppHandle, kind: String, url: String, on: Cha
     }
     let (url, name) = direct_link(&url)?;
     let _slot = Slot::take()?;
-    let dir = local_dir(&app)?.join("models");
+    let dir = crate::folder::models();
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let to = dir.join(&name);
     if !(to.is_file() && is_gguf(&to)) {
@@ -464,11 +470,8 @@ pub struct System {
 
 /// The graphics card, processor, memory and free disk space, so the setup can suggest how to run.
 #[tauri::command]
-pub fn setup_system(app: AppHandle) -> System {
-    let dir = local_dir(&app).ok();
-    if let Some(d) = &dir {
-        let _ = fs::create_dir_all(d);
-    }
+pub fn setup_system() -> System {
+    let dir = crate::folder::root();
     let gpu = machine::gpus().into_iter().max_by_key(|g| g.vram);
     let backend = match &gpu {
         Some(g) => backend_for(&g.name),
@@ -479,7 +482,7 @@ pub fn setup_system(app: AppHandle) -> System {
         cpu: machine::cpu(),
         threads: std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(0),
         ram: machine::ram(),
-        free: dir.as_deref().map(machine::free).unwrap_or(0),
+        free: machine::free(dir),
         backend: backend.into(),
     }
 }

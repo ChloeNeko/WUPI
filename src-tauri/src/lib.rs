@@ -6,6 +6,7 @@ macro_rules! eprintln {
 
 mod logs;
 mod ai;
+mod folder;
 mod setup;
 mod update;
 mod world;
@@ -73,11 +74,11 @@ fn app_quit(app: AppHandle) {
 }
 
 /// Settings > Storage: writes the library backup the frontend put together (cards, Player Cards,
-/// Codex and stories as JSON) to Documents\WUPI and shows the file. Returns where it went.
+/// Codex and stories as JSON) to the WUPI folder's Backups and shows the file. Returns where it went.
 #[tauri::command]
 fn app_export(app: AppHandle, name: String, json: String) -> Result<String, String> {
     use tauri_plugin_opener::OpenerExt;
-    let dir = app.path().document_dir().map_err(|e| e.to_string())?.join("WUPI");
+    let dir = folder::backups();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let safe: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(80).collect();
     let path = dir.join(format!("{}.json", if safe.is_empty() { "wupi-library" } else { safe.as_str() }));
@@ -92,22 +93,15 @@ fn app_log(level: String, message: String) {
     logs::line(&format!("[ui {level}] {message}"));
 }
 
-/// Starts the session log: in the WUPI folder a dev checkout runs from (the one holding
-/// models\), so it's easy to find and send; for an installed WUPI, or where that folder can't be
-/// written, in the app's own data folder.
-fn start_logs(app: &AppHandle) {
-    let root = ai::engine::Paths::find_root(app.path().resource_dir().ok());
-    if !root.is_some_and(|r| logs::init(&r)) {
-        if let Ok(d) = app.path().app_local_data_dir() {
-            logs::init(&d);
-        }
-    }
+/// Starts the session log in the WUPI folder's Logs, so it's easy to find and send.
+fn start_logs() {
+    logs::init(folder::root());
 }
 
 /// Starts the AI on what the setup chose: online only (no local engine), or the engine and models
 /// chosen, or a WUPI folder's own.
 fn ai_for(app: &AppHandle) -> Result<std::sync::Arc<ai::Ai>, String> {
-    let data = app.path().app_data_dir().map_err(|e| e.to_string())?.join("ai");
+    let data = folder::data();
     let s = setup::Setup::load(app);
     // The API's settings load first, so they can be set up before any model is.
     ai::api::set_online_only(s.online_only());
@@ -123,7 +117,6 @@ fn ai_for(app: &AppHandle) -> Result<std::sync::Arc<ai::Ai>, String> {
 
 /// Starts llama.cpp in the background, or notes why it can't (not set up yet).
 fn start_ai(app: &AppHandle) -> ai::AiState {
-    start_logs(app);
     let started = ai_for(app);
     if let Err(e) = &started {
         eprintln!("[ai] not started: {e}");
@@ -138,9 +131,22 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            // Everything WUPI keeps lives in its own folder (folder.rs). What an older WUPI left
+            // in AppData moves in first, before the log, the AI or the window open any of it.
+            let moved = folder::migrate(app.handle());
+            start_logs();
+            moved.iter().for_each(|m| logs::line(m));
+            logs::line(&format!("[folder] {}", folder::root().display()));
+
             let state = start_ai(app.handle());
             app.manage(state);
             update::manage(app.handle());
+
+            // The window is made here, not from the config, so its browser storage (cards,
+            // stories, preferences) is in the folder too, not in AppData. After the AI's state,
+            // which the page asks for as soon as it loads.
+            let config = app.config().app.windows.first().cloned().ok_or("no window in tauri.conf.json")?;
+            tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?.data_directory(folder::webview()).build()?;
 
             let wake_item = MenuItem::with_id(app, "wake", "Wake", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Shutdown", true, None::<&str>)?;

@@ -1,5 +1,5 @@
 //! The session log: everything that happens while WUPI runs, in one file per run, so a session
-//! can be read back or sent over whole: `<WUPI folder>\logs\<date time>.log`.
+//! can be read back or sent over whole: `<WUPI folder>\Logs\<date time>.log`.
 //!
 //! In order, timestamped: each turn's header, the player's message, the engine's GM note, the
 //! narrator's text as shown, every engine line (`eprintln!` everywhere in the backend lands here,
@@ -33,13 +33,13 @@ fn now() -> String {
     chrono::Local::now().format("%H:%M:%S%.3f").to_string()
 }
 
-/// Starts this run's log under `<root>\logs`. Called once, before anything else logs. False
-/// when that folder can't be written, so the caller can try somewhere else.
+/// Starts this run's log under `<root>\Logs`. Called once, before anything else logs. False
+/// when that folder can't be written.
 pub fn init(root: &Path) -> bool {
     if SESSION.get().is_some() {
         return true;
     }
-    let logs = root.join("logs");
+    let logs = root.join("Logs");
     if let Err(e) = fs::create_dir_all(&logs) {
         std::eprintln!("[log] couldn't make {}: {e}", logs.display());
         return false;
