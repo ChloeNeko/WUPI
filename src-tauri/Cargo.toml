@@ -1,6 +1,6 @@
 [package]
 name = "WUPI"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local first AI-RPG app."
 authors = ["Chloe"]
 edition = "2024"
