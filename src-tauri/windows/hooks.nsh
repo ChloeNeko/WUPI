@@ -19,7 +19,6 @@
     RMDir /r "$INSTDIR\Engine"
     RMDir /r "$INSTDIR\Logs"
     RMDir /r "$INSTDIR\Models"
-    RMDir /r "$INSTDIR\Saves"
     RMDir "$INSTDIR"
   ${EndIf}
 !macroend

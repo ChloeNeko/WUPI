@@ -5,11 +5,16 @@
 //! WUPI\
 //!   WUPI.exe
 //!   Backups\   library backups (Settings > Storage)
-//!   Data\      settings, the story caches and bookkeeping, the app's own browser storage
+//!   Data\      everything WUPI makes as it runs, a folder each:
+//!     Caches\    story caches, cached token bans
+//!     Examples\  the interpreter's bank
+//!     Saves\     one world per story
+//!     Stories\   story bookkeeping
+//!     WebView\   the app's own storage: cards, Codex, Player Cards, stories, preferences
+//!     setup.json, api.json
 //!   Engine\    llama.cpp, a folder per build (cuda, vulkan, cpu)
 //!   Logs\      one log per session
 //!   Models\    the storyteller and memory models
-//!   Saves\     one world per story
 //! ```
 //!
 //! The uninstaller sits beside WUPI.exe, hidden (windows/hooks.nsh): Windows runs it from there.
@@ -143,7 +148,7 @@ pub fn migrate(app: &AppHandle) -> Vec<String> {
         moves.push((ai.join("stories"), data.join("Stories")));
         moves.push((ai.join("examples"), data.join("Examples")));
         moves.push((ai.join("logs"), root().join("Logs")));
-        moves.push((r.join("saves"), root().join("Saves")));
+        moves.push((r.join("saves"), data.join("Saves")));
         // What's left of the old data folder (cached token bans) is caches too.
         moves.push((ai.clone(), data.join("Caches")));
     }
