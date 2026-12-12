@@ -8,7 +8,9 @@
     <!-- The launch: dark from the very first frame (the window's own color, src-tauri/tauri.conf.json),
          then the app fades in once the window is up (main.tsx sets data-shown). -->
     <style>
-      html,
+      /* On body only: with html left clear, body's color becomes the whole window's, painted
+         under everything. Given to html as well, body would paint it as a sheet over the sky
+         (components/shell/Backdrop.tsx), which sits behind the page. */
       body {
         background: #0d0b12;
       }
