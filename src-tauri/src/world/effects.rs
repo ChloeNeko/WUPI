@@ -155,7 +155,9 @@ impl World {
         if Some(id) == self.player()? {
             words.extend(self.hunger_words()?);
         }
-        words.dedup();
+        // Two poisons are still just "poisoned", wherever they sit in the list.
+        let mut seen = std::collections::HashSet::new();
+        words.retain(|w| seen.insert(w.clone()));
         Ok(words)
     }
 
@@ -241,7 +243,9 @@ impl World {
         if !alive || !self.happens_once(referee, &format!("{key}:injury:{id}"), ((amount - 25) as f64 / 100.0).min(0.5))? {
             return Ok(None);
         }
-        let (name, strength, days) = INJURIES[referee.range(0, INJURIES.len() as i64 - 1) as usize];
+        // Which injury is kept with the turn too, so resolving it again leaves the same one.
+        let pick = self.check_once(referee, &format!("{key}:injury_kind:{id}"), 0.0, 0.0)?.roll;
+        let (name, strength, days) = INJURIES[((pick * INJURIES.len() as f64) as usize).min(INJURIES.len() - 1)];
         let now = self.now()?;
         let until = (days > 0).then_some(now + days * DAY);
         self.db
@@ -271,6 +275,10 @@ impl World {
             let hours = (end - then).max(0) as f64 / HOUR as f64;
             let total = harm * hours + carry;
             let whole = total.floor() as i32;
+            // An effect that already ran out before this stretch has nothing left to do.
+            if whole == 0 && hours <= 0.0 {
+                continue;
+            }
             self.db.execute("UPDATE effects SET carry = ?2 WHERE id = ?1", params![e, total - whole as f64]).map_err(err)?;
             if whole > 0 {
                 self.hurt_over_time(who, whole, player)?;

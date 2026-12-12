@@ -102,6 +102,12 @@ impl World {
             s = (s + stamina_rate * minutes as f64 / HOUR as f64).min(100.0);
             let (nh, ns) = (h.floor() as i32, s.floor() as i32);
             let (ch, cs) = (if nh >= 100 { 0.0 } else { h - nh as f64 }, if ns >= 100 { 0.0 } else { s - ns as f64 });
+            // Nothing moved (someone too hurt to heal on their own, already rested): no write,
+            // so the undo journal doesn't fill with rows that change nothing.
+            let same = nh.max(health) == health && ns.max(stamina) == stamina && (ch - carry_h).abs() < 1e-9 && (cs - carry_s).abs() < 1e-9 && !(tended && nh >= 70);
+            if same {
+                continue;
+            }
             self.db
                 .execute(
                     "UPDATE entities SET health = ?2, stamina = ?3, heal_carry = ?4, rest_carry = ?5, tended = CASE WHEN ?2 >= 70 THEN 0 ELSE tended END WHERE id = ?1",
@@ -134,6 +140,7 @@ impl World {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn stamina(&self, id: i64) -> Result<i32> {
         self.db.query_row("SELECT stamina FROM entities WHERE id = ?1", params![id], |r| r.get(0)).map_err(err)
     }
@@ -173,20 +180,18 @@ pub fn rest_minutes(words: &str, sleep: bool, now: i64) -> i64 {
 
 /// A night's sleep from now, whatever length was said: until the morning the words ask for.
 pub fn night_minutes(words: &str, now: i64) -> i64 {
-    {
-        // Until morning: the next 07:00 that's at least four hours away, or a night's worth of
-        // sleep for someone turning in at dawn. Asked for until morning, it's morning, however
-        // early they turned in, even from midday after a night's work (playtest 3 slept a flat
-        // 8 hours there and woke at 20:00 while the story had them waking at dawn); only someone
-        // turning in just after dawn gets a night's worth instead of a whole day.
-        let today = now - now.rem_euclid(DAY);
-        let mut wake = today + 7 * HOUR;
-        while wake - now < 4 * HOUR {
-            wake += DAY;
-        }
-        let morning = super::words::any(&words.to_lowercase(), &["morning", "dawn", "sunrise", "first light", "daybreak"]);
-        if wake - now > 12 * HOUR && !(morning && wake - now <= 20 * HOUR) { 8 * HOUR } else { wake - now }
+    // Until morning: the next 07:00 that's at least four hours away, or a night's worth of
+    // sleep for someone turning in at dawn. Asked for until morning, it's morning, however
+    // early they turned in, even from midday after a night's work (playtest 3 slept a flat
+    // 8 hours there and woke at 20:00 while the story had them waking at dawn); only someone
+    // turning in just after dawn gets a night's worth instead of a whole day.
+    let today = now - now.rem_euclid(DAY);
+    let mut wake = today + 7 * HOUR;
+    while wake - now < 4 * HOUR {
+        wake += DAY;
     }
+    let morning = super::words::any(words, &["morning", "dawn", "sunrise", "first light", "daybreak"]);
+    if wake - now > 12 * HOUR && !(morning && wake - now <= 20 * HOUR) { 8 * HOUR } else { wake - now }
 }
 
 /// A length of sleep said in so many words: "for two hours", "for an hour", "a three hour nap",

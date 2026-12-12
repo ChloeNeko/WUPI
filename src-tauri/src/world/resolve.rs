@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use super::body;
 use super::growth;
-use super::build;
+use super::build::{self, simplify};
 use super::clock;
 use super::fog::SENSED;
 use super::knowledge::FactIn;
@@ -95,7 +95,7 @@ pub fn price_only(text: &str) -> bool {
 /// What a price question asks about: "how much for a private room" -> "private room", "what
 /// does the loft bunk cost" -> "loft bunk", "the price of a cork float" -> "cork float".
 pub fn price_subject(text: &str) -> Option<String> {
-    let t = super::words::normalize(text).replace('?', " ").replace(',', " ").replace('.', " ");
+    let t = super::words::normalize(text).replace(['?', ',', '.'], " ");
     let w: Vec<&str> = t.split_whitespace().collect();
     const SKIP: [&str; 14] = ["is", "are", "for", "does", "do", "would", "will", "a", "an", "the", "your", "one", "of", "it's"];
     const STOP: [&str; 24] = [
@@ -110,26 +110,20 @@ pub fn price_subject(text: &str) -> Option<String> {
         (!words.is_empty()).then(|| words.join(" ").trim_matches(|c: char| !c.is_alphanumeric()).to_string()).filter(|s| s.len() >= 3)
     };
     for i in 0..w.len() {
-        if w[i] == "much" && i > 0 && w[i - 1] == "how" {
-            if let Some(s) = take(i + 1) {
-                return Some(s);
-            }
+        if w[i] == "much" && i > 0 && w[i - 1] == "how" && let Some(s) = take(i + 1) {
+            return Some(s);
         }
-        if (w[i] == "price" || w[i] == "cost" || w[i] == "rate") && w.get(i + 1) == Some(&"of") {
-            if let Some(s) = take(i + 2) {
-                return Some(s);
-            }
+        if (w[i] == "price" || w[i] == "cost" || w[i] == "rate") && w.get(i + 1) == Some(&"of") && let Some(s) = take(i + 2) {
+            return Some(s);
         }
-        if w[i] == "what" {
-            if let Some(end) = w[i + 1..].iter().position(|x| *x == "cost" || *x == "costs").map(|p| p + i + 1) {
-                let mut j = i + 1;
-                while j < end && SKIP.contains(&w[j]) {
-                    j += 1;
-                }
-                let words = &w[j..end];
-                if !words.is_empty() && words.len() <= 5 && !words.iter().any(|x| STOP.contains(x)) {
-                    return Some(words.join(" "));
-                }
+        if w[i] == "what" && let Some(end) = w[i + 1..].iter().position(|x| *x == "cost" || *x == "costs").map(|p| p + i + 1) {
+            let mut j = i + 1;
+            while j < end && SKIP.contains(&w[j]) {
+                j += 1;
+            }
+            let words = &w[j..end];
+            if !words.is_empty() && words.len() <= 5 && !words.iter().any(|x| STOP.contains(x)) {
+                return Some(words.join(" "));
             }
         }
     }
@@ -321,10 +315,8 @@ impl Scene {
         let mut best: Option<(usize, i64)> = None;
         for t in self.of(Kind::Person) {
             let parts: Vec<String> = t.name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 3).map(String::from).collect();
-            if let Some(pos) = words.iter().position(|w| parts.contains(w)) {
-                if best.is_none_or(|(b, _)| pos < b) {
-                    best = Some((pos, t.local));
-                }
+            if let Some(pos) = words.iter().position(|w| parts.contains(w)) && best.is_none_or(|(b, _)| pos < b) {
+                best = Some((pos, t.local));
             }
         }
         best.map(|(_, l)| l).or_else(|| {
@@ -473,14 +465,6 @@ fn within(name: &str) -> bool {
     WITHIN.iter().any(|w| simplify(w) == n)
 }
 
-/// Lowercase words only, without a leading "the", for matching names loosely.
-fn simplify(s: &str) -> String {
-    let s: String = s.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
-    let words: Vec<&str> = s.split_whitespace().collect();
-    let words = if words.first() == Some(&"the") { &words[1..] } else { &words[..] };
-    words.join(" ")
-}
-
 /* The interpreter's answer */
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -544,6 +528,7 @@ pub struct Intent {
 }
 
 impl Intent {
+    #[cfg(test)]
     pub fn parse(text: &str) -> std::result::Result<Intent, String> {
         serde_json::from_str(text.trim()).map_err(|e| format!("the interpreter's answer wasn't valid: {e}"))
     }
@@ -564,10 +549,8 @@ impl Intent {
         }
         // Asked as talk to someone ("what does the loft bunk cost?"): the question is also
         // the price of the thing, from them, so the story and the purse agree on the number.
-        if !self.actions.iter().any(|a| matches!(a.kind.as_str(), "buy" | "price")) {
-            if let (Some(thing), Some(to)) = (price_subject(text).filter(|t| !property_deal(t, "")), self.actions.iter().find(|a| a.kind == "talk").map(|a| a.target)) {
-                self.actions.push(Action { kind: "price".into(), target: to, target_name: Some(thing), ..Default::default() });
-            }
+        if !self.actions.iter().any(|a| matches!(a.kind.as_str(), "buy" | "price")) && let (Some(thing), Some(to)) = (price_subject(text).filter(|t| !property_deal(t, "")), self.actions.iter().find(|a| a.kind == "talk").map(|a| a.target)) {
+            self.actions.push(Action { kind: "price".into(), target: to, target_name: Some(thing), ..Default::default() });
         }
         for a in &mut self.actions {
             if a.kind == "buy" {
@@ -698,10 +681,8 @@ impl Intent {
                 None => {}
             }
         }
-        if let Some((name, method)) = road {
-            if self.travel.is_none() {
-                self.travel = Some(Travel { to: None, to_name: name, method, place: None });
-            }
+        if let Some((name, method)) = road && self.travel.is_none() {
+            self.travel = Some(Travel { to: None, to_name: name, method, place: None });
         }
         // The smaller reading: a turn the interpreter itself read as staying sets out on no
         // journey, whatever else it wrote. A wrong small reading costs a turn; a wrong big one
@@ -826,8 +807,6 @@ fn words(kind: &str) -> Option<(&'static str, &'static str, &'static str, &'stat
         "jump" => ("tries to jump{ t}", "makes it", "makes it, but lands badly", "falls short"),
         "swim" => ("tries to swim{ t}", "makes it", "makes it, exhausted", "can't make headway"),
         "force" => ("tries to force{ t}", "it gives way", "it gives way, loudly", "it holds"),
-        "disguise" => ("tries to pass in disguise", "nobody sees through it", "it holds, but someone looks twice", "someone sees through it"),
-        "treat" => ("tries to treat{ t}", "the treatment works", "it helps a little", "it doesn't help"),
         "track" => ("tries to follow the trail {of}", "picks up the trail", "finds a faint trail that's hard to follow", "loses the trail"),
         "flee" => ("tries to get away", "gets away", "gets away, but not cleanly", "can't get away"),
         _ => return None,
@@ -885,6 +864,20 @@ pub(crate) enum Harm {
     /// Beaten senseless and out of the fight, but alive (fists, a brawl).
     Out,
     Dead,
+}
+
+/// Words of a name that can say whose side someone is on ("Kiln" in "Kiln's men"): four letters
+/// or more, never a word for a place or a place of work, so a Dock Master doesn't take up a Dock
+/// Thug's fight for sharing "dock", nor the Mill Keeper the Mill Bandits'.
+fn side_words(name: &str) -> Vec<String> {
+    // On top of the kinds of place `place_words` already knows (dock, mill, harbor, market...).
+    const PLACES: [&str; 12] = ["town", "city", "village", "port", "district", "quarter", "fort", "castle", "ward", "camp", "farm", "forge"];
+    let (_, kinds) = build::place_words(name);
+    name.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 4 && !PLACES.contains(w) && !kinds.contains(w.trim_end_matches('s')))
+        .map(String::from)
+        .collect()
 }
 
 /// How someone's feelings toward the player change how hard they are to talk around.
@@ -963,7 +956,7 @@ impl World {
         let mut names: Vec<String> = Vec::new();
         for b in &fighting {
             sides.push(faction(b.id)?);
-            names.extend(b.name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 4).map(String::from));
+            names.extend(side_words(&b.name));
         }
         let mut lines = Vec::new();
         for b in here.iter().filter(|b| !(b.hostile && b.aware)) {
@@ -972,7 +965,7 @@ impl World {
                 if f.is_some() && sides.contains(&f) {
                     return Ok(true);
                 }
-                Ok(b.name.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| names.iter().any(|n| n == w || w.strip_suffix('s') == Some(n.as_str()))))
+                Ok(side_words(&b.name).iter().any(|w| names.iter().any(|n| n == w || w.strip_suffix('s') == Some(n.as_str()))))
             };
             if b.hostile || theirs()? {
                 self.db.execute("UPDATE entities SET hostile = 1, aware = 1 WHERE id = ?1", params![b.id]).map_err(err)?;
@@ -1010,8 +1003,6 @@ impl World {
         Ok(Fighter { tier: b.tier, gear: self.gear(b.id)?, wounds: 100 - b.health.clamp(0, 100) + worn, count: b.count.max(1), advantage: advantage + affected })
     }
 
-    /// Takes harm. Groups lose members, individuals lose health. A blow that isn't lethal (fists,
-    /// a brawl) can beat someone senseless but never kills: they drop out of the fight instead.
     /// Who here might take an offer of work or company when the player names nobody: people,
     /// not beasts or enemies, not already with them, those the offer's words describe first
     /// ("a young deckhand"), then those not busy running a stall or a shop.
@@ -1031,6 +1022,8 @@ impl World {
         Ok(best.map(|b| b.1))
     }
 
+    /// Takes harm. Groups lose members, individuals lose health. A blow that isn't lethal (fists,
+    /// a brawl) can beat someone senseless but never kills: they drop out of the fight instead.
     pub(crate) fn harm(&self, b: &Body, amount: i32, lethal: bool) -> Result<Harm> {
         if amount <= 0 {
             return Ok(Harm::None);
@@ -1063,7 +1056,9 @@ impl World {
         self.db
             .execute("UPDATE items SET owner_id = NULL, location_id = ?2, equipped = 0, for_sale = 0, dropped_at = ?3 WHERE owner_id = ?1", params![id, at, now])
             .map_err(err)?;
-        let has_purse: Option<i64> = self.db.query_row("SELECT id FROM accounts WHERE owner_kind = 'entity' AND owner_id = ?1", params![id], |r| r.get(0)).optional().map_err(err)?;
+        // The same account `purse` would give, without opening one for someone who never had it.
+        let has_purse: Option<i64> =
+            self.db.query_row("SELECT id FROM accounts WHERE owner_kind = 'entity' AND owner_id = ?1 ORDER BY id LIMIT 1", params![id], |r| r.get(0)).optional().map_err(err)?;
         if let Some(acct) = has_purse {
             let held = self.balance(acct)?;
             // A seller's money is mostly the shop's till, not in their pockets: playtest 4's
@@ -1116,7 +1111,7 @@ impl World {
         let away: Option<(i64, String)> = self
             .db
             .query_row(
-                "SELECT l.id, l.name FROM routes r JOIN locations l ON l.id = CASE WHEN r.a = ?1 THEN r.b ELSE r.a END WHERE r.a = ?1 OR r.b = ?1 ORDER BY r.id LIMIT 1",
+                "SELECT l.id, l.name FROM routes r JOIN locations l ON l.id = CASE WHEN r.a = ?1 THEN r.b ELSE r.a END WHERE (r.a = ?1 OR r.b = ?1) AND r.blocked = 0 ORDER BY r.id LIMIT 1",
                 params![here],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -1212,9 +1207,17 @@ impl World {
 
     /// A haggle with this vendor earlier in the turn (or the turn before) moves the price, once.
     pub(crate) fn haggled(&self, vendor: i64, price: i64, buying: bool) -> Result<i64> {
+        self.haggled_price(vendor, price, buying, true)
+    }
+
+    /// `haggled`, but `spend` false only looks: a price asked about keeps the haggle for the
+    /// purchase that follows.
+    fn haggled_price(&self, vendor: i64, price: i64, buying: bool, spend: bool) -> Result<i64> {
         let key = format!("haggle:{vendor}");
         let Some(d) = self.meta(&key)? else { return Ok(price) };
-        self.db.execute("DELETE FROM meta WHERE key = ?1", params![key]).map_err(err)?;
+        if spend {
+            self.db.execute("DELETE FROM meta WHERE key = ?1", params![key]).map_err(err)?;
+        }
         let f = match (Degree::parse(&d), buying) {
             (Degree::CriticalSuccess, true) => 0.8,
             (Degree::Success, true) => 0.9,
@@ -1333,14 +1336,29 @@ impl World {
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
             rows.collect::<std::result::Result<_, _>>().map_err(err)?
         };
-        let my_town = self.town_of(here)?;
+        // Which town each is in, worked out from one read of the map instead of a query per place
+        // (the same walk up the parents as `town_of`: itself first, at most twelve places up).
+        let map: std::collections::HashMap<i64, (Option<i64>, bool, String)> = {
+            let mut stmt = self.db.prepare("SELECT id, parent_id, kind = 'settlement', name FROM locations").map_err(err)?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))).map_err(err)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(err)?
+        };
+        let town_of = |id: i64| -> Option<i64> {
+            let mut cur = id;
+            for _ in 0..12 {
+                let (parent, settlement, _) = map.get(&cur)?;
+                if *settlement {
+                    return Some(cur);
+                }
+                cur = (*parent)?;
+            }
+            None
+        };
+        let my_town = town_of(here);
         let mut out: Vec<(bool, i64, String, String)> = Vec::new();
         for (id, name) in rows.into_iter().filter(|(id, n)| !listed.contains(id) && !n.trim().is_empty()) {
-            let town = self.town_of(id)?;
-            let town_name = match town {
-                Some(t) => self.location_name(t)?,
-                None => String::new(),
-            };
+            let town = town_of(id);
+            let town_name = town.and_then(|t| map.get(&t)).map(|t| t.2.clone()).unwrap_or_default();
             out.push((town.is_some() && town == my_town, id, name, town_name));
         }
         // Same town first; within each, newest first (the query's order, kept by a stable sort).
@@ -1463,11 +1481,9 @@ impl World {
                     // Heading for the town they're already in is staying put; heading into a town
                     // or other area from outside is arriving at the spot the way in reaches.
                     let from = self.entity_location(pid)?;
-                    if let Some(f) = from {
-                        if f != t.id && self.town_of(f)? == Some(t.id) {
-                            out.lines.push(format!("{pname} is already in {}, at {}.", t.name, self.location_name(f)?));
-                            continue;
-                        }
+                    if let Some(f) = from && f != t.id && self.town_of(f)? == Some(t.id) {
+                        out.lines.push(format!("{pname} is already in {}, at {}.", t.name, self.location_name(f)?));
+                        continue;
                     }
                     let via = t.id;
                     let t = match self.entry_spot(t.id)? {
@@ -1536,7 +1552,7 @@ impl World {
                             (None, Some(n)) => Some((n.clone(), None)),
                             _ => None,
                         };
-                        let coins: Vec<(String, i64)> = self.meta("currency")?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]);
+                        let coins: Vec<(String, i64)> = self.coins()?;
                         let words = format!("{} {}", a.how, a.target_name.clone().unwrap_or_default());
                         if let (Some((name, id)), Some(amount)) = (to, super::holdings::parse_money(&words, &coins)) {
                             let purse = self.purse(pid)?;
@@ -1577,7 +1593,8 @@ impl World {
                     let Some(t) = a.with.and_then(|w| scene.thing(w)).filter(|t| t.kind == Kind::Carried).or_else(|| target.filter(|t| t.kind == Kind::Carried)) else { continue };
                     let (category, _, _) = self.item_price_basis(t.id)?;
                     if matches!(category.as_str(), "food" | "drink" | "medicine") {
-                        let qty: i64 = self.db.query_row("SELECT quantity FROM items WHERE id = ?1", params![t.id], |r| r.get(0)).map_err(err)?;
+                        // How good it is, read before the last one is used up and gone.
+                        let (qty, quality): (i64, i32) = self.db.query_row("SELECT quantity, quality FROM items WHERE id = ?1", params![t.id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
                         if qty > 1 {
                             self.db.execute("UPDATE items SET quantity = quantity - 1 WHERE id = ?1", params![t.id]).map_err(err)?;
                         } else {
@@ -1586,7 +1603,6 @@ impl World {
                         if category == "medicine" {
                             // A remedy works on whoever takes it: poison and sickness ease, wounds close a little.
                             let patient = person.map(|b| b.id).unwrap_or(pid);
-                            let quality: i32 = self.db.query_row("SELECT COALESCE(MAX(quality), 50) FROM items WHERE id = ?1", params![t.id], |r| r.get(0)).unwrap_or(50);
                             let cured = self.cure(patient, "", if quality >= 50 { &["poison", "sickness", "infection"] } else { &["poison"] })?;
                             self.tend(patient, 3)?;
                             self.set_meta("cured_ok", "1")?;
@@ -1746,12 +1762,11 @@ impl World {
                     // Their own wounds unless they're tending someone here.
                     let patient = person.cloned().unwrap_or_else(|| me.clone());
                     let whose = if patient.id == pid { "their own".to_string() } else { format!("{}'s", patient.name) };
-                    let ailing_now: bool = self.db.query_row("SELECT COUNT(*) > 0 FROM effects WHERE entity_id = ?1 AND kind IN ('infection', 'poison', 'sickness')", params![patient.id], |r| r.get(0)).map_err(err)?;
-                    if patient.health >= 90 && !ailing_now {
+                    let ailing: bool = self.db.query_row("SELECT COUNT(*) > 0 FROM effects WHERE entity_id = ?1 AND kind IN ('infection', 'poison', 'sickness')", params![patient.id], |r| r.get(0)).map_err(err)?;
+                    if patient.health >= 90 && !ailing {
                         out.lines.push(format!("{pname} looks over {whose} hurts: nothing that needs tending."));
                         continue;
                     }
-                    let ailing: bool = self.db.query_row("SELECT COUNT(*) > 0 FROM effects WHERE entity_id = ?1 AND kind IN ('infection', 'poison', 'sickness')", params![patient.id], |r| r.get(0)).map_err(err)?;
                     let difficulty = match patient.health {
                         45.. => 4.0,
                         20..=44 => 6.0,
@@ -1830,7 +1845,6 @@ impl World {
                 }
                 "ability" => {
                     let Some(ab) = a.with.and_then(|w| scene.thing(w)).filter(|t| t.kind == Kind::Ability) else { continue };
-                    // Calling on power with someone else's face is a performance few can keep up.
                     let (aname, akind, fuel, power): (String, String, String, String) = self
                         .db
                         .query_row("SELECT name, kind, fuel, power FROM abilities WHERE id = ?1", params![ab.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
@@ -2092,7 +2106,7 @@ impl World {
                         // tell what it is.
                         None => person.or_else(|| {
                             let deals = |b: &Body| guessed.is_none_or(|g| self.trades(b.id).ok().flatten().unwrap_or_default().iter().any(|t| t == g));
-                            vendors.iter().copied().find(|b| deals(*b)).or_else(|| if vendors.len() == 1 && guessed.is_none() { Some(vendors[0]) } else { None })
+                            vendors.iter().copied().find(|b| deals(b)).or_else(|| if vendors.len() == 1 && guessed.is_none() { Some(vendors[0]) } else { None })
                         }),
                     };
                     let Some(seller) = seller else {
@@ -2132,10 +2146,8 @@ impl World {
                     let quote = self.quote(referee, l, Some(seller.id), &category, base, quality, eye)?;
                     let honest = (quote.fair as f64 * (1.0 + self.greed(seller.id)? / 400.0)).round().max(1.0) as i64;
                     let caught = stated.is_none() && quote.scam && quote.noticed;
-                    let price = match stated {
-                        Some(p) => self.haggled(seller.id, p, true)?,
-                        None => self.haggled(seller.id, if caught { honest } else { quote.asked }, true)?,
-                    };
+                    let asking = a.kind == "price";
+                    let price = self.haggled_price(seller.id, stated.unwrap_or(if caught { honest } else { quote.asked }), true, !asking)?;
                     let base = stated.unwrap_or(base);
                     if a.kind == "price" {
                         let mut line = format!("{} asks {} for {}", seller.name, self.money(price)?, the(&name));
@@ -2186,8 +2198,8 @@ impl World {
                     let (category, base, quality) = self.item_price_basis(item.id)?;
                     let vendors: Vec<&Body> = others.iter().filter(|b| !b.hostile && self.trades(b.id).ok().flatten().is_some()).collect();
                     let buyer = person.or_else(|| {
-                        let deals = |b: &Body| self.trades(b.id).ok().flatten().unwrap_or_default().iter().any(|t| *t == category);
-                        vendors.iter().copied().find(|b| deals(*b)).or_else(|| if vendors.len() == 1 { Some(vendors[0]) } else { None })
+                        let deals = |b: &Body| self.trades(b.id).ok().flatten().unwrap_or_default().contains(&category);
+                        vendors.iter().copied().find(|b| deals(b)).or_else(|| if vendors.len() == 1 { Some(vendors[0]) } else { None })
                     });
                     let Some(buyer) = buyer else {
                         out.lines.push(format!("{pname} wants to sell {}, but nobody here is buying.", the(&item.name)));
@@ -2231,7 +2243,7 @@ impl World {
                         "persuade" | "deceive" | "intimidate" | "bargain" => {
                             person.map(|b| b.shrewd() + attitude_shift(target.map(|t| t.attitude.as_str()).unwrap_or("")) + if b.hostile { 1.0 } else { 0.0 })
                         }
-                        "sneak" | "hide" | "disguise" => (!observers.is_empty()).then(|| sharpest(&observers) + if kind == "disguise" { 1.0 } else { 0.0 }),
+                        "sneak" | "hide" => (!observers.is_empty()).then(|| sharpest(&observers)),
                         // From someone: against them, and anyone else watching. Anything else: against
                         // whoever is around, tracked item or not. Alone, nobody can catch you.
                         "steal" => match person {
@@ -2319,20 +2331,16 @@ impl World {
                             self.set_meta(&format!("haggle:{}", b.id), c.degree.as_str())?;
                         }
                     }
-                    if matches!(kind, "sneak" | "hide" | "steal" | "disguise") && !c.degree.succeeded() {
+                    if matches!(kind, "sneak" | "hide" | "steal") && !c.degree.succeeded() {
                         for b in &observers {
                             self.db.execute("UPDATE entities SET aware = 1 WHERE id = ?1", params![b.id]).map_err(err)?;
                         }
                     }
-                    if kind == "steal" && c.degree.succeeded() {
-                        if let Some(t) = target.filter(|t| matches!(t.kind, Kind::Item | Kind::Ware)) {
-                            self.db.execute("UPDATE items SET owner_id = ?2, location_id = NULL, for_sale = 0 WHERE id = ?1", params![t.id, pid]).map_err(err)?;
-                        }
+                    if kind == "steal" && c.degree.succeeded() && let Some(t) = target.filter(|t| matches!(t.kind, Kind::Item | Kind::Ware)) {
+                        self.db.execute("UPDATE items SET owner_id = ?2, location_id = NULL, for_sale = 0 WHERE id = ?1", params![t.id, pid]).map_err(err)?;
                     }
-                    if kind == "pick" && c.degree.succeeded() {
-                        if let Some(t) = target.filter(|t| t.kind == Kind::Feature) {
-                            self.db.execute("UPDATE features SET active = 0 WHERE id = ?1 AND kind = 'trap'", params![t.id]).map_err(err)?;
-                        }
+                    if kind == "pick" && c.degree.succeeded() && let Some(t) = target.filter(|t| t.kind == Kind::Feature) {
+                        self.db.execute("UPDATE features SET active = 0 WHERE id = ?1 AND kind = 'trap'", params![t.id]).map_err(err)?;
                     }
                     if kind == "flee" && c.degree.succeeded() {
                         fled = true;
@@ -2356,133 +2364,131 @@ impl World {
 
         // Then everyone who wants the player dead and knows they're there takes their swing.
         // Someone the player just started a fistfight with swings fists back.
-        if !out.player_died && !fled && !knocked_out {
-            if let Some(l) = self.entity_location(pid)? {
-                // Blood drawn in front of people pulls in whoever is already against the player and
-                // whoever stands with the one attacked.
-                if fought {
-                    out.lines.extend(self.rally(l, pid, focus)?);
+        if !out.player_died && !fled && !knocked_out && let Some(l) = self.entity_location(pid)? {
+            // Blood drawn in front of people pulls in whoever is already against the player and
+            // whoever stands with the one attacked.
+            if fought {
+                out.lines.extend(self.rally(l, pid, focus)?);
+            }
+            // Companions here go for the foes first.
+            out.lines.extend(self.party_fights(referee, pid, &pname, focus, l)?);
+            for foe in self.others_here(l, pid)?.into_iter().filter(|b| b.hostile && b.aware && b.health > 0) {
+                me = self.body(pid)?;
+                fought = true;
+                if held.contains(&foe.id) {
+                    out.lines.push(format!("{} strains against {pname}'s hold and can't act.", foe.name));
+                    continue;
                 }
-                // Companions here go for the foes first.
-                out.lines.extend(self.party_fights(referee, pid, &pname, focus, l)?);
-                for foe in self.others_here(l, pid)?.into_iter().filter(|b| b.hostile && b.aware && b.health > 0) {
-                    me = self.body(pid)?;
-                    fought = true;
-                    if held.contains(&foe.id) {
-                        out.lines.push(format!("{} strains against {pname}'s hold and can't act.", foe.name));
-                        continue;
-                    }
-                    // Hurt and outmatched, people stop wanting to die here.
-                    if let Some(line) = self.morale(referee, &foe, &me, l)? {
-                        out.lines.push(line);
-                        continue;
-                    }
-                    // Who they go for: their plan's choice if that one's still standing, else
-                    // the player or a companion.
-                    let at = match self.planned_target(foe.id, l)? {
-                        Some(t) => t,
-                        None => self.foe_target(referee, foe.id, pid, l)?,
-                    };
-                    let (edge, _) = self.stance_edges(foe.id)?;
-                    // An ability, when they have one and it fits the moment.
-                    if let Some((aname, akind, strength)) = self.foe_ability(referee, &format!("foe{}", foe.id), foe.id, foe.health)? {
-                        // An ability with no real name of its own (one was once named after its
-                        // holder: "Marl turns Marl on Tansy") reads as their strength.
-                        let aname = if aname.trim().is_empty() || aname.trim().eq_ignore_ascii_case(foe.name.trim()) { "everything they have".to_string() } else { aname };
-                        match akind.as_str() {
-                            "heal" => {
-                                self.tend(foe.id, [8, 15, 30, 60][match strength { 1 => 0, 2 => 1, 4 => 2, _ => 3 }])?;
-                                out.lines.push(format!("{} calls on {aname}, and their wounds close; they're now {}.", foe.name, condition(self.body(foe.id)?.health, true)));
-                                continue;
-                            }
-                            "defend" => {
-                                self.add_effect(foe.id, &aname, "ward", 1)?;
-                                out.lines.push(format!("{} calls on {aname} and is harder to hurt for it.", foe.name));
-                                continue;
-                            }
-                            "attack" => {
-                                let victim = self.body(at)?;
-                                let mut caster = self.fighter(&foe, edge + 6)?;
-                                caster.gear = strength * 2;
-                                let e = referee.exchange(&caster, &self.fighter(&victim, if at == pid && defending { 10 } else { 0 })?);
-                                self.exert(foe.id, 6)?;
-                                let hit = self.harm(&victim, e.harm_to_defender, true)?;
-                                let mut line = if e.harm_to_defender > 0 { format!("{} turns {aname} on {}, and it strikes true.", foe.name, victim.name) } else { format!("{} turns {aname} on {}, and it goes wide.", foe.name, victim.name) };
-                                match hit {
-                                    Harm::Dead if at == pid => {
-                                        line += &format!(" {pname} is killed.");
-                                        out.lines.push(line);
-                                        self.record_death()?;
-                                        out.player_died = true;
-                                        break;
-                                    }
-                                    Harm::Dead => line += &format!(" {} is killed.", victim.name),
-                                    Harm::Hurt | Harm::Out => line += &format!(" {} is now {}.", victim.name, after_hit(self.body(at)?.health)),
-                                    Harm::None => {}
+                // Hurt and outmatched, people stop wanting to die here.
+                if let Some(line) = self.morale(referee, &foe, &me, l)? {
+                    out.lines.push(line);
+                    continue;
+                }
+                // Who they go for: their plan's choice if that one's still standing, else
+                // the player or a companion.
+                let at = match self.planned_target(foe.id, l)? {
+                    Some(t) => t,
+                    None => self.foe_target(referee, foe.id, pid, l)?,
+                };
+                let (edge, _) = self.stance_edges(foe.id)?;
+                // An ability, when they have one and it fits the moment.
+                if let Some((aname, akind, strength)) = self.foe_ability(referee, &format!("foe{}", foe.id), foe.id, foe.health)? {
+                    // An ability with no real name of its own (one was once named after its
+                    // holder: "Marl turns Marl on Tansy") reads as their strength.
+                    let aname = if aname.trim().is_empty() || aname.trim().eq_ignore_ascii_case(foe.name.trim()) { "everything they have".to_string() } else { aname };
+                    match akind.as_str() {
+                        "heal" => {
+                            self.tend(foe.id, [8, 15, 30, 60][match strength { 1 => 0, 2 => 1, 4 => 2, _ => 3 }])?;
+                            out.lines.push(format!("{} calls on {aname}, and their wounds close; they're now {}.", foe.name, condition(self.body(foe.id)?.health, true)));
+                            continue;
+                        }
+                        "defend" => {
+                            self.add_effect(foe.id, &aname, "ward", 1)?;
+                            out.lines.push(format!("{} calls on {aname} and is harder to hurt for it.", foe.name));
+                            continue;
+                        }
+                        "attack" => {
+                            let victim = self.body(at)?;
+                            let mut caster = self.fighter(&foe, edge + 6)?;
+                            caster.gear = strength * 2;
+                            let e = referee.exchange(&caster, &self.fighter(&victim, if at == pid && defending { 10 } else { 0 })?);
+                            self.exert(foe.id, 6)?;
+                            let hit = self.harm(&victim, e.harm_to_defender, true)?;
+                            let mut line = if e.harm_to_defender > 0 { format!("{} turns {aname} on {}, and it strikes true.", foe.name, victim.name) } else { format!("{} turns {aname} on {}, and it goes wide.", foe.name, victim.name) };
+                            match hit {
+                                Harm::Dead if at == pid => {
+                                    line += &format!(" {pname} is killed.");
+                                    out.lines.push(line);
+                                    self.record_death()?;
+                                    out.player_died = true;
+                                    break;
                                 }
-                                out.lines.push(line);
-                                if at == pid {
-                                    out.lines.extend(self.maybe_injure(referee, &format!("foe{}:ab", foe.id), pid, e.harm_to_defender)?);
-                                }
-                                continue;
+                                Harm::Dead => line += &format!(" {} is killed.", victim.name),
+                                Harm::Hurt | Harm::Out => line += &format!(" {} is now {}.", victim.name, after_hit(self.body(at)?.health)),
+                                Harm::None => {}
                             }
-                            _ => {}
+                            out.lines.push(line);
+                            if at == pid {
+                                out.lines.extend(self.maybe_injure(referee, &format!("foe{}:ab", foe.id), pid, e.harm_to_defender)?);
+                            }
+                            continue;
                         }
+                        _ => {}
                     }
-                    if at != pid {
-                        let mate = self.body(at)?;
-                        let e = referee.exchange(&self.fighter(&foe, 0)?, &self.fighter(&mate, 0)?);
-                        self.exert(foe.id, 5)?;
-                        let hit = self.harm(&mate, e.harm_to_defender, true)?;
-                        let back = self.harm(&foe, e.harm_to_attacker, true)?;
-                        let mut line = if e.harm_to_defender > 0 { format!("{} turns on {} and lands a blow.", foe.name, mate.name) } else { format!("{} turns on {} and misses.", foe.name, mate.name) };
-                        match hit {
-                            Harm::Dead => line += &format!(" {} is killed.", mate.name),
-                            Harm::Hurt | Harm::Out => line += &format!(" {} is now {}.", mate.name, after_hit(self.body(at)?.health)),
-                            Harm::None => {}
-                        }
-                        if back == Harm::Dead {
-                            line += &format!(" {} kills {} in return.", mate.name, foe.name);
-                        }
-                        out.lines.push(line);
-                        continue;
-                    }
-                    let lethal = !brawlers.contains(&foe.id);
-                    let e = referee.exchange(&self.fighter(&foe, edge)?, &self.fighter(&me, if defending { 10 } else { 0 })?);
+                }
+                if at != pid {
+                    let mate = self.body(at)?;
+                    let e = referee.exchange(&self.fighter(&foe, 0)?, &self.fighter(&mate, 0)?);
                     self.exert(foe.id, 5)?;
-                    self.exert(pid, if defending { 3 } else { 5 })?;
-                    let us = self.harm(&me, e.harm_to_defender, lethal)?;
-                    let them = self.harm(&foe, e.harm_to_attacker, lethal)?;
-                    let scarred = if lethal { self.maybe_injure(referee, &format!("foe{}", foe.id), pid, e.harm_to_defender)? } else { None };
-                    let verb = if lethal { "attacks" } else { "swings at" };
-                    let mut line = if e.harm_to_defender > 0 { format!("{} {verb} {pname} and lands a blow.", foe.name) } else { format!("{} {verb} {pname} and misses.", foe.name) };
-                    match them {
-                        Harm::Dead => line += &format!(" {pname} hurts {} in return, killing them.", foe.name),
-                        Harm::Out => line += &format!(" {pname} hits back and knocks {} senseless.", foe.name),
-                        Harm::Hurt => line += &format!(" {pname} hurts {} in return; {} is now {}.", foe.name, foe.name, after_hit(self.body(foe.id)?.health)),
+                    let hit = self.harm(&mate, e.harm_to_defender, true)?;
+                    let back = self.harm(&foe, e.harm_to_attacker, true)?;
+                    let mut line = if e.harm_to_defender > 0 { format!("{} turns on {} and lands a blow.", foe.name, mate.name) } else { format!("{} turns on {} and misses.", foe.name, mate.name) };
+                    match hit {
+                        Harm::Dead => line += &format!(" {} is killed.", mate.name),
+                        Harm::Hurt | Harm::Out => line += &format!(" {} is now {}.", mate.name, after_hit(self.body(at)?.health)),
                         Harm::None => {}
                     }
-                    match us {
-                        Harm::Dead => {
-                            line += &format!(" {pname} is killed.");
-                            out.lines.push(line);
-                            self.record_death()?;
-                            out.player_died = true;
-                            break;
-                        }
-                        Harm::Out => {
-                            line += &format!(" {pname} is knocked senseless.");
-                            out.lines.push(line);
-                            break;
-                        }
-                        Harm::Hurt => line += &format!(" {pname} is now {}.", after_hit(self.body(pid)?.health)),
-                        Harm::None => {}
+                    if back == Harm::Dead {
+                        line += &format!(" {} kills {} in return.", mate.name, foe.name);
                     }
                     out.lines.push(line);
-                    out.lines.extend(scarred);
-                    // Holding your own against someone as strong or stronger is how people harden.
-                    out.lines.extend(self.hardship(pid, &pname, foe.tier, me.tier, self.body(pid)?.health)?);
+                    continue;
                 }
+                let lethal = !brawlers.contains(&foe.id);
+                let e = referee.exchange(&self.fighter(&foe, edge)?, &self.fighter(&me, if defending { 10 } else { 0 })?);
+                self.exert(foe.id, 5)?;
+                self.exert(pid, if defending { 3 } else { 5 })?;
+                let us = self.harm(&me, e.harm_to_defender, lethal)?;
+                let them = self.harm(&foe, e.harm_to_attacker, lethal)?;
+                let scarred = if lethal { self.maybe_injure(referee, &format!("foe{}", foe.id), pid, e.harm_to_defender)? } else { None };
+                let verb = if lethal { "attacks" } else { "swings at" };
+                let mut line = if e.harm_to_defender > 0 { format!("{} {verb} {pname} and lands a blow.", foe.name) } else { format!("{} {verb} {pname} and misses.", foe.name) };
+                match them {
+                    Harm::Dead => line += &format!(" {pname} hurts {} in return, killing them.", foe.name),
+                    Harm::Out => line += &format!(" {pname} hits back and knocks {} senseless.", foe.name),
+                    Harm::Hurt => line += &format!(" {pname} hurts {} in return; {} is now {}.", foe.name, foe.name, after_hit(self.body(foe.id)?.health)),
+                    Harm::None => {}
+                }
+                match us {
+                    Harm::Dead => {
+                        line += &format!(" {pname} is killed.");
+                        out.lines.push(line);
+                        self.record_death()?;
+                        out.player_died = true;
+                        break;
+                    }
+                    Harm::Out => {
+                        line += &format!(" {pname} is knocked senseless.");
+                        out.lines.push(line);
+                        break;
+                    }
+                    Harm::Hurt => line += &format!(" {pname} is now {}.", after_hit(self.body(pid)?.health)),
+                    Harm::None => {}
+                }
+                out.lines.push(line);
+                out.lines.extend(scarred);
+                // Holding your own against someone as strong or stronger is how people harden.
+                out.lines.extend(self.hardship(pid, &pname, foe.tier, me.tier, self.body(pid)?.health)?);
             }
         }
 
@@ -2500,12 +2506,10 @@ impl World {
             self.set_meta("fight_mark", "1")?;
         }
         // A fight that's over: everyone's plan for it is forgotten.
-        if let Some(l) = self.entity_location(pid)? {
-            if !self.danger_lock(l)? {
-                self.clear_fight_plans(l)?;
-                if self.meta("fight_mark")?.is_some() {
-                    self.db.execute("DELETE FROM meta WHERE key = 'fight_mark'", []).map_err(err)?;
-                }
+        if let Some(l) = self.entity_location(pid)? && !self.danger_lock(l)? {
+            self.clear_fight_plans(l)?;
+            if self.meta("fight_mark")?.is_some() {
+                self.db.execute("DELETE FROM meta WHERE key = 'fight_mark'", []).map_err(err)?;
             }
         }
         // The party keeps up, wages fall due, errands come back.
@@ -2678,6 +2682,27 @@ mod tests {
         assert!(b.hostile && b.aware, "her men are in it now");
         let o = w.body(oda).unwrap();
         assert!(!o.hostile && !o.aware, "the barkeep isn't");
+    }
+
+    #[test]
+    fn sharing_a_place_word_with_a_foe_isnt_taking_their_side() {
+        assert_eq!(side_words("Kiln's men"), vec!["kiln".to_string()]);
+        assert!(side_words("Dock Thug").iter().all(|w| w != "dock"));
+        assert!(side_words("Mill Bandits").iter().all(|w| w != "mill"));
+        let (w, p, here, ..) = tavern();
+        let thug = w.add_entity("npc", "Dock Thug", Some(here), 2).unwrap();
+        let master = w.add_entity("npc", "Dock Master", Some(here), 2).unwrap();
+        let mates = w.add_entity("group", "Thugs of the Quay", Some(here), 2).unwrap();
+        for e in [thug, master, mates] {
+            w.learn("entity", e, "known").unwrap();
+        }
+        w.db.execute("INSERT INTO items (id, name, owner_id, category, equipped) VALUES (42, 'knife', ?1, 'weapons', 1)", params![p]).unwrap();
+        let s = w.scene().unwrap();
+        let i = Intent { actions: vec![Action { kind: "attack".into(), target: Some(local(&s, "Dock Thug")), ..Default::default() }], ..Default::default() };
+        let r = w.resolve_turn(&mut Referee::seeded(2), &s, &i).unwrap();
+        let m = w.body(master).unwrap();
+        assert!(!m.hostile && !m.aware, "the dock master only works there: {:?}", r.lines);
+        assert!(w.body(mates).unwrap().hostile, "the thugs stand with their own: {:?}", r.lines);
     }
 
     #[test]
@@ -3192,7 +3217,14 @@ mod tests {
 
     #[test]
     fn magic_answers_the_feeling_that_fuels_it_and_fear_chokes_it() {
-        let works = |mood: &str| (0..80).filter(|&seed| cast_ember(mood, seed).0.lines[0].contains("it works") || cast_ember(mood, seed).0.lines[0].contains("answers fully")).count();
+        let works = |mood: &str| {
+            (0..80)
+                .filter(|&seed| {
+                    let line = cast_ember(mood, seed).0.lines.swap_remove(0);
+                    line.contains("it works") || line.contains("answers fully")
+                })
+                .count()
+        };
         let (furious, afraid) = (works("furious"), works("afraid"));
         assert!(furious > afraid + 15, "furious {furious}/80, afraid {afraid}/80");
         let (r, ..) = cast_ember("furious", 1);
@@ -3488,5 +3520,14 @@ mod tests {
         let i = Intent { actions: vec![Action { kind: "hire".into(), how: "a deckhand for a silver a day".into(), ..Default::default() }], ..Default::default() };
         let r = w.resolve_turn(&mut Referee::seeded(5), &s, &i).unwrap();
         assert!(!r.lines.iter().any(|l| l.contains("nobody here")), "{:?}", r.lines);
+    }
+
+    #[test]
+    fn asking_a_price_keeps_the_haggle_for_the_purchase() {
+        let (w, _, _, _, oda) = tavern();
+        w.set_meta(&format!("haggle:{oda}"), Degree::Success.as_str()).unwrap();
+        assert_eq!(w.haggled_price(oda, 100, true, false).unwrap(), 90, "the price asked feels the haggle");
+        assert_eq!(w.haggled(oda, 100, true).unwrap(), 90, "and it's still there for the purchase");
+        assert_eq!(w.haggled(oda, 100, true).unwrap(), 100, "once");
     }
 }

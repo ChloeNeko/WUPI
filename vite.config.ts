@@ -17,6 +17,11 @@ export default defineConfig(() => ({
   // There are no static web assets: everything is imported from src/. Kept off so a public/
   // folder can never be copied into dist/ (and so into the installer) by accident.
   publicDir: false as const,
+  build: {
+    // One bundle read from disk by the app, not fetched over a network: splitting it would only
+    // add requests, so its size isn't worth a warning on every build.
+    chunkSizeWarningLimit: 1024,
+  },
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),

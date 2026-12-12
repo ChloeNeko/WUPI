@@ -78,10 +78,6 @@ impl World {
         Ok(matches!(self.weather()?.as_str(), "rain" | "storm" | "fog"))
     }
 
-    fn outdoors(&self, loc: i64) -> Result<bool> {
-        Ok(OUTDOORS.contains(&self.location_kind(loc)?.as_str()))
-    }
-
     /// Moves the weather on if it's due. Returns the line when it changed.
     fn step_weather(&self, referee: &mut Referee) -> Result<Option<String>> {
         let now = self.now()?;
@@ -111,12 +107,9 @@ impl World {
         // switch (Ai::resolve_turn), not here: tied to Events, they never moved with it off.
         lines.extend(self.local_news(here)?);
         let kind = self.location_kind(here)?;
-        if self.outdoors(here)? {
-            if let Some(w) = self.step_weather(referee)? {
-                lines.push(w);
-            }
-        } else {
-            self.step_weather(referee)?;
+        // The weather moves on everywhere; only someone outdoors is told.
+        if let Some(w) = self.step_weather(referee)? && OUTDOORS.contains(&kind.as_str()) {
+            lines.push(w);
         }
         let in_fight = self.danger_lock(here)?;
         let town = self.settlement_of(here)?;
@@ -129,74 +122,68 @@ impl World {
         lines.extend(self.disguise_looks(referee, pid, pname)?);
         let mut big = None;
         // The law, for someone wanted here, out in the open.
-        if big.is_none() && public && !in_fight {
-            if let Some(t) = town {
-                let crime: Option<String> = self
-                    .db
-                    .query_row("SELECT f.summary FROM wanted w JOIN facts f ON f.id = w.fact_id WHERE w.location_id = ?1 AND w.entity_id = ?2 ORDER BY f.juice DESC LIMIT 1", params![t.location_id, pid], |r| r.get(0))
-                    .optional()
+        if big.is_none() && public && !in_fight && let Some(t) = town {
+            let crime: Option<String> = self
+                .db
+                .query_row("SELECT f.summary FROM wanted w JOIN facts f ON f.id = w.fact_id WHERE w.location_id = ?1 AND w.entity_id = ?2 ORDER BY f.juice DESC LIMIT 1", params![t.location_id, pid], |r| r.get(0))
+                .optional()
+                .map_err(err)?;
+            // A good disguise keeps the watch from knowing who they're looking at.
+            let hidden = match self.disguise()? {
+                Some((_, score, _)) => !self.check_once(referee, "ev:law:disguise", 8.0, score)?.degree.succeeded(),
+                None => false,
+            };
+            if let Some(crime) = crime.filter(|_| !hidden) && self.happens_once(referee, "ev:law", chance_over(0.08 + 0.02 * t.size as f64, hours))? {
+                let town_name = self.location_name(t.location_id)?;
+                let watch = self.add_entity("group", &format!("{town_name} Watch"), Some(here), (2 + t.size as i32 / 2).clamp(2, 5))?;
+                self.db
+                    .execute("UPDATE entities SET count = ?2, aware = 1, perception = 6, detail = 'Town guards, come to arrest a wanted criminal.' WHERE id = ?1", params![watch, 2 + t.size as i32])
                     .map_err(err)?;
-                // A good disguise keeps the watch from knowing who they're looking at.
-                let hidden = match self.disguise()? {
-                    Some((_, score, _)) => !self.check_once(referee, "ev:law:disguise", 8.0, score)?.degree.succeeded(),
-                    None => false,
-                };
-                if let Some(crime) = crime.filter(|_| !hidden) {
-                    if self.happens_once(referee, "ev:law", chance_over(0.08 + 0.02 * t.size as f64, hours))? {
-                        let town_name = self.location_name(t.location_id)?;
-                        let watch = self.add_entity("group", &format!("{town_name} Watch"), Some(here), (2 + t.size as i32 / 2).clamp(2, 5))?;
-                        self.db
-                            .execute("UPDATE entities SET count = ?2, aware = 1, perception = 6, detail = 'Town guards, come to arrest a wanted criminal.' WHERE id = ?1", params![watch, 2 + t.size as i32])
-                            .map_err(err)?;
-                        self.learn("entity", watch, "noticed")?;
-                        big = Some(format!("Guards of the {town_name} watch come into view, and they're looking for {pname}: {}", crime.trim_end_matches('.')));
-                    }
-                }
+                self.learn("entity", watch, "noticed")?;
+                big = Some(format!("Guards of the {town_name} watch come into view, and they're looking for {pname}: {}", crime.trim_end_matches('.')));
             }
         }
         // Someone who hates the player, or means to find them, and is in town.
-        if big.is_none() && !sleeping.eq("sleep") {
-            if let Some(t) = town {
-                let near: Vec<(i64, String, i32, i32, i32, String)> = {
-                    let mut stmt = self
-                        .db
-                        .prepare(
-                            "SELECT e.id, e.name, m.trust, m.affection, m.fear, m.intent FROM entities e JOIN npc_minds m ON m.entity_id = e.id
+        if big.is_none() && !sleeping.eq("sleep") && let Some(t) = town {
+            let near: Vec<(i64, String, i32, i32, i32, String, i64)> = {
+                let mut stmt = self
+                    .db
+                    .prepare(
+                        "SELECT e.id, e.name, m.trust, m.affection, m.fear, m.intent, e.location_id FROM entities e JOIN npc_minds m ON m.entity_id = e.id
                              WHERE e.alive = 1 AND e.kind = 'npc' AND e.location_id IS NOT NULL AND e.location_id <> ?1
                              AND e.id NOT IN (SELECT entity_id FROM party) AND e.id NOT IN (SELECT agent_id FROM errands WHERE status = 'out')
                              AND e.id NOT IN (SELECT worker_id FROM jobs WHERE status = 'active' AND holding_id IS NOT NULL)",
-                        )
-                        .map_err(err)?;
-                    let rows = stmt.query_map(params![here], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).map_err(err)?;
-                    rows.collect::<std::result::Result<_, _>>().map_err(err)?
-                };
-                let first = pname.split_whitespace().next().unwrap_or(pname).to_lowercase();
-                for (id, name, trust, affection, fear, intent) in near {
-                    let Some(at) = self.entity_location(id)? else { continue };
-                    if self.settlement_of(at)?.map(|s| s.location_id) != Some(t.location_id) {
-                        continue;
-                    }
-                    let about_player = words::mentions(&intent, &first) || words::mentions(&intent, "the player");
-                    let hates = trust <= -6 && affection <= -5 && fear <= 4;
-                    // Coming to hurt the player takes both: an intent that says so (not "would never
-                    // hurt her") and real ill will. Words alone never make a friend an enemy.
-                    let violent = about_player && words::affirms(&intent, &VIOLENT) && (trust <= -3 || affection <= -3);
-                    let seeking = about_player && words::affirms(&intent, &SEEKING);
-                    let p = if hates || violent { 0.05 } else if seeking { 0.15 } else { continue };
-                    if !self.happens_once(referee, &format!("ev:seek:{id}"), chance_over(p, hours))? {
-                        continue;
-                    }
-                    self.move_entity(id, here)?;
-                    self.learn("entity", id, "known")?;
-                    if hates || violent {
-                        self.db.execute("UPDATE entities SET aware = 1, hostile = ?2 WHERE id = ?1", params![id, violent]).map_err(err)?;
-                        big = Some(format!("{name} turns up here, and has clearly come looking for {pname}."));
-                    } else {
-                        self.db.execute("UPDATE entities SET aware = 1 WHERE id = ?1", params![id]).map_err(err)?;
-                        big = Some(format!("{name} arrives, looking for {pname}."));
-                    }
-                    break;
+                    )
+                    .map_err(err)?;
+                let rows = stmt.query_map(params![here], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))).map_err(err)?;
+                rows.collect::<std::result::Result<_, _>>().map_err(err)?
+            };
+            let first = pname.split_whitespace().next().unwrap_or(pname).to_lowercase();
+            for (id, name, trust, affection, fear, intent, at) in near {
+                let about_player = words::mentions(&intent, &first) || words::mentions(&intent, "the player");
+                let hates = trust <= -6 && affection <= -5 && fear <= 4;
+                // Coming to hurt the player takes both: an intent that says so (not "would never
+                // hurt her") and real ill will. Words alone never make a friend an enemy.
+                let violent = about_player && words::affirms(&intent, &VIOLENT) && (trust <= -3 || affection <= -3);
+                let seeking = about_player && words::affirms(&intent, &SEEKING);
+                let p = if hates || violent { 0.05 } else if seeking { 0.15 } else { continue };
+                // Only now, for the few with a reason to come, where in the world they are.
+                if self.settlement_of(at)?.map(|s| s.location_id) != Some(t.location_id) {
+                    continue;
                 }
+                if !self.happens_once(referee, &format!("ev:seek:{id}"), chance_over(p, hours))? {
+                    continue;
+                }
+                self.move_entity(id, here)?;
+                self.learn("entity", id, "known")?;
+                if hates || violent {
+                    self.db.execute("UPDATE entities SET aware = 1, hostile = ?2 WHERE id = ?1", params![id, violent]).map_err(err)?;
+                    big = Some(format!("{name} turns up here, and has clearly come looking for {pname}."));
+                } else {
+                    self.db.execute("UPDATE entities SET aware = 1 WHERE id = ?1", params![id]).map_err(err)?;
+                    big = Some(format!("{name} arrives, looking for {pname}."));
+                }
+                break;
             }
         }
         // Payback, from a faction whose people the player killed or beat, once its own know.
@@ -260,63 +247,54 @@ impl World {
                     all.into_iter().filter(|r| !in_town || r.3 == "creature" || r.4).map(|r| (r.0, r.1, r.2)).collect()
                 };
                 let per_hour = 0.02 * danger as f64 * if sleeping.is_empty() { 1.0 } else { 2.0 };
-                if let Some((id, name, from)) = roamers.first().cloned() {
-                    if self.happens_once(referee, "ev:wander", chance_over(per_hour, hours))? {
-                        self.move_entity(id, here)?;
-                        self.db.execute("UPDATE entities SET aware = 1 WHERE id = ?1", params![id]).map_err(err)?;
-                        self.learn("entity", id, "noticed")?;
-                        big = Some(if sleeping == "sleep" {
-                            format!("{pname} wakes to {name} coming in from {from}.")
-                        } else {
-                            format!("{name} comes in from {from}.")
-                        });
-                    }
+                if let Some((id, name, from)) = roamers.first().cloned() && self.happens_once(referee, "ev:wander", chance_over(per_hour, hours))? {
+                    self.move_entity(id, here)?;
+                    self.db.execute("UPDATE entities SET aware = 1 WHERE id = ?1", params![id]).map_err(err)?;
+                    self.learn("entity", id, "noticed")?;
+                    big = Some(if sleeping == "sleep" {
+                        format!("{pname} wakes to {name} coming in from {from}.")
+                    } else {
+                        format!("{name} comes in from {from}.")
+                    });
                 }
             }
         }
         // Pickpockets in crowded towns.
-        if big.is_none() && public && !in_fight {
-            if let Some(t) = town {
-                if t.size >= 2 && !sleeping.eq("sleep") {
-                    let unrest: i32 = self.db.query_row("SELECT unrest FROM settlements WHERE location_id = ?1", params![t.location_id], |r| r.get(0)).map_err(err)?;
-                    let per_hour = 0.02 * (1.0 + unrest as f64 / 5.0) * (2.0 - t.wealth as f64 / 3.0).max(0.5);
-                    if self.happens_once(referee, "ev:pickpocket", chance_over(per_hour, hours))? {
-                        let purse = self.purse(pid)?;
-                        let have = self.balance(purse)?;
-                        if have > 0 {
-                            let eye = self.eye(pid)? + super::growth::rank_bonus(self.skill_rank(pid, "perception")?);
-                            let c = self.check_once(referee, "ev:pickpocket:check", 9.0, eye)?;
-                            if c.degree.succeeded() {
-                                // Nobody notices. The purse is just lighter.
-                                let take = ((have as f64) * (0.1 + 0.2 * referee.unit())).round().max(1.0) as i64;
-                                self.transfer(purse, super::economy::WORLD_ACCOUNT, take.min(have), "pickpocketed")?;
-                                self.log_event("pickpocketed", Some(here), serde_json::json!({ "amount": take }))?;
-                            } else {
-                                let thief = self.add_entity("npc", "Pickpocket", Some(here), 2)?;
-                                self.db
-                                    .execute("UPDATE entities SET aware = 1, stealth = 3, detail = 'A street thief, caught with a hand in a purse.' WHERE id = ?1", params![thief])
-                                    .map_err(err)?;
-                                self.learn("entity", thief, "noticed")?;
-                                big = Some(format!("Someone's hand is in {pname}'s coin purse: a pickpocket, caught in the act and already pulling away."));
-                            }
-                        }
+        if big.is_none() && public && !in_fight && let Some(t) = town && t.size >= 2 && !sleeping.eq("sleep") {
+            let unrest: i32 = self.db.query_row("SELECT unrest FROM settlements WHERE location_id = ?1", params![t.location_id], |r| r.get(0)).map_err(err)?;
+            let per_hour = 0.02 * (1.0 + unrest as f64 / 5.0) * (2.0 - t.wealth as f64 / 3.0).max(0.5);
+            if self.happens_once(referee, "ev:pickpocket", chance_over(per_hour, hours))? {
+                let purse = self.purse(pid)?;
+                let have = self.balance(purse)?;
+                if have > 0 {
+                    let eye = self.eye(pid)? + super::growth::rank_bonus(self.skill_rank(pid, "perception")?);
+                    let c = self.check_once(referee, "ev:pickpocket:check", 9.0, eye)?;
+                    if c.degree.succeeded() {
+                        // Nobody notices. The purse is just lighter.
+                        let take = ((have as f64) * (0.1 + 0.2 * referee.unit())).round().max(1.0) as i64;
+                        self.transfer(purse, super::economy::WORLD_ACCOUNT, take.min(have), "pickpocketed")?;
+                        self.log_event("pickpocketed", Some(here), serde_json::json!({ "amount": take }))?;
+                    } else {
+                        let thief = self.add_entity("npc", "Pickpocket", Some(here), 2)?;
+                        self.db
+                            .execute("UPDATE entities SET aware = 1, stealth = 3, detail = 'A street thief, caught with a hand in a purse.' WHERE id = ?1", params![thief])
+                            .map_err(err)?;
+                        self.learn("entity", thief, "noticed")?;
+                        big = Some(format!("Someone's hand is in {pname}'s coin purse: a pickpocket, caught in the act and already pulling away."));
                     }
                 }
             }
         }
         // Angry towns boil over.
-        if big.is_none() && public {
-            if let Some(t) = town {
-                let (unrest, prosperity): (i32, f64) = self.db.query_row("SELECT unrest, prosperity FROM settlements WHERE location_id = ?1", params![t.location_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
-                if unrest >= 7 && self.happens_once(referee, "ev:unrest", chance_over(0.04, hours))? {
-                    let crushing: bool = self.db.query_row("SELECT COUNT(*) > 0 FROM holdings WHERE location_id = ?1 AND kind = 'settlement' AND policy IN ('high', 'crushing')", params![t.location_id], |r| r.get(0)).map_err(err)?;
-                    let why = if crushing { "the taxes" } else if prosperity < 0.9 { "the price of bread" } else { "the people who run the town" };
-                    big = Some(format!("An angry crowd is gathering nearby, shouting about {why}."));
-                }
+        if big.is_none() && public && let Some(t) = town {
+            let (unrest, prosperity): (i32, f64) = self.db.query_row("SELECT unrest, prosperity FROM settlements WHERE location_id = ?1", params![t.location_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+            if unrest >= 7 && self.happens_once(referee, "ev:unrest", chance_over(0.04, hours))? {
+                let crushing: bool = self.db.query_row("SELECT COUNT(*) > 0 FROM holdings WHERE location_id = ?1 AND kind = 'settlement' AND policy IN ('high', 'crushing')", params![t.location_id], |r| r.get(0)).map_err(err)?;
+                let why = if crushing { "the taxes" } else if prosperity < 0.9 { "the price of bread" } else { "the people who run the town" };
+                big = Some(format!("An angry crowd is gathering nearby, shouting about {why}."));
             }
         }
         lines.extend(big);
-        let _ = clock::DAY;
         Ok((!lines.is_empty()).then(|| format!("<event>\n{}\n</event>", lines.join("\n"))))
     }
 }
@@ -363,11 +341,9 @@ mod tests {
         for i in 0..20 {
             w.set_turn(&format!("t{i}"), "").unwrap();
             w.advance(3 * HOUR).unwrap();
-            if let Some(e) = w.turn_events(&mut Referee::seeded(i), p, "Wren").unwrap() {
-                if e.contains("watch come into view") {
-                    came = true;
-                    break;
-                }
+            if let Some(e) = w.turn_events(&mut Referee::seeded(i), p, "Wren").unwrap() && e.contains("watch come into view") {
+                came = true;
+                break;
             }
         }
         assert!(came);

@@ -69,7 +69,18 @@ impl Setup {
         }
         let tmp = f.with_extension("tmp");
         fs::write(&tmp, serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, &f).map_err(|e| e.to_string())
+        fs::rename(&tmp, &f).map_err(|e| e.to_string())?;
+        let shown = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "none".into());
+        crate::logs::line(&format!(
+            "[setup] saved: mode {}, engine {}, storyteller {}, memory {}, setup {}, tour {}",
+            if self.mode.is_empty() { "local" } else { &self.mode },
+            shown(&self.engine),
+            shown(&self.narrator),
+            shown(&self.embed),
+            if self.done { "done" } else { "not done" },
+            if self.tour { "done" } else { "not done" }
+        ));
+        Ok(())
     }
 
     pub fn online_only(&self) -> bool {
@@ -143,16 +154,44 @@ pub struct Progress {
     pub total: u64,
 }
 
+/// How long a download may go without a single byte before it counts as stalled.
+const STALL: Duration = Duration::from_secs(60);
+
 /// One file, with progress, picking up a `.part` left by an earlier try. The finished file is
-/// only put in place once all of it has arrived.
+/// only put in place once all of it has arrived. Everything about it goes in the session log.
 async fn fetch(http: &reqwest::Client, url: &str, to: &Path, part: usize, parts: usize, on: &Channel<Progress>) -> Result<(), String> {
-    let partial = to.with_extension(format!("{}.part", to.extension().and_then(|e| e.to_str()).unwrap_or("")));
-    let have = fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
-    let mut req = http.get(url).header("User-Agent", "WUPI");
-    if have > 0 {
-        req = req.header("Range", format!("bytes={have}-"));
+    let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let started = Instant::now();
+    let r = fetch_into(http, url, to, part, parts, on).await;
+    let secs = started.elapsed().as_secs_f64();
+    match &r {
+        Ok(bytes) => crate::logs::line(&format!("[download] {name}: done, {:.1} MB in {secs:.0} s ({:.1} MB/s)", *bytes as f64 / 1e6, *bytes as f64 / 1e6 / secs.max(0.001))),
+        Err(e) => crate::logs::line(&format!("[download] {name}: stopped after {secs:.0} s: {e}")),
     }
-    let r = req.send().await.map_err(|e| format!("couldn't reach the download: {e}"))?;
+    r.map(|_| ())
+}
+
+/// The download itself. Returns how many bytes arrived this time.
+async fn fetch_into(http: &reqwest::Client, url: &str, to: &Path, part: usize, parts: usize, on: &Channel<Progress>) -> Result<u64, String> {
+    let partial = to.with_extension(format!("{}.part", to.extension().and_then(|e| e.to_str()).unwrap_or("")));
+    let mut have = fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+    let r = loop {
+        let mut req = http.get(url).header("User-Agent", "WUPI");
+        if have > 0 {
+            req = req.header("Range", format!("bytes={have}-"));
+        }
+        crate::logs::line(&format!("[download] {url} to {}{}", to.display(), if have > 0 { format!(", picking up at {have} bytes") } else { String::new() }));
+        let r = req.send().await.map_err(|e| format!("couldn't reach the download: {e}"))?;
+        // 416: the `.part` already holds the whole file (or more than the file now is). Starting
+        // over is the only way forward; asking for the same range again would fail forever.
+        if r.status().as_u16() == 416 && have > 0 {
+            crate::logs::line("[download] the server refused the range of the part already fetched; starting over");
+            fs::remove_file(&partial).map_err(|e| format!("couldn't clear the old part of the download: {e}"))?;
+            have = 0;
+            continue;
+        }
+        break r;
+    };
     let status = r.status();
     if !status.is_success() {
         return Err(match status.as_u16() {
@@ -165,19 +204,36 @@ async fn fetch(http: &reqwest::Client, url: &str, to: &Path, part: usize, parts:
     let resumed = status.as_u16() == 206 && have > 0;
     let mut done = if resumed { have } else { 0 };
     let total = r.content_length().map(|n| n + done).unwrap_or(0);
-    let mut out = if resumed {
+    let file = if resumed {
         OpenOptions::new().append(true).open(&partial)
     } else {
         File::create(&partial)
     }
     .map_err(|e| format!("couldn't write the download: {e}"))?;
+    // Written a megabyte at a time rather than once per network chunk.
+    let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
     let mut stream = r.bytes_stream();
     let mut told = Instant::now() - Duration::from_secs(1);
-    while let Some(chunk) = stream.next().await {
+    let mut quiet = Duration::ZERO;
+    let arrived_from = done;
+    loop {
         if CANCEL.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
-        let chunk = chunk.map_err(|e| format!("the download broke off: {e}"))?;
+        // A second at a time, so Cancel works and a stalled connection ends even while no bytes
+        // arrive. Waiting on the stream again loses nothing.
+        let chunk = match tokio::time::timeout(Duration::from_secs(1), stream.next()).await {
+            Ok(Some(chunk)) => chunk.map_err(|e| format!("the download broke off: {e}"))?,
+            Ok(None) => break,
+            Err(_) => {
+                quiet += Duration::from_secs(1);
+                if quiet >= STALL {
+                    return Err("the download stalled; try again to pick up where it stopped".into());
+                }
+                continue;
+            }
+        };
+        quiet = Duration::ZERO;
         out.write_all(&chunk).map_err(|e| format!("couldn't write the download (is the disk full?): {e}"))?;
         done += chunk.len() as u64;
         if told.elapsed() >= Duration::from_millis(200) {
@@ -185,13 +241,14 @@ async fn fetch(http: &reqwest::Client, url: &str, to: &Path, part: usize, parts:
             let _ = on.send(Progress { stage: "download".into(), part, parts, done, total });
         }
     }
-    out.flush().map_err(|e| e.to_string())?;
+    out.flush().map_err(|e| format!("couldn't write the download (is the disk full?): {e}"))?;
     drop(out);
     if total > 0 && done < total {
         return Err("the download broke off; try again to pick up where it stopped".into());
     }
     let _ = on.send(Progress { stage: "download".into(), part, parts, done, total: total.max(done) });
-    fs::rename(&partial, to).map_err(|e| e.to_string())
+    fs::rename(&partial, to).map_err(|e| format!("couldn't put the finished download in place: {e}"))?;
+    Ok(done - arrived_from)
 }
 
 /// Unpacks a zip into a folder, flat or not, as it was made.
@@ -271,9 +328,10 @@ pub struct Status {
     pub error: Option<String>,
 }
 
-/// What's set up, and whether the AI is running on it.
+/// What's set up, and whether the AI is running on it. Async (off the window's thread): it reads
+/// files, and the setup asks for it every second and a half.
 #[tauri::command]
-pub fn setup_status(app: AppHandle) -> Status {
+pub async fn setup_status(app: AppHandle) -> Status {
     let s = Setup::load(&app);
     let folder = crate::ai::engine::Paths::find_root(app.path().resource_dir().ok());
     // What actually runs: the setup's choice, else the WUPI folder's own files.
@@ -325,22 +383,31 @@ pub async fn setup_engine(app: AppHandle, backend: String, on: Channel<Progress>
     // A fresh folder, so files from an older build never mix in. The engine running from it (a
     // re-download) is stopped first: Windows won't delete files a running program holds.
     let _ = on.send(Progress { stage: "unpack".into(), part: parts, parts, done: 0, total: 0 });
-    if let Some(state) = app.try_state::<crate::ai::AiState>() {
-        if let Ok(a) = state.get() {
-            if a.runs_from(&dir) {
-                let _ = state.replace(Err("WUPI's engine is being replaced".into()));
-                a.shutdown().await;
-            }
-        }
+    if let Some(state) = app.try_state::<crate::ai::AiState>() && let Ok(a) = state.get() && a.runs_from(&dir) {
+        let _ = state.replace(Err("WUPI's engine is being replaced".into()));
+        a.shutdown().await;
     }
     let unpack_dir = dir.clone();
     let server = tauri::async_runtime::spawn_blocking(move || -> Result<PathBuf, String> {
         if unpack_dir.exists() {
-            fs::remove_dir_all(&unpack_dir).map_err(|e| format!("couldn't clear the old engine (is WUPI's engine still running?): {e}"))?;
+            // Windows can hold a stopped program's files (or a virus scan a fresh one's) for a
+            // moment longer: a few tries before giving up.
+            let mut tries = 0;
+            while let Err(e) = fs::remove_dir_all(&unpack_dir).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
+                tries += 1;
+                if tries == 5 {
+                    return Err(format!("couldn't clear the old engine (is WUPI's engine still running?): {e}"));
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
         }
         fs::create_dir_all(&unpack_dir).map_err(|e| e.to_string())?;
         for z in &zips {
-            unzip(z, &unpack_dir)?;
+            if let Err(e) = unzip(z, &unpack_dir) {
+                // A damaged zip would be found and reused on every try: the next one fetches it again.
+                let _ = fs::remove_file(z);
+                return Err(e);
+            }
         }
         let server = find_server(&unpack_dir).ok_or("the engine download has no llama-server.exe")?;
         // Only the server is ever run; llama.cpp's other tools aren't needed.
@@ -508,7 +575,7 @@ pub struct System {
 
 /// The graphics card, processor, memory and free disk space, so the setup can suggest how to run.
 #[tauri::command]
-pub fn setup_system() -> System {
+pub async fn setup_system() -> System {
     let dir = crate::folder::root();
     let gpu = machine::gpus().into_iter().max_by_key(|g| g.vram);
     let backend = match &gpu {
@@ -573,7 +640,7 @@ mod machine {
 
     fn text(key: &str, name: &str) -> Option<String> {
         let b = value(key, name)?;
-        let w: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+        let w: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
         Some(String::from_utf16_lossy(&w).trim().to_string()).filter(|s| !s.is_empty())
     }
 

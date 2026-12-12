@@ -119,6 +119,8 @@ CREATE TABLE IF NOT EXISTS facts (
     juice        INTEGER NOT NULL DEFAULT 1,   -- 1 dull .. 5 the talk of the town
     crime        INTEGER NOT NULL DEFAULT 0
 );
+-- What the player did (payback, the Developer's deeds) is looked up every turn.
+CREATE INDEX IF NOT EXISTS facts_actor ON facts(actor_id);
 CREATE TABLE IF NOT EXISTS beliefs (
     entity_id    INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
     fact_id      INTEGER NOT NULL REFERENCES facts(id) ON DELETE CASCADE,
@@ -129,6 +131,8 @@ CREATE TABLE IF NOT EXISTS beliefs (
     acted        TEXT NOT NULL DEFAULT '',     -- kept, told, reported, spread, blackmail
     PRIMARY KEY (entity_id, fact_id)
 );
+-- Who knows a given fact (payback looks for the victim's own people among them).
+CREATE INDEX IF NOT EXISTS beliefs_fact ON beliefs(fact_id);
 /* What a whole town has heard, as a share of it. */
 CREATE TABLE IF NOT EXISTS hearsay (
     location_id  INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,

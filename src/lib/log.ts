@@ -2,7 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 
 /**
  * The frontend's side of the session log (src-tauri/src/logs.rs): anything written here lands in
- * session.log next to what the engine and the AI did at that moment.
+ * this run's log in the WUPI folder's Logs, next to what the engine and the AI did at that moment.
  */
 export function log(level: "info" | "warn" | "error", message: string) {
   if (isTauri()) void invoke("app_log", { level, message }).catch(() => {});

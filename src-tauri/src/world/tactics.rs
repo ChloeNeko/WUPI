@@ -108,22 +108,14 @@ impl World {
         };
         let planned = self.plan_of(foe)?.and_then(|p| p.ability);
         // Hurt: heal if they can.
-        if health < 45 {
-            if let Some(h) = abilities.iter().find(|a| a.2 == "heal") {
-                if self.happens_once(referee, &format!("{key}:heal"), 0.7)? {
-                    return Ok(Some((h.1.clone(), h.2.clone(), strength(&h.3))));
-                }
-            }
+        if health < 45 && let Some(h) = abilities.iter().find(|a| a.2 == "heal") && self.happens_once(referee, &format!("{key}:heal"), 0.7)? {
+            return Ok(Some((h.1.clone(), h.2.clone(), strength(&h.3))));
         }
-        if let Some(a) = planned.and_then(|p| abilities.iter().find(|a| a.0 == p)) {
-            if self.happens_once(referee, &format!("{key}:plan"), 0.7)? {
-                return Ok(Some((a.1.clone(), a.2.clone(), strength(&a.3))));
-            }
+        if let Some(a) = planned.and_then(|p| abilities.iter().find(|a| a.0 == p)) && self.happens_once(referee, &format!("{key}:plan"), 0.7)? {
+            return Ok(Some((a.1.clone(), a.2.clone(), strength(&a.3))));
         }
-        if let Some(a) = abilities.iter().find(|a| a.2 == "attack") {
-            if self.happens_once(referee, &format!("{key}:use"), 0.4)? {
-                return Ok(Some((a.1.clone(), a.2.clone(), strength(&a.3))));
-            }
+        if let Some(a) = abilities.iter().find(|a| a.2 == "attack") && self.happens_once(referee, &format!("{key}:use"), 0.4)? {
+            return Ok(Some((a.1.clone(), a.2.clone(), strength(&a.3))));
         }
         Ok(None)
     }

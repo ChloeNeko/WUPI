@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use super::clock;
 use super::fog::{KNOWN, NOTICED};
-use super::minds::attitude_word;
+use super::minds::{attitude_word, tidy};
 use super::threads::{ThreadIn, KINDS as THREAD_KINDS, STATUSES as THREAD_STATUSES};
 use super::{err, Result, World};
 
@@ -39,20 +39,6 @@ fn value_of(scale: &[(&'static str, i32)], w: &str) -> Option<i32> {
     scale.iter().find(|s| s.0 == w).map(|s| s.1)
 }
 
-/// Trims, swaps banned dashes for commas and cuts at a word boundary.
-fn tidy(s: &str, max: usize) -> String {
-    let full = s.trim().replace(['\u{2014}', '\u{2013}'], ", ");
-    if full.chars().count() <= max {
-        return full;
-    }
-    let cut: String = full.chars().take(max).collect();
-    let cut = match cut.rfind(' ') {
-        Some(i) if i > 0 => &cut[..i],
-        _ => cut.as_str(),
-    };
-    cut.trim_end_matches([',', ';', ':', ' ']).trim().to_string()
-}
-
 fn goals_of(json_text: &str) -> Vec<(String, String)> {
     let v: Value = serde_json::from_str(json_text).unwrap_or(json!([]));
     v.as_array()
@@ -71,10 +57,6 @@ fn goals_of(json_text: &str) -> Vec<(String, String)> {
 /// One field of a patch, when it's there.
 fn text(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(Value::as_str).map(str::to_string)
-}
-
-fn coins(w: &World) -> Result<Vec<(String, i64)>> {
-    Ok(w.meta("currency")?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]))
 }
 
 impl World {
@@ -174,8 +156,8 @@ impl World {
         };
         let like = format!("%{}%", search.trim().to_lowercase());
         let sql = format!(
-            "SELECT e.id, e.name, e.kind, e.alive, e.hostile, e.location_id, m.attitude, COALESCE(m.personality, '') <> ''
-             FROM entities e LEFT JOIN npc_minds m ON m.entity_id = e.id
+            "SELECT e.id, e.name, e.kind, e.alive, e.hostile, l.name, m.attitude, COALESCE(m.personality, '') <> ''
+             FROM entities e LEFT JOIN npc_minds m ON m.entity_id = e.id LEFT JOIN locations l ON l.id = e.location_id
              WHERE e.kind != 'player' AND {filter} AND (?1 = '%%' OR lower(e.name) LIKE ?1 OR lower(e.detail) LIKE ?1)
              ORDER BY e.alive DESC, (m.personality IS NOT NULL AND m.personality <> '') DESC, e.id LIMIT 40"
         );
@@ -188,7 +170,7 @@ impl World {
                     r.get::<_, String>(2)?,
                     r.get::<_, bool>(3)?,
                     r.get::<_, bool>(4)?,
-                    r.get::<_, Option<i64>>(5)?,
+                    r.get::<_, Option<String>>(5)?,
                     r.get::<_, Option<String>>(6)?,
                     r.get::<_, bool>(7)?,
                 ))
@@ -196,13 +178,13 @@ impl World {
             .map_err(err)?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, name, kind, alive, hostile, loc, attitude, minded) = row.map_err(err)?;
+            let (id, name, kind, alive, hostile, place, attitude, minded) = row.map_err(err)?;
             out.push(json!({
                 "person": id,
                 "name": name,
                 "kind": kind,
                 "alive": alive,
-                "where": self.place_of(loc)?,
+                "where": place,
                 "attitude": attitude.unwrap_or_else(|| if hostile { "hostile".into() } else { "neutral".into() }),
                 "has_mind": minded,
             }));
@@ -313,7 +295,7 @@ impl World {
         }
         let mind_keys = ["personality", "goals", "doing", "feels", "intends", "remember", "trust", "affection", "fear", "honesty", "greed"];
         let touches_mind = mind_keys.iter().any(|k| given(k));
-        if touches_mind && !had_mind && text(args, "personality").map_or(true, |p| p.trim().is_empty()) {
+        if touches_mind && !had_mind && text(args, "personality").is_none_or(|p| p.trim().is_empty()) {
             return Err(format!("{} has no mind yet: give them a personality too", before["name"].as_str().unwrap_or("they")));
         }
 
@@ -579,7 +561,7 @@ impl World {
     }
 
     pub fn coin_names(&self) -> Result<Vec<String>> {
-        Ok(coins(self)?.into_iter().map(|c| c.0).collect())
+        Ok(self.coins()?.into_iter().map(|c| c.0).collect())
     }
 
     /// Gives the player character coins from nowhere, or takes them away, through the ledger.
@@ -587,7 +569,7 @@ impl World {
     pub fn wupi_money(&self, give: bool, amount: i64, coin: &str) -> Result<String> {
         let p = self.the_player()?;
         let want = coin.trim().to_lowercase();
-        let value = coins(self)?
+        let value = self.coins()?
             .into_iter()
             .find(|(n, _)| n.to_lowercase().trim_end_matches('s') == want.trim_end_matches('s'))
             .map(|c| c.1)

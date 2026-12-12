@@ -115,10 +115,8 @@ impl World {
 
     /// Takes someone on for pay to travel with the player (a guard, a guide, a porter).
     pub fn hire_member(&self, referee: &mut Referee, key: &str, pid: i64, pname: &str, who: &Body, here: i64, task: &str) -> Result<String> {
-        if let Some(m) = self.member(who.id)? {
-            if m.role == "hireling" {
-                return Ok(format!("{} already works for {pname}.", who.name));
-            }
+        if let Some(m) = self.member(who.id)? && m.role == "hireling" {
+            return Ok(format!("{} already works for {pname}.", who.name));
         }
         if self.member(who.id)?.is_none() && self.party()?.len() >= PARTY_MAX {
             return Ok(format!("{pname} wants to hire {}, but already has as many people as anyone could lead.", who.name));
@@ -242,11 +240,12 @@ impl World {
     /// player went for, if they're still standing). Lines for the outcome.
     pub fn party_fights(&self, referee: &mut Referee, pid: i64, pname: &str, focus: Option<i64>, here: i64) -> Result<Vec<String>> {
         let mut lines = Vec::new();
-        let foes: Vec<Body> = self.others_here(here, pid)?.into_iter().filter(|b| b.hostile && b.aware).collect();
+        let present = self.others_here(here, pid)?;
+        let others: Vec<i64> = present.iter().map(|b| b.id).collect();
+        let foes: Vec<Body> = present.into_iter().filter(|b| b.hostile && b.aware).collect();
         if foes.is_empty() {
             return Ok(lines);
         }
-        let others: Vec<i64> = self.others_here(here, pid)?.iter().map(|b| b.id).collect();
         for m in self.party_with()? {
             let me = self.body(m.id)?;
             if me.health <= 5 || self.entity_location(m.id)? != Some(here) {

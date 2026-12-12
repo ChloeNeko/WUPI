@@ -164,18 +164,23 @@ impl World {
         }
         let day = self.now()? / DAY;
         let rank = self.skill_rank(id, skill)?;
-        let (practice, last_day, field, trained): (f64, i64, f64, f64) = self
+        let row: Option<(f64, i64, f64, f64)> = self
             .db
             .query_row("SELECT practice, practice_day, field_today, trained_today FROM skills WHERE entity_id = ?1 AND skill = ?2", params![id, skill], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })
             .optional()
-            .map_err(err)?
-            .unwrap_or((0.0, day, 0.0, 0.0));
+            .map_err(err)?;
+        let existed = row.is_some();
+        let (practice, last_day, field, trained) = row.unwrap_or((0.0, day, 0.0, 0.0));
         let (field, trained) = if last_day == day { (field, trained) } else { (0.0, 0.0) };
         let room = if training { TRAINING_PER_DAY - trained } else { FIELD_PER_DAY - field };
         let got = gain.min(room.max(0.0));
         if got <= 0.0 || rank >= ceiling.min(5) {
+            // Already marked today: writing it again would change nothing.
+            if existed && last_day == day {
+                return Ok(None);
+            }
             // Still mark the day, so the cap is per day.
             self.db
                 .execute(

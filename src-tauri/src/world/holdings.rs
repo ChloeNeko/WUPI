@@ -87,28 +87,26 @@ fn has_any(words: &str, list: &[&str]) -> bool {
     super::words::any(words, list)
 }
 
-/// An amount of money in words ("50 gold", "3 silver and 20 copper"), in base units, using the
-/// story's coins. None when the words name no amount.
-/// "a", "three", "twenty", "a hundred": how people say amounts.
+/// A number as people say it ("a", "three", "a dozen", "a hundred") or written as digits.
 pub(crate) fn number_word(w: &str) -> Option<i64> {
-    const WORDS: [(&str, i64); 24] = [
+    const WORDS: [(&str, i64); 25] = [
         ("a", 1), ("an", 1), ("one", 1), ("two", 2), ("three", 3), ("four", 4), ("five", 5), ("six", 6), ("seven", 7), ("eight", 8),
-        ("nine", 9), ("ten", 10), ("eleven", 11), ("twelve", 12), ("dozen", 12), ("fifteen", 15), ("twenty", 20), ("thirty", 30),
+        ("nine", 9), ("ten", 10), ("eleven", 11), ("twelve", 12), ("dozen", 12), ("fourteen", 14), ("fifteen", 15), ("twenty", 20), ("thirty", 30),
         ("forty", 40), ("fifty", 50), ("hundred", 100), ("thousand", 1000), ("couple", 2), ("few", 3),
     ];
-    WORDS.iter().find(|(k, _)| *k == w).map(|(_, v)| *v)
+    WORDS.iter().find(|(k, _)| *k == w).map(|(_, v)| *v).or_else(|| w.parse().ok())
 }
 
+/// An amount of money in words ("50 gold", "3 silver and 20 copper"), in base units, using the
+/// story's coins. None when the words name no amount.
 pub fn parse_money(words: &str, coins: &[(String, i64)]) -> Option<i64> {
     let w = words.to_lowercase();
     let tokens: Vec<&str> = w.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).collect();
     let mut total = 0;
     for i in 1..tokens.len() {
         let name = tokens[i].trim_end_matches('s');
-        if let Some((_, v)) = coins.iter().find(|(n, _)| n.to_lowercase().trim_end_matches('s') == name) {
-            if let Some(n) = tokens[i - 1].parse::<i64>().ok().or_else(|| number_word(tokens[i - 1])) {
-                total += n * v;
-            }
+        if let Some((_, v)) = coins.iter().find(|(n, _)| n.to_lowercase().trim_end_matches('s') == name) && let Some(n) = number_word(tokens[i - 1]) {
+            total += n * v;
         }
     }
     (total > 0).then_some(total)
@@ -116,7 +114,6 @@ pub fn parse_money(words: &str, coins: &[(String, i64)]) -> Option<i64> {
 
 #[derive(Clone, Debug)]
 struct Holding {
-    id: i64,
     kind: String,
     name: String,
     location: Option<i64>,
@@ -139,27 +136,26 @@ impl World {
     fn holding(&self, id: i64) -> Result<Holding> {
         self.db
             .query_row(
-                "SELECT id, kind, name, location_id, owner_id, COALESCE(account_id, 0), value, condition, level, policy, reputation, updated_at, tenant_id, rent, recent, income, upkeep FROM holdings WHERE id = ?1",
+                "SELECT kind, name, location_id, owner_id, COALESCE(account_id, 0), value, condition, level, policy, reputation, updated_at, tenant_id, rent, recent, income, upkeep FROM holdings WHERE id = ?1",
                 params![id],
                 |r| {
                     Ok(Holding {
-                        id: r.get(0)?,
-                        kind: r.get(1)?,
-                        name: r.get(2)?,
-                        location: r.get(3)?,
-                        owner: r.get(4)?,
-                        account: r.get(5)?,
-                        value: r.get(6)?,
-                        condition: r.get(7)?,
-                        level: r.get(8)?,
-                        policy: r.get(9)?,
-                        reputation: r.get(10)?,
-                        updated_at: r.get(11)?,
-                        tenant: r.get(12)?,
-                        rent: r.get(13)?,
-                        recent: serde_json::from_str(&r.get::<_, String>(14)?).unwrap_or(json!({})),
-                        income: r.get(15)?,
-                        upkeep: r.get(16)?,
+                        kind: r.get(0)?,
+                        name: r.get(1)?,
+                        location: r.get(2)?,
+                        owner: r.get(3)?,
+                        account: r.get(4)?,
+                        value: r.get(5)?,
+                        condition: r.get(6)?,
+                        level: r.get(7)?,
+                        policy: r.get(8)?,
+                        reputation: r.get(9)?,
+                        updated_at: r.get(10)?,
+                        tenant: r.get(11)?,
+                        rent: r.get(12)?,
+                        recent: serde_json::from_str(&r.get::<_, String>(13)?).unwrap_or(json!({})),
+                        income: r.get(14)?,
+                        upkeep: r.get(15)?,
                     })
                 },
             )
@@ -229,6 +225,9 @@ impl World {
     }
 
     /// Brings a holding up to the present, a day at a time. Returns world events it produced.
+    /// Money moves day by day against a running count of the till, then goes into the ledger
+    /// once per kind and payee, so catching up after a long absence writes a handful of rows,
+    /// not one per day.
     pub fn run_holding(&self, referee: &mut Referee, id: i64) -> Result<Vec<i64>> {
         let mut h = self.holding(id)?;
         let now = self.now()?;
@@ -244,12 +243,13 @@ impl World {
         let town = self.settlement_of(loc)?;
         let size = town.map(|s| s.size).unwrap_or(0).min(5);
         let prosperity = town.map(|s| s.prosperity).unwrap_or(0.8);
-        let unrest: i32 = match town {
+        let mut unrest: i32 = match town {
             Some(s) => self.db.query_row("SELECT unrest FROM settlements WHERE location_id = ?1", params![s.location_id], |r| r.get(0)).map_err(err)?,
             None => 0,
         };
         let k = kind_info(&h.kind);
         let legacy = !KINDS.iter().any(|x| x.kind == h.kind);
+        let business = !legacy && h.kind != "settlement" && k.takings > 0.0;
         let staff = self.staff_of(id)?;
         let owner_days = h.recent["owner_hours"].as_f64().unwrap_or(0.0) / 8.0;
         let mut events = Vec::new();
@@ -257,6 +257,55 @@ impl World {
         let mut quit: Vec<(i64, String)> = Vec::new();
         let level_factor = 1.0 + 0.6 * (h.level - 1).max(0) as f64;
         let ran = days.min(400);
+        // What a business day earns before the day's luck: none of it changes while catching up.
+        let managed = owner_days > 0.0 || staff.iter().any(|s| s.2 == "manager");
+        let (earning, honesty) = if business {
+            let needed = k.staff * h.level as f64;
+            let working = staff.len() as f64 + owner_days / ran as f64;
+            let staffing = if needed > 0.0 { (working / needed).min(1.2) } else { 1.0 };
+            let skill = if staff.is_empty() {
+                1.0
+            } else {
+                staff.iter().map(|s| 0.8 + 0.1 * self.effective_rank(s.1, k.skill).unwrap_or(1) as f64).sum::<f64>() / staff.len() as f64
+            };
+            let supervision = if managed || needed == 0.0 { 1.0 } else { 0.75 };
+            let pricing = match h.policy.as_str() {
+                "cheap" => 0.9,
+                "dear" => 1.1,
+                _ => 1.0,
+            };
+            let demand = match town {
+                Some(s) => self
+                    .db
+                    .query_row("SELECT demand / MAX(supply, 0.05) FROM market WHERE location_id = ?1 AND category = ?2", params![s.location_id, k.sells], |r| r.get::<_, f64>(0))
+                    .optional()
+                    .map_err(err)?
+                    .unwrap_or(1.0)
+                    .powf(0.5),
+                None => 0.6,
+            };
+            let damaged = if h.condition == "damaged" { 0.7 } else { 1.0 };
+            let earning = h.value as f64 * k.takings * level_factor * staffing * skill * supervision * pricing * (0.75 + 0.05 * h.reputation) * demand * SIZE_TRADE[size] * prosperity * damaged;
+            // Unsupervised, dishonest hands take a cut.
+            let honesty: Vec<f64> = if managed { Vec::new() } else { staff.iter().map(|s| self.honesty(s.1)).collect::<Result<_>>()? };
+            (earning, honesty)
+        } else {
+            (0.0, Vec::new())
+        };
+        // The till as it stands, and what each staff member is owed in unpaid days.
+        let mut till = self.balance(h.account)?;
+        let mut unpaid: Vec<i64> = Vec::with_capacity(staff.len());
+        for s in &staff {
+            unpaid.push(self.db.query_row("SELECT unpaid FROM jobs WHERE id = ?1", params![s.0], |r| r.get(0)).map_err(err)?);
+        }
+        let unpaid_before = unpaid.clone();
+        let (mut skims, mut pay) = (vec![0i64; staff.len()], vec![0i64; staff.len()]);
+        let (mut upkeep_paid, mut rent_paid) = (0i64, 0i64);
+        let mut losses: Vec<(&'static str, i64)> = Vec::new();
+        let mut lose = |what: &'static str, amount: i64| match losses.iter_mut().find(|l| l.0 == what) {
+            Some(l) => l.1 += amount,
+            None => losses.push((what, amount)),
+        };
         for day in 0..ran {
             let mut revenue = 0.0;
             if h.kind == "settlement" {
@@ -270,107 +319,56 @@ impl World {
             } else if legacy {
                 // Holdings made before businesses had kinds: their own takings and upkeep.
                 revenue = h.income as f64 * prosperity * referee.variance(0.4);
-            } else if k.takings > 0.0 {
-                let needed = k.staff * h.level as f64;
-                let working = staff.len() as f64 + owner_days / ran as f64;
-                let staffing = if needed > 0.0 { (working / needed).min(1.2) } else { 1.0 };
-                let skill = if staff.is_empty() {
-                    1.0
-                } else {
-                    staff.iter().map(|s| 0.8 + 0.1 * self.effective_rank(s.1, k.skill).unwrap_or(1) as f64).sum::<f64>() / staff.len() as f64
-                };
-                let managed = owner_days > 0.0 || staff.iter().any(|s| s.2 == "manager");
-                let supervision = if managed || needed == 0.0 { 1.0 } else { 0.75 };
-                let pricing = match h.policy.as_str() {
-                    "cheap" => 0.9,
-                    "dear" => 1.1,
-                    _ => 1.0,
-                };
-                let demand = match town {
-                    Some(s) => self
-                        .db
-                        .query_row("SELECT demand / MAX(supply, 0.05) FROM market WHERE location_id = ?1 AND category = ?2", params![s.location_id, k.sells], |r| r.get::<_, f64>(0))
-                        .optional()
-                        .map_err(err)?
-                        .unwrap_or(1.0)
-                        .powf(0.5),
-                    None => 0.6,
-                };
-                let damaged = if h.condition == "damaged" { 0.7 } else { 1.0 };
-                revenue = h.value as f64
-                    * k.takings
-                    * level_factor
-                    * staffing
-                    * skill
-                    * supervision
-                    * pricing
-                    * (0.75 + 0.05 * h.reputation)
-                    * demand
-                    * SIZE_TRADE[size]
-                    * prosperity
-                    * (1.0 - 0.04 * unrest as f64).max(0.3)
-                    * damaged
-                    * referee.variance(0.3);
-                // Unsupervised, dishonest hands take a cut.
-                if !managed {
-                    for s in &staff {
-                        let honest = self.honesty(s.1)?;
-                        if honest < 45.0 {
-                            let cut = (revenue * (45.0 - honest) / 300.0).round() as i64;
-                            if cut > 0 {
-                                revenue -= cut as f64;
-                                skim += cut;
-                                self.transfer(WORLD_ACCOUNT, self.purse(s.1)?, cut, "skimmed")?;
-                            }
+            } else if business {
+                revenue = earning * (1.0 - 0.04 * unrest as f64).max(0.3) * referee.variance(0.3);
+                for (i, honest) in honesty.iter().enumerate() {
+                    if *honest < 45.0 {
+                        let cut = (revenue * (45.0 - honest) / 300.0).round() as i64;
+                        if cut > 0 {
+                            revenue -= cut as f64;
+                            skim += cut;
+                            skims[i] += cut;
                         }
                     }
                 }
             }
             let revenue = revenue.round().max(0.0) as i64;
             if revenue > 0 {
-                self.transfer(WORLD_ACCOUNT, h.account, revenue, "takings")?;
+                till += revenue;
                 takings += revenue;
             }
             let upkeep = if legacy { h.upkeep } else { (h.value as f64 * k.upkeep * level_factor).round() as i64 + if h.kind == "settlement" { TOWN_TAX[size] / 5 } else { 0 } };
-            let have = self.balance(h.account)?;
             if upkeep > 0 {
-                let paid = upkeep.min(have);
-                if paid > 0 {
-                    self.transfer(h.account, WORLD_ACCOUNT, paid, "upkeep")?;
-                }
+                let paid = upkeep.min(till);
+                till -= paid;
+                upkeep_paid += paid;
                 costs += paid;
                 if paid < upkeep && h.condition != "struggling" {
                     h.condition = "struggling".into();
                 }
             }
-            for s in &staff {
+            for (i, s) in staff.iter().enumerate() {
                 if quit.iter().any(|q| q.0 == s.0) {
                     continue;
                 }
-                if self.balance(h.account)? >= s.4 {
-                    self.transfer(h.account, self.purse(s.1)?, s.4, "wages")?;
+                if till >= s.4 {
+                    till -= s.4;
+                    pay[i] += s.4;
                     wages += s.4;
-                    self.db.execute("UPDATE jobs SET unpaid = 0 WHERE id = ?1", params![s.0]).map_err(err)?;
+                    unpaid[i] = 0;
                 } else {
-                    self.db.execute("UPDATE jobs SET unpaid = unpaid + 1 WHERE id = ?1", params![s.0]).map_err(err)?;
-                    let owed: i64 = self.db.query_row("SELECT unpaid FROM jobs WHERE id = ?1", params![s.0], |r| r.get(0)).map_err(err)?;
-                    if owed >= 3 {
-                        self.db.execute("UPDATE jobs SET status = 'quit' WHERE id = ?1", params![s.0]).map_err(err)?;
+                    unpaid[i] += 1;
+                    if unpaid[i] >= 3 {
                         quit.push((s.0, s.3.clone()));
                     }
                 }
             }
             // The tenant's rent goes to the owner.
-            if let (Some(_), true) = (h.tenant, h.rent > 0) {
-                let paid = h.rent.min(self.balance(h.account)?);
-                if paid > 0 {
-                    let to = match h.owner {
-                        Some(o) => self.purse(o)?,
-                        None => WORLD_ACCOUNT,
-                    };
-                    self.transfer(h.account, to, paid, "rent")?;
-                    costs += paid;
-                }
+            if h.tenant.is_some() && h.rent > 0 {
+                let paid = h.rent.min(till);
+                till -= paid;
+                rent_paid += paid;
+                costs += paid;
             }
             // Weekly: reputation drifts, towns stir, bad weeks happen.
             if (day + 1) % 7 == 0 {
@@ -393,29 +391,27 @@ impl World {
                         self.db
                             .execute("UPDATE settlements SET unrest = MAX(0, MIN(10, unrest + ?2)), prosperity = MAX(0.5, prosperity - 0.02 * MAX(0, unrest - 5)) WHERE location_id = ?1", params![s.location_id, push - guards])
                             .map_err(err)?;
-                        let unrest_now: i32 = self.db.query_row("SELECT unrest FROM settlements WHERE location_id = ?1", params![s.location_id], |r| r.get(0)).map_err(err)?;
-                        if unrest_now >= 9 && referee.happens(0.15) {
+                        // The taxes of the days to come feel the town's mood as it is now.
+                        unrest = self.db.query_row("SELECT unrest FROM settlements WHERE location_id = ?1", params![s.location_id], |r| r.get(0)).map_err(err)?;
+                        if unrest >= 9 && referee.happens(0.15) {
                             self.db.execute("UPDATE holdings SET owner_id = NULL WHERE id = ?1", params![id]).map_err(err)?;
                             events.push(self.log_event("rebellion", Some(s.location_id), json!({ "name": h.name, "holding": id }))?);
-                            h.owner = None;
                             trouble.push("the townsfolk rose up and threw off their ruler".into());
                             break;
-                        } else if unrest_now >= 7 && referee.happens(0.25) {
+                        } else if unrest >= 7 && referee.happens(0.25) {
                             let cost = (TOWN_TAX[size] as f64 * referee.range(2, 6) as f64) as i64;
-                            let paid = cost.min(self.balance(h.account)?);
-                            if paid > 0 {
-                                self.transfer(h.account, WORLD_ACCOUNT, paid, "riot damage")?;
-                            }
+                            let paid = cost.min(till);
+                            till -= paid;
+                            lose("riot damage", paid);
                             trouble.push("riots in the streets".into());
                         }
                     }
                 } else if k.takings > 0.0 && referee.happens(0.06 + 0.01 * unrest as f64) {
                     let what = ["a break-in", "spoiled stock", "a brawl that smashed the place up", "a fire in the back", "a cheating supplier"][referee.range(0, 4) as usize];
                     let cost = (h.value as f64 * (0.005 + 0.025 * referee.unit())).round() as i64;
-                    let paid = cost.min(self.balance(h.account)?);
-                    if paid > 0 {
-                        self.transfer(h.account, WORLD_ACCOUNT, paid, what)?;
-                    }
+                    let paid = cost.min(till);
+                    till -= paid;
+                    lose(what, paid);
                     costs += paid;
                     if cost as f64 > h.value as f64 * 0.02 {
                         h.condition = "damaged".into();
@@ -424,7 +420,41 @@ impl World {
                 }
             }
         }
-        if h.condition == "struggling" && self.balance(h.account)? > 0 && costs < takings {
+        // Into the ledger: what came in first, so the till always covers what goes out.
+        if takings > 0 {
+            self.transfer(WORLD_ACCOUNT, h.account, takings, "takings")?;
+        }
+        for (i, s) in staff.iter().enumerate() {
+            if skims[i] > 0 {
+                self.transfer(WORLD_ACCOUNT, self.purse(s.1)?, skims[i], "skimmed")?;
+            }
+        }
+        if upkeep_paid > 0 {
+            self.transfer(h.account, WORLD_ACCOUNT, upkeep_paid, "upkeep")?;
+        }
+        for (i, s) in staff.iter().enumerate() {
+            if pay[i] > 0 {
+                self.transfer(h.account, self.purse(s.1)?, pay[i], "wages")?;
+            }
+        }
+        if rent_paid > 0 {
+            let to = match h.owner {
+                Some(o) => self.purse(o)?,
+                None => WORLD_ACCOUNT,
+            };
+            self.transfer(h.account, to, rent_paid, "rent")?;
+        }
+        for (what, amount) in losses.into_iter().filter(|l| l.1 > 0) {
+            self.transfer(h.account, WORLD_ACCOUNT, amount, what)?;
+        }
+        for (i, s) in staff.iter().enumerate() {
+            if quit.iter().any(|q| q.0 == s.0) {
+                self.db.execute("UPDATE jobs SET status = 'quit', unpaid = ?2 WHERE id = ?1", params![s.0, unpaid[i]]).map_err(err)?;
+            } else if unpaid[i] != unpaid_before[i] {
+                self.db.execute("UPDATE jobs SET unpaid = ?2 WHERE id = ?1", params![s.0, unpaid[i]]).map_err(err)?;
+            }
+        }
+        if h.condition == "struggling" && till > 0 && costs < takings {
             h.condition = "sound".into();
         }
         for (_, name) in &quit {
@@ -574,7 +604,6 @@ impl World {
 
     /// Buys or rents a place. `place` is where it is when the player pointed at it, `seller` the
     /// person here they're dealing with.
-    #[allow(clippy::too_many_arguments)]
     pub fn acquire(&self, referee: &mut Referee, key: &str, pid: i64, pname: &str, here: i64, place: Option<i64>, seller: Option<&Body>, words: &str, ability: f64) -> Result<String> {
         let renting = has_any(words, &["rent", "lease", "to let"]);
         let wanted_kind = kind_from(words);
@@ -607,16 +636,16 @@ impl World {
         };
         let mut loc = pointed.or(named);
         // Rooms belong to their building.
-        if let Some(l) = loc {
-            if self.location_kind(l)? == "room" {
-                loc = self.parent_of(l)?.or(Some(l));
-            }
+        if let Some(l) = loc && self.location_kind(l)? == "room" {
+            loc = self.parent_of(l)?.or(Some(l));
         }
         let loc = match loc {
             Some(l) => l,
             None => {
                 // Nothing named: something of the kind they want, on the market in this town.
-                let Some(town) = self.settlement_of(here)? else { return Ok(format!("{pname} wants to buy property, but there's nothing for sale out here.")) };
+                if self.settlement_of(here)?.is_none() {
+                    return Ok(format!("{pname} wants to buy property, but there's nothing for sale out here."));
+                }
                 let kind = wanted_kind.unwrap_or("house");
                 let name = generic_property(kind);
                 let spot = if kind == "stall" { "other" } else { "building" };
@@ -625,7 +654,6 @@ impl World {
                 self.db.execute("UPDATE locations SET summary = ?2 WHERE id = ?1", params![id, format!("A {kind} standing empty, {up}.")]).map_err(err)?;
                 self.add_route(here, id, "door", 0.05, 0)?;
                 self.learn("location", id, "known")?;
-                let _ = town;
                 id
             }
         };
@@ -648,7 +676,6 @@ impl World {
         self.buy(referee, key, pid, pname, loc, kind, owner_body.as_ref(), renting, ability, 2.0)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn buy(&self, referee: &mut Referee, key: &str, pid: i64, pname: &str, loc: i64, kind: &str, owner: Option<&Body>, renting: bool, ability: f64, attachment: f64) -> Result<String> {
         let place = self.location_name(loc)?;
         let value = self.worth(loc, kind)?;
@@ -701,10 +728,8 @@ impl World {
         } else {
             format!("{pname} buys {place} for {}. It's theirs now.", self.money(price)?)
         };
-        if let Some(o) = owner {
-            if kind != "settlement" && kind_info(kind).takings > 0.0 && !renting {
-                line += &format!(" {}'s own goods stay {}'s; the place itself is {pname}'s.", o.name, o.name);
-            }
+        if let Some(o) = owner && kind != "settlement" && kind_info(kind).takings > 0.0 && !renting {
+            line += &format!(" {}'s own goods stay {}'s; the place itself is {pname}'s.", o.name, o.name);
         }
         line += &format!(" {pname} has {} left.", self.money(self.balance(purse)?)?);
         Ok(line)
@@ -779,7 +804,6 @@ impl World {
     }
 
     /// Runs something the player owns or rents here. `words` says what they do.
-    #[allow(clippy::too_many_arguments)]
     pub fn manage(&self, referee: &mut Referee, key: &str, pid: i64, pname: &str, here: i64, words: &str, ability: f64) -> Result<Vec<String>> {
         let Some(id) = self.holding_here(here, pid)? else { return Ok(vec![format!("{pname} has nothing of their own to run here.")]) };
         self.run_holding(referee, id)?;
@@ -787,7 +811,7 @@ impl World {
         let k = kind_info(&h.kind);
         let mut lines = Vec::new();
         let purse = self.purse(pid)?;
-        let coins: Vec<(String, i64)> = self.meta("currency")?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]);
+        let coins: Vec<(String, i64)> = self.coins()?;
         let daily_costs = (h.value as f64 * k.upkeep).round() as i64 + self.staff_of(id)?.iter().map(|s| s.4).sum::<i64>() + h.rent;
         let owner = h.owner == Some(pid);
         // Selling it comes first; nothing else matters after.
@@ -959,7 +983,6 @@ impl World {
         let rows = stmt.query_map(params![owner], |r| Ok(format!("{} ({})", r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(err)
     }
-
 }
 
 #[cfg(test)]

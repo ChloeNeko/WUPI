@@ -231,7 +231,7 @@ impl Referee {
     }
 
     pub fn rarity(&mut self) -> Rarity {
-        let table: Vec<(f64, Rarity)> = Rarity::ALL.iter().map(|r| (r.weight(), *r)).collect();
+        let table = Rarity::ALL.map(|r| (r.weight(), r));
         *self.pick(&table).unwrap_or(&Rarity::Common)
     }
 
@@ -315,11 +315,6 @@ impl World {
             )
             .map(|_| ())
             .map_err(err)
-    }
-
-    /// Forgets the rolls of turns that no longer exist (deleted messages).
-    pub fn forget_rolls(&self, turn: &str) -> Result<()> {
-        self.db.execute("DELETE FROM rolls WHERE turn = ?1", params![turn]).map(|_| ()).map_err(err)
     }
 }
 

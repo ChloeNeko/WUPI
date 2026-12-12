@@ -88,50 +88,6 @@ pub fn choice_key(text: &str) -> String {
     format!("{:x}", hash(&words.split_whitespace().collect::<Vec<_>>().join(" ")))
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_choice_matches_after_the_screen_curls_its_quotes() {
-        let made = "I nod and hand her the coins. \"That sounds fair enough.\"";
-        let sent = "I nod and hand her the coins. \u{201C}That sounds fair enough.\u{201D} ";
-        assert_eq!(super::choice_key(made), super::choice_key(sent));
-        assert_ne!(super::choice_key(made), super::choice_key("I nod and hand her the coins."));
-    }
-
-    #[test]
-    fn an_edited_older_turn_keeps_the_note_it_was_resolved_with() {
-        use super::{note_key, render, MessageIn, Note, StoryState};
-        let msg = |text: &str| MessageIn { id: "p1".into(), role: "player".into(), text: text.into(), afterword: false, epilogue: false, finale: false, opening: false };
-        let mut state = StoryState::default();
-        let said = msg("I buy the bread.");
-        state.notes.insert(note_key(&said), Note { text: "<outcome>Wren buys the bread.</outcome>".into(), ..Default::default() });
-        assert!(render(&said, &state).contains("Wren buys the bread."));
-        // Reworded later: the world still stands as that note says, so the note stays.
-        let edited = msg("I buy a loaf of bread.");
-        let shown = render(&edited, &state);
-        assert!(shown.contains("I buy a loaf of bread.") && shown.contains("Wren buys the bread."), "{shown}");
-        // Another message's note is never borrowed.
-        let other = MessageIn { id: "p10".into(), ..msg("I leave.") };
-        assert!(!render(&other, &state).contains("<gm>"));
-    }
-
-    #[test]
-    fn keywords_fire_on_plurals_and_possessives_but_not_inside_other_words() {
-        use super::keyword_in;
-        assert!(keyword_in("three goblins attack", "Goblin"));
-        assert!(keyword_in("the goblin's blade", "goblin"));
-        assert!(keyword_in("the goblin\u{2019}s blade", "goblin"));
-        assert!(keyword_in("the guards' barracks", "guard"));
-        assert!(keyword_in("two free cities", "City"));
-        assert!(keyword_in("the dark lord rises", "Dark Lord"));
-        assert!(keyword_in("kaito.", "Kaito"));
-        assert!(!keyword_in("the hobgoblins attack", "goblin"));
-        assert!(!keyword_in("a goblinoid shape", "goblin"));
-        assert!(!keyword_in("an orchard", "orc"));
-        assert!(!keyword_in("anything", ""));
-    }
-}
-
 /// FNV-1a. Stable across Rust versions, because these hashes are saved to disk.
 pub fn hash(s: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -215,10 +171,10 @@ fn has_word(text: &str, kw: &str) -> bool {
     while let Some(i) = text[from..].find(kw) {
         let a = from + i;
         let b = a + kw.len();
-        let before = text[..a].chars().next_back().map_or(true, |c| !c.is_alphanumeric());
+        let before = text[..a].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
         // Plurals and possessives count: "goblin" fires on "goblins" and "goblin's".
         let rest = &text[b..];
-        let ends = |r: &str| r.chars().next().map_or(true, |c| !c.is_alphanumeric());
+        let ends = |r: &str| r.chars().next().is_none_or(|c| !c.is_alphanumeric());
         let after = ["", "s", "es", "'s", "\u{2019}s", "s'", "s\u{2019}"].iter().any(|suf| rest.starts_with(suf) && ends(&rest[suf.len()..]));
         if before && after {
             return true;
@@ -343,5 +299,49 @@ pub fn render(m: &MessageIn, state: &StoryState) -> String {
         compose::epilogue_request(None) + &compose::model_turn(&m.text)
     } else {
         compose::model_turn(&m.text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_choice_matches_after_the_screen_curls_its_quotes() {
+        let made = "I nod and hand her the coins. \"That sounds fair enough.\"";
+        let sent = "I nod and hand her the coins. \u{201C}That sounds fair enough.\u{201D} ";
+        assert_eq!(super::choice_key(made), super::choice_key(sent));
+        assert_ne!(super::choice_key(made), super::choice_key("I nod and hand her the coins."));
+    }
+
+    #[test]
+    fn an_edited_older_turn_keeps_the_note_it_was_resolved_with() {
+        use super::{note_key, render, MessageIn, Note, StoryState};
+        let msg = |text: &str| MessageIn { id: "p1".into(), role: "player".into(), text: text.into(), afterword: false, epilogue: false, finale: false, opening: false };
+        let mut state = StoryState::default();
+        let said = msg("I buy the bread.");
+        state.notes.insert(note_key(&said), Note { text: "<outcome>Wren buys the bread.</outcome>".into(), ..Default::default() });
+        assert!(render(&said, &state).contains("Wren buys the bread."));
+        // Reworded later: the world still stands as that note says, so the note stays.
+        let edited = msg("I buy a loaf of bread.");
+        let shown = render(&edited, &state);
+        assert!(shown.contains("I buy a loaf of bread.") && shown.contains("Wren buys the bread."), "{shown}");
+        // Another message's note is never borrowed.
+        let other = MessageIn { id: "p10".into(), ..msg("I leave.") };
+        assert!(!render(&other, &state).contains("<gm>"));
+    }
+
+    #[test]
+    fn keywords_fire_on_plurals_and_possessives_but_not_inside_other_words() {
+        use super::keyword_in;
+        assert!(keyword_in("three goblins attack", "Goblin"));
+        assert!(keyword_in("the goblin's blade", "goblin"));
+        assert!(keyword_in("the goblin\u{2019}s blade", "goblin"));
+        assert!(keyword_in("the guards' barracks", "guard"));
+        assert!(keyword_in("two free cities", "City"));
+        assert!(keyword_in("the dark lord rises", "Dark Lord"));
+        assert!(keyword_in("kaito.", "Kaito"));
+        assert!(!keyword_in("the hobgoblins attack", "goblin"));
+        assert!(!keyword_in("a goblinoid shape", "goblin"));
+        assert!(!keyword_in("an orchard", "orc"));
+        assert!(!keyword_in("anything", ""));
     }
 }

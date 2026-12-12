@@ -696,7 +696,7 @@ mod tests {
         for n in &full {
             assert!(prompt::WUPI_TOOLS.contains(&format!("- {n}")), "{n} isn't described in WUPI_TOOLS");
         }
-        let listed = prompt::WUPI_TOOLS.lines().filter_map(|l| l.strip_prefix("- ")).map(|l| l.split([' ', ':']).next().unwrap().to_string()).count();
+        let listed = prompt::WUPI_TOOLS.lines().filter(|l| l.starts_with("- ")).count();
         assert_eq!(listed, full.len(), "WUPI_TOOLS and the schema list the same tools");
     }
 

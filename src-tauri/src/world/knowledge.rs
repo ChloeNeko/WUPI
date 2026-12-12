@@ -187,10 +187,8 @@ impl World {
                 if let Some(t) = town {
                     self.seed_hearsay(t, id, 0.02 * f.juice as f64)?;
                 }
-                if f.crime && self.is_law(w)? {
-                    if let (Some(t), Some(culprit)) = (town, f.actor) {
-                        self.make_wanted(t, culprit, id)?;
-                    }
+                if f.crime && self.is_law(w)? && let (Some(t), Some(culprit)) = (town, f.actor) {
+                    self.make_wanted(t, culprit, id)?;
                 }
             }
         }
@@ -301,6 +299,8 @@ impl World {
             rows.collect::<std::result::Result<_, _>>().map_err(err)?
         };
         let speed: f64 = self.meta("news_km_per_day")?.and_then(|v| v.parse().ok()).unwrap_or(NEWS_KM_PER_DAY);
+        // Talk that travels: (town, fact, how far it has had time to go).
+        let mut travels: Vec<(i64, i64, f64)> = Vec::new();
         for (town, fact, reach, at, juice, crime, actor, happened) in rows {
             let days = (now - at) as f64 / DAY as f64;
             if days < 0.04 {
@@ -316,19 +316,37 @@ impl World {
                 self.db.execute("DELETE FROM hearsay WHERE location_id = ?1 AND fact_id = ?2", params![town, fact]).map_err(err)?;
                 continue;
             }
-            self.db.execute("UPDATE hearsay SET reach = ?3, at = ?4 WHERE location_id = ?1 AND fact_id = ?2", params![town, fact, r, now]).map_err(err)?;
-            if crime && juice >= 3 && r >= 0.6 {
-                if let Some(who) = actor {
-                    self.make_wanted(town, who, fact)?;
-                }
+            // Talk the whole town already has can't grow: rewriting it every turn changes nothing
+            // and only fills the undo journal.
+            if (r - reach).abs() > 1e-9 {
+                self.db.execute("UPDATE hearsay SET reach = ?3, at = ?4 WHERE location_id = ?1 AND fact_id = ?2", params![town, fact, r, now]).map_err(err)?;
+            }
+            if crime && juice >= 3 && r >= 0.6 && let Some(who) = actor {
+                self.make_wanted(town, who, fact)?;
             }
             if r >= 0.3 && juice >= 2 {
-                let km = (now - happened) as f64 / DAY as f64 * speed;
-                for (other, _) in self.towns_within(town, km)? {
-                    let has: bool = self.db.query_row("SELECT COUNT(*) > 0 FROM hearsay WHERE location_id = ?1 AND fact_id = ?2", params![other, fact], |x| x.get(0)).map_err(err)?;
-                    if !has {
-                        self.seed_hearsay(other, fact, 0.04)?;
-                    }
+                travels.push((town, fact, (now - happened) as f64 / DAY as f64 * speed));
+            }
+        }
+        // The roads out of each talking town are walked once, as far as its furthest news has
+        // gone, instead of once per piece of news.
+        let mut far: HashMap<i64, f64> = HashMap::new();
+        for (town, _, km) in &travels {
+            let best = far.entry(*town).or_insert(0.0);
+            *best = best.max(*km);
+        }
+        let mut around: HashMap<i64, Vec<(i64, f64)>> = HashMap::new();
+        for (town, km) in far {
+            around.insert(town, self.towns_within(town, km)?);
+        }
+        for (town, fact, km) in travels {
+            for &(other, d) in around.get(&town).into_iter().flatten() {
+                if d > km {
+                    continue;
+                }
+                let has: bool = self.db.query_row("SELECT COUNT(*) > 0 FROM hearsay WHERE location_id = ?1 AND fact_id = ?2", params![other, fact], |x| x.get(0)).map_err(err)?;
+                if !has {
+                    self.seed_hearsay(other, fact, 0.04)?;
                 }
             }
         }
@@ -380,10 +398,8 @@ impl World {
             if dist.get(&at).is_some_and(|best| *best < d) {
                 continue;
             }
-            if let Some(s) = self.settlement_of(at)?.map(|s| s.location_id) {
-                if s != town {
-                    found.entry(s).or_insert(d);
-                }
+            if let Some(s) = self.settlement_of(at)?.map(|s| s.location_id) && s != town {
+                found.entry(s).or_insert(d);
             }
             let next: Vec<(i64, i64, f64)> = routes.query_map(params![at], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.collect::<std::result::Result<_, _>>().map_err(err)?;
             for (a, b, len) in next {

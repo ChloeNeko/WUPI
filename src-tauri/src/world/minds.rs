@@ -47,7 +47,10 @@ pub struct Reaction {
     pub affection: i32,
     #[serde(default)]
     pub fear: i32,
+    /// Asked for so the shifts follow from a reason; the whole answer is in the session log, and
+    /// nothing keeps it.
     #[serde(default)]
+    #[allow(dead_code)]
     pub why: String,
     #[serde(default)]
     pub remember: Option<String>,
@@ -114,7 +117,7 @@ fn confidence(sure: &str) -> i32 {
 
 /// Trims, drops dashes the house style bans, and cuts to `max` characters at a word boundary,
 /// so a cut never leaves half a word behind.
-fn tidy(s: &str, max: usize) -> String {
+pub(super) fn tidy(s: &str, max: usize) -> String {
     let full = s.trim().replace(['\u{2014}', '\u{2013}'], ", ");
     if full.chars().count() <= max {
         return full;
@@ -220,8 +223,8 @@ pub fn mentioned(text: &str, name: &str) -> bool {
         while let Some(i) = lower[from..].find(w) {
             let a = from + i;
             let b = a + w.len();
-            let before = lower[..a].chars().next_back().map_or(true, |c| !c.is_alphanumeric());
-            let after = lower[b..].chars().next().map_or(true, |c| !c.is_alphanumeric());
+            let before = lower[..a].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+            let after = lower[b..].chars().next().is_none_or(|c| !c.is_alphanumeric());
             if before && after {
                 return true;
             }
@@ -335,7 +338,6 @@ struct Mind {
     affection: i32,
     fear: i32,
     updated_at: i64,
-    honesty: i32,
     deceiving: bool,
 }
 
@@ -343,7 +345,7 @@ impl World {
     fn mind(&self, id: i64) -> Result<Option<Mind>> {
         self.db
             .query_row(
-                "SELECT e.name, m.personality, m.goals, m.activity, m.thoughts, m.intent, m.trust, m.affection, m.fear, m.updated_at, m.honesty, m.deceiving
+                "SELECT e.name, m.personality, m.goals, m.activity, m.thoughts, m.intent, m.trust, m.affection, m.fear, m.updated_at, m.deceiving
                  FROM entities e JOIN npc_minds m ON m.entity_id = e.id WHERE e.id = ?1",
                 params![id],
                 |r| {
@@ -358,8 +360,7 @@ impl World {
                         affection: r.get(7)?,
                         fear: r.get(8)?,
                         updated_at: r.get(9)?,
-                        honesty: r.get(10)?,
-                        deceiving: r.get(11)?,
+                        deceiving: r.get(10)?,
                     })
                 },
             )

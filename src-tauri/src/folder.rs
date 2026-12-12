@@ -36,10 +36,8 @@ pub fn root() -> &'static Path {
 }
 
 fn find() -> PathBuf {
-    if let Ok(r) = std::env::var("WUPI_ROOT") {
-        if !r.trim().is_empty() {
-            return PathBuf::from(r);
-        }
+    if let Ok(r) = std::env::var("WUPI_ROOT") && !r.trim().is_empty() {
+        return PathBuf::from(r);
     }
     let exe = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
     if let Some(dir) = &exe {
@@ -177,10 +175,8 @@ pub fn migrate(app: &AppHandle) -> Vec<String> {
         moves.push((d.clone(), backups()));
     }
     // The interpreter's bank of examples is gone with the feature that read it.
-    if let Some(r) = &roaming {
-        if fs::remove_dir_all(r.join("ai").join("examples")).is_ok() {
-            notes.push("[folder] removed the old interpreter examples".into());
-        }
+    if let Some(r) = &roaming && fs::remove_dir_all(r.join("ai").join("examples")).is_ok() {
+        notes.push("[folder] removed the old interpreter examples".into());
     }
     // An old place that is the WUPI folder, holds it or is inside it (WUPI installed into
     // Documents\WUPI, say) is where WUPI already is: nothing comes from there.
@@ -232,7 +228,7 @@ fn unloop_in(backups: &Path) -> Vec<String> {
     }
     let _ = fs::remove_dir_all(&looped);
     // Nothing else was ever in Backups then; it goes too when it's empty.
-    let _ = fs::remove_dir(&backups);
+    let _ = fs::remove_dir(backups);
     vec!["[folder] removed the endless copy of Backups that 0.1.1 made".into()]
 }
 

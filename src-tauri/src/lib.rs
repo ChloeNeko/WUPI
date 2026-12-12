@@ -1,3 +1,7 @@
+// The world's SQL rows come back as plain tuples and its rules take the scene's facts as they
+// are; wrapping either in types made only for these two lints would add code, not clarity.
+#![allow(clippy::too_many_arguments, clippy::type_complexity)]
+
 /// Every engine line the backend prints also lands in the session log (logs.rs). Defined before
 /// the modules so it stands in for the standard one everywhere in the crate.
 macro_rules! eprintln {
@@ -30,10 +34,8 @@ fn wake(app: &AppHandle) {
 
 /// Saves the narrator's cache and stops llama.cpp.
 pub(crate) async fn stop_ai(app: &AppHandle) {
-    if let Some(state) = app.try_state::<ai::AiState>() {
-        if let Ok(a) = state.get() {
-            a.shutdown().await;
-        }
+    if let Some(state) = app.try_state::<ai::AiState>() && let Ok(a) = state.get() {
+        a.shutdown().await;
     }
 }
 
@@ -41,6 +43,7 @@ pub(crate) async fn stop_ai(app: &AppHandle) {
 /// story cache saved) and starts again on what's chosen now. Returns why it couldn't, if so.
 #[tauri::command]
 async fn ai_reload(app: AppHandle) -> Result<(), String> {
+    eprintln!("[ai] starting again on what's set up now");
     let state = app.state::<ai::AiState>();
     if let Ok(old) = state.replace(Err("WUPI's AI is starting again".into())) {
         old.shutdown().await;
@@ -97,18 +100,24 @@ fn app_quit(app: AppHandle) {
 /// Settings > Storage: writes the library backup the frontend put together (cards, Player Cards,
 /// Codex and stories as JSON) to the WUPI folder's Backups and shows the file. Returns where it went.
 #[tauri::command]
-fn app_export(app: AppHandle, name: String, json: String) -> Result<String, String> {
+async fn app_export(app: AppHandle, name: String, json: String) -> Result<String, String> {
     use tauri_plugin_opener::OpenerExt;
     let dir = folder::backups();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let safe: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(80).collect();
     let path = dir.join(format!("{}.json", if safe.is_empty() { "wupi-library" } else { safe.as_str() }));
-    std::fs::write(&path, json).map_err(|e| e.to_string())?;
+    // A library with its pictures can be many megabytes: written off the window's thread.
+    let to = path.clone();
+    tauri::async_runtime::spawn_blocking(move || std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&to, json)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    logs::line(&format!("[backup] library written to {}", path.display()));
     let _ = app.opener().reveal_item_in_dir(&path);
     Ok(path.display().to_string())
 }
 
-/// The frontend's side of the session log: errors, warnings and what the player does.
+/// The frontend's side of the session log: errors, warnings and what the player does. Kept on
+/// the window's thread so the page's lines land in the order it sent them.
 #[tauri::command]
 fn app_log(level: String, message: String) {
     logs::line(&format!("[ui {level}] {message}"));

@@ -29,6 +29,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -140,6 +141,33 @@ function ParagraphsInner({ text, speech, marks }: { text: string; speech: string
   );
 }
 
+/* The reply being written, kept outside the play screen's state: each streamed word re-renders
+   only the message it lands in, not the whole story around it. */
+type StreamStore = { get: () => string; set: (text: string) => void; subscribe: (on: () => void) => () => void };
+
+function streamStore(): StreamStore {
+  let text = "";
+  const subs = new Set<() => void>();
+  return {
+    get: () => text,
+    set: (t) => {
+      text = t;
+      subs.forEach((on) => on());
+    },
+    subscribe: (on) => {
+      subs.add(on);
+      return () => subs.delete(on);
+    },
+  };
+}
+
+function StreamedParagraphs({ store, marks, onGrow }: { store: StreamStore; marks: Mark[]; onGrow: () => void }) {
+  const text = useSyncExternalStore(store.subscribe, store.get);
+  // The story re-renders no more while this grows, so the newest words are kept in view here.
+  useLayoutEffect(onGrow, [text, onGrow]);
+  return <Paragraphs text={text} speech="chat-speech" marks={marks} />;
+}
+
 function ToolButton({ label, onClick, className, children }: { label: string; onClick: () => void; className?: string; children: ReactNode }) {
   return (
     <button type="button" aria-label={label} className={cn("chat-ib", className)} onClick={onClick}>
@@ -159,7 +187,9 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const [chat, setChat] = useState<Chat>(initial);
   const [pending, setPending] = useState<Pending>(null);
   const [thinking, setThinking] = useState(false);
-  const [stream, setStream] = useState<{ id: string; text: string } | null>(null);
+  /** The message a reply is streaming into; its words so far are in `streamed`. */
+  const [stream, setStream] = useState<string | null>(null);
+  const [streamed] = useState(streamStore);
   const [choices, setChoices] = useState<Choices>({ key: null, status: "none", list: [] });
   const [picked, setPicked] = useState(-1);
   const [draft, setDraft] = useState("");
@@ -396,6 +426,11 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   });
+  /* The same while a reply streams in (StreamedParagraphs): nothing can be edited or highlighted then. */
+  const keepInView = useCallback(() => {
+    const el = listRef.current;
+    if (stick.current && el) el.scrollTop = el.scrollHeight;
+  }, []);
   const follow = (ms: number) => {
     const end = performance.now() + ms;
     const tick = () => {
@@ -565,7 +600,9 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
               setChat((c) => ({ ...c, messages: [...c.messages, { id: target.id, role: "narrator", versions: [""], current: 0, ...opts.flags }] }));
             }
           }
-          setStream({ id: target.id, text });
+          // The words first, so the message reads them the moment it starts streaming.
+          streamed.set(text);
+          setStream(target.id);
         }
       } catch {
         text = "";
@@ -1006,7 +1043,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     const newest = i === lastNarrator;
     const selectable = newest && !busy && !editing;
     const waiting = thinking && pending?.id === m.id && !pending.fresh;
-    const text = stream?.id === m.id ? stream.text : messageText(m);
+    const streaming = stream === m.id;
     const marks: Mark[] = [];
     if (sel?.id === m.id) marks.push({ start: sel.start, end: sel.end, className: sel.busy ? "chat-sel is-busy" : "chat-sel" });
     if (fresh?.id === m.id) marks.push({ start: fresh.start, end: fresh.end, className: "chat-fresh" });
@@ -1029,7 +1066,11 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
           ) : (
             <div className="chat-textwrap" ref={newest ? wrapRef : undefined}>
               <div className={cn("chat-text", selectable && "chat-selectable")} onMouseUp={selectable ? (e) => onSelect(e, m) : undefined}>
-                <Paragraphs text={text} speech="chat-speech" marks={marks} />
+                {streaming ? (
+                  <StreamedParagraphs store={streamed} marks={marks} onGrow={keepInView} />
+                ) : (
+                  <Paragraphs text={messageText(m)} speech="chat-speech" marks={marks} />
+                )}
               </div>
               {sel?.id === m.id && sel.placed && (
                 <div className="chat-rw" style={{ left: Math.round(sel.x), top: Math.round(sel.y) }}>

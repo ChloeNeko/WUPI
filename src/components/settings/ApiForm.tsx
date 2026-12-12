@@ -32,6 +32,8 @@ export function ApiForm({ color }: { color: string }) {
   const [showKey, setShowKey] = useState(false);
   // The settings as loaded aren't a change, so they aren't saved back.
   const fresh = useRef(true);
+  // A change still waiting to be saved.
+  const pending = useRef<ApiConfig | null>(null);
 
   useEffect(() => {
     void getApi().then(setConfig);
@@ -44,9 +46,21 @@ export function ApiForm({ color }: { color: string }) {
       fresh.current = false;
       return;
     }
-    const t = window.setTimeout(() => void setApi(config).catch(() => {}), 600);
+    pending.current = config;
+    const t = window.setTimeout(() => {
+      pending.current = null;
+      void setApi(config).catch(() => {});
+    }, 600);
     return () => window.clearTimeout(t);
   }, [config]);
+
+  // Leaving Settings right after a change still saves it.
+  useEffect(
+    () => () => {
+      if (pending.current) void setApi(pending.current).catch(() => {});
+    },
+    [],
+  );
 
   useEffect(() => {
     let live = true;

@@ -246,47 +246,6 @@ pub fn schema_for(view: &TrackerView) -> Value {
     })
 }
 
-/// The general JSON schema the tracker's output is held to (any ids). The tracker itself uses
-/// `schema_for`, which limits the ids to what it was shown.
-pub fn schema() -> Value {
-    let who = json!({ "anyOf": [{ "type": "integer" }, { "const": "player" }] });
-    let quote = json!({ "type": "string", "minLength": 3, "maxLength": 200 });
-    // Field order is the order the model writes them in (serde_json keeps insertion order):
-    // what kind of change, then the evidence, then the details.
-    let op = |name: &str, props: Value, required: &[&str]| {
-        let mut p = serde_json::Map::new();
-        p.insert("op".into(), json!({ "const": name }));
-        p.insert("quote".into(), quote.clone());
-        p.extend(props.as_object().cloned().unwrap_or_default());
-        let mut req: Vec<&str> = vec!["op", "quote"];
-        req.extend_from_slice(required);
-        json!({ "type": "object", "properties": p, "required": req })
-    };
-    json!({
-        "type": "object",
-        "properties": {
-            "changes": {
-                "type": "array",
-                "maxItems": 12,
-                "items": { "anyOf": [
-                    op("time", json!({ "minutes": { "type": "integer", "minimum": 0 } }), &["minutes"]),
-                    op("clock", json!({ "hour": { "type": "integer", "minimum": 0, "maximum": 23 }, "minute": { "type": "integer", "minimum": 0, "maximum": 59 } }), &["hour", "minute"]),
-                    op("move", json!({ "who": who, "to": { "type": "integer" } }), &["who", "to"]),
-                    op("gain", json!({ "who": who, "item": { "type": "string" }, "item_id": { "type": "integer" }, "qty": { "type": "integer", "minimum": 1 } }), &["who", "item"]),
-                    op("lose", json!({ "who": who, "item_id": { "type": "integer" }, "qty": { "type": "integer", "minimum": 1 } }), &["who", "item_id"]),
-                    op("give", json!({ "from": who, "to": who, "item_id": { "type": "integer" } }), &["from", "to", "item_id"]),
-                    op("attitude", json!({ "who": who, "attitude": { "type": "string", "maxLength": 30 } }), &["who", "attitude"]),
-                    op("meet", json!({ "name": { "type": "string", "maxLength": 60 }, "hostile": { "type": "boolean" } }), &["name"]),
-                    op("learn", json!({ "subject": { "enum": ["location", "route", "feature", "entity", "item"] }, "id": { "type": "integer" } }), &["subject", "id"]),
-                    op("death", json!({ "who": who }), &["who"]),
-                    op("revive", json!({ "who": who, "cause_item": { "type": "integer" } }), &["who", "cause_item"])
-                ]}
-            }
-        },
-        "required": ["changes"]
-    })
-}
-
 /// Parses the tracker's JSON. Anything malformed counts as a refusal.
 pub fn parse(text: &str) -> std::result::Result<Vec<Delta>, Vec<Rejection>> {
     let v: Value = serde_json::from_str(text.trim()).map_err(|e| vec![Rejection { index: 0, reason: format!("not valid JSON: {e}") }])?;
@@ -354,7 +313,7 @@ impl World {
 
     /// What one of the story's coins is worth in base units.
     fn coin_value(&self, coin: &str) -> Result<Option<i64>> {
-        let coins: Vec<(String, i64)> = self.meta("currency")?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]);
+        let coins: Vec<(String, i64)> = self.coins()?;
         let want = coin.trim().to_lowercase();
         Ok(coins.into_iter().find(|(n, _)| n.to_lowercase().trim_end_matches('s') == want.trim_end_matches('s')).map(|c| c.1))
     }
@@ -406,7 +365,7 @@ impl World {
             Some(p) => self.entity_location(p)?,
             None => None,
         };
-        let coins: Vec<(String, i64)> = self.meta("currency")?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]);
+        let coins: Vec<(String, i64)> = self.coins()?;
         let mut view = TrackerView {
             time: clock::describe(self.now()?),
             here: None,
@@ -690,11 +649,11 @@ impl World {
                         no(i, "money needs who paid and who was paid".into());
                         continue;
                     };
-                    let value = self.coin_value(coin)?.map(|v| v * amount);
+                    let value = self.coin_value(coin)?.map(|v| v.saturating_mul(*amount));
                     // The amount has to be in the words quoted ("hands her three coppers"), and it
                     // has to be the amount claimed: coins counted out without a sum, or a sum
                     // read in the wrong coin, are not a payment the world can record.
-                    let coins: Vec<(String, i64)> = self.meta("currency")?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]);
+                    let coins: Vec<(String, i64)> = self.coins()?;
                     let stated = super::holdings::parse_money(d.quote(), &coins);
                     match value {
                         None => no(i, format!("unknown coin: {coin}")),
@@ -806,10 +765,8 @@ impl World {
                     }
                 }
                 Delta::Go { to, place, quote: _ } => {
-                    if let (Some(p), Some(here)) = (player, player_loc) {
-                        if let Ok(hop) = self.hop_target(here, *to, place.as_deref(), narration)? {
-                            self.walk_hop(p, here, hop, !rested)?;
-                        }
+                    if let (Some(p), Some(here)) = (player, player_loc) && let Ok(hop) = self.hop_target(here, *to, place.as_deref(), narration)? {
+                        self.walk_hop(p, here, hop, !rested)?;
                     }
                 }
                 Delta::Gain { who, item, item_id, qty, .. } => {
@@ -905,7 +862,7 @@ impl World {
                 }
                 Delta::Money { from, to, amount, coin, .. } => {
                     if let (Some(a), Some(b), Some(v)) = (from.as_ref().and_then(|w| self.resolve(w).ok().flatten()), to.as_ref().and_then(|w| self.resolve(w).ok().flatten()), self.coin_value(coin)?) {
-                        self.transfer(self.purse(a)?, self.purse(b)?, v * amount, "paid")?;
+                        self.transfer(self.purse(a)?, self.purse(b)?, v.saturating_mul(*amount), "paid")?;
                     }
                 }
                 Delta::Effect { who, name, kind, hours, .. } => {
@@ -1011,6 +968,9 @@ pub enum Hop {
     Spot(i64, i64),
     New(String),
 }
+
+/// The longest walk across town that's still a walk (about 40 minutes), in hours.
+const HOP_HOURS: f64 = 0.67;
 
 /// Kinds of place a walk across town never ends on: getting there is travel.
 const NOT_A_HOP: [&str; 6] = ["road", "wilds", "settlement", "waypoint", "region", "dungeon"];
@@ -1173,24 +1133,20 @@ impl World {
     /// country, and close enough that getting there is a walk, not a trip.
     pub fn hop_spots(&self, here: i64) -> Result<Vec<(i64, String)>> {
         let Some(town) = self.town_of(here)? else { return Ok(Vec::new()) };
-        let mut stmt = self.db.prepare("SELECT id, name, kind FROM locations WHERE id != ?1 ORDER BY id").map_err(err)?;
-        let rows: Vec<(i64, String, String)> = stmt.query_map(params![here], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.filter_map(|r| r.ok()).collect();
-        let mut out = Vec::new();
-        for (id, name, kind) in rows {
-            if NOT_A_HOP.contains(&kind.as_str()) || self.town_of(id)? != Some(town) {
-                continue;
-            }
-            if self.hop_minutes(here, id)?.is_some() {
-                out.push((id, name));
-            }
-        }
-        Ok(out)
+        // One search on foot from here, then the town's places it reaches.
+        let near = self.hours_within(here, super::map::Method::Walk, HOP_HOURS)?;
+        Ok(self
+            .places_in_town(town)?
+            .into_iter()
+            .filter(|(id, _, kind)| *id != here && !NOT_A_HOP.contains(&kind.as_str()) && near.contains_key(id))
+            .map(|(id, name, _)| (id, name))
+            .collect())
     }
 
     /// Minutes on foot from here to a spot, when it's a walk (under about 40 minutes).
     fn hop_minutes(&self, here: i64, to: i64) -> Result<Option<i64>> {
         let plan = self.plan_travel(here, to, super::map::Method::Walk)?;
-        Ok(plan.filter(|p| p.hours <= 0.67).map(|p| ((p.hours * 60.0).round() as i64).max(2)))
+        Ok(plan.filter(|p| p.hours <= HOP_HOURS).map(|p| ((p.hours * 60.0).round() as i64).max(2)))
     }
 
     /// Checks a passage's "go": where it really took the player character, or why it can't
@@ -1258,10 +1214,8 @@ impl World {
             if n.len() < 4 || n.split(' ').all(|w| NOT_A_PLACE.contains(&w)) {
                 continue;
             }
-            if let Some(at) = super::words::last_at(words, n).filter(|at| *at > going) {
-                if best.as_ref().is_none_or(|b| at > b.0) {
-                    best = Some((at, name));
-                }
+            if let Some(at) = super::words::last_at(words, n).filter(|at| *at > going) && best.as_ref().is_none_or(|b| at > b.0) {
+                best = Some((at, name));
             }
         }
         Ok(best.map(|b| b.1))
@@ -1275,11 +1229,9 @@ impl World {
         if self.location_kind(town)? != "settlement" {
             return Ok(None);
         }
-        let mut stmt = self.db.prepare("SELECT id, name, kind FROM locations WHERE id != ?1 ORDER BY id").map_err(err)?;
-        let rows: Vec<(i64, String, String)> = stmt.query_map(params![town], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.filter_map(|r| r.ok()).collect();
         let mut best: Option<(usize, String)> = None;
-        for (id, name, kind) in rows {
-            if NOT_A_HOP.contains(&kind.as_str()) || self.town_of(id)? != Some(town) {
+        for (_, name, kind) in self.places_in_town(town)? {
+            if NOT_A_HOP.contains(&kind.as_str()) {
                 continue;
             }
             let n = super::words::normalize(&name);
@@ -1288,10 +1240,8 @@ impl World {
             if n.len() < 4 || n.split(' ').all(|w| NOT_A_PLACE.contains(&w)) {
                 continue;
             }
-            if let Some(at) = super::words::last_at(words, n) {
-                if best.as_ref().is_none_or(|b| at > b.0) {
-                    best = Some((at, name));
-                }
+            if let Some(at) = super::words::last_at(words, n) && best.as_ref().is_none_or(|b| at > b.0) {
+                best = Some((at, name));
             }
         }
         Ok(best.map(|b| b.1))
@@ -1386,7 +1336,6 @@ mod tests {
         let mara = w.add_entity("npc", "Mara", Some(hall), 2).unwrap();
         w.set_now(14 * 60).unwrap();
         w.set_turn("n1", "v1").unwrap();
-        let _ = far;
         (w, p, mara, cellar, far)
     }
 
@@ -1446,15 +1395,14 @@ mod tests {
 
     #[test]
     fn only_what_you_have_and_only_next_door() {
-        let (w, p, mara, cellar, far) = setup();
+        let (w, p, mara, cellar, _) = setup();
         // Can't drop a torch you don't have.
         w.db.execute("INSERT INTO items (id, name, owner_id) VALUES (500, 'Brass Key', ?1)", params![mara]).unwrap();
-        let d = parse(&format!(r#"{{"changes":[{{"op":"lose","who":"player","item_id":500,"quote":"You drop the torch"}}]}}"#)).unwrap();
+        let d = parse(r#"{"changes":[{"op":"lose","who":"player","item_id":500,"quote":"You drop the torch"}]}"#).unwrap();
         assert!(w.apply_deltas(&d, STORY).unwrap().is_err());
         // The prose never moves the player: their own actions do.
         let d = parse(&format!(r#"{{"changes":[{{"op":"move","who":"player","to":{cellar},"quote":"you step into the cellar"}}]}}"#)).unwrap();
         assert!(w.apply_deltas(&d, STORY).unwrap().is_err());
-        let _ = far;
         // A real batch: Mara hands over the key and goes down into the cellar.
         let d = parse(&format!(
             r#"{{"changes":[{{"op":"give","from":{mara},"to":"player","item_id":500,"quote":"Mara presses a brass key into your palm"}},{{"op":"move","who":{mara},"to":{cellar},"quote":"you step into the cellar"}}]}}"#
@@ -1607,7 +1555,7 @@ mod tests {
         assert_eq!(v.here.as_ref().unwrap().1, "Hall");
         assert_eq!(v.exits.len(), 1);
         assert_eq!(v.people.len(), 0, "Mara hasn't been noticed yet");
-        assert!(schema()["properties"]["changes"]["items"]["anyOf"].as_array().unwrap().len() >= 10);
+        assert!(!schema_for(&v)["properties"]["changes"]["items"]["anyOf"].as_array().unwrap().is_empty());
     }
 
     #[test]

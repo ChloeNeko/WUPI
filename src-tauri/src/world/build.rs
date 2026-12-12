@@ -13,7 +13,6 @@ use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::clock;
 use super::economy::{WEALTH, WORLD_ACCOUNT};
 use super::fog::{KNOWN, SENSED};
 use super::map::{Encounter, Method, Nature};
@@ -789,6 +788,7 @@ pub fn start_schema() -> Value {
     }))
 }
 
+#[cfg(test)]
 pub fn build_schema(b: &Budget) -> Value {
     let people = b.people_max + b.hostiles;
     obj(json!({
@@ -1075,7 +1075,7 @@ impl World {
             _ => (150000, 400000),
         };
         // As much as they're said to have, when it's said; otherwise what their wealth suggests.
-        let currency: Vec<(String, i64)> = self.meta("currency")?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]);
+        let currency: Vec<(String, i64)> = self.coins()?;
         let coins = super::holdings::parse_money(&s.money, &currency).unwrap_or_else(|| referee.range(lo, hi));
         let purse = self.purse(entity)?;
         self.transfer(WORLD_ACCOUNT, purse, coins, "starting money")?;
@@ -1187,7 +1187,7 @@ impl World {
             .map_err(err)
     }
 
-    /// Places next to this one, with the routes there: (location, name, route, concealment).
+    /// Places a route joins to this one: (location, name).
     fn neighbors(&self, id: i64) -> Result<Vec<(i64, String)>> {
         let mut stmt = self
             .db
@@ -1447,8 +1447,7 @@ impl World {
         } else if let Some(id) = existing {
             id
         } else {
-            let id = self.add_location(Some(area), pick(&PLACE_KINDS, &s.place.kind, "other"), &place_name, danger, "generated")?;
-            id
+            self.add_location(Some(area), pick(&PLACE_KINDS, &s.place.kind, "other"), &place_name, danger, "generated")?
         };
         let was_built = self.is_built(place)? && (existing.is_some() || place == area);
         if !was_built {
@@ -1682,14 +1681,9 @@ impl World {
             .optional()
             .map_err(err)?
             .unwrap_or(50) as f64;
-        let mut out = Vec::new();
-        for (id, name, cat, value, quality, tcat, tval) in rows {
-            let category = tcat.unwrap_or(cat);
-            let base = tval.unwrap_or(value).max(1);
-            let fair = self.fair_price(loc, &category, base, quality)?;
-            out.push((id, name, (fair as f64 * (1.0 + greed / 400.0)).round() as i64));
-        }
-        Ok(out)
+        let things: Vec<(String, i64, i32)> = rows.iter().map(|(_, _, cat, value, quality, tcat, tval)| (tcat.clone().unwrap_or_else(|| cat.clone()), tval.unwrap_or(*value).max(1), *quality)).collect();
+        let fair = self.fair_prices(loc, &things.iter().map(|(c, b, q)| (c.as_str(), *b, *q)).collect::<Vec<_>>())?;
+        Ok(rows.into_iter().zip(fair).map(|((id, name, ..), fair)| (id, name, (fair as f64 * (1.0 + greed / 400.0)).round() as i64)).collect())
     }
 
     /// What a vendor deals in, or None if they aren't one.
@@ -1830,13 +1824,18 @@ impl World {
             _ => Method::Walk,
         };
         // The way they asked for, or else whatever gets them there: from where they stand, or
-        // else out through the wider area they're in.
+        // else out through the wider area they're in. Each way is tried once, from each start
+        // once; journeys never teleport.
+        let mut methods: Vec<Method> = Vec::with_capacity(4);
+        for m in [method, Method::Walk, Method::Ride, Method::Ship] {
+            if m != Method::Teleport && !methods.contains(&m) {
+                methods.push(m);
+            }
+        }
+        let froms: &[i64] = if here == start { &[here] } else { &[here, start] };
         let mut plan = None;
-        'find: for from in [here, start] {
-            for m in [method, Method::Walk, Method::Ride, Method::Ship] {
-                if m == Method::Teleport {
-                    continue;
-                }
+        'find: for &from in froms {
+            for &m in &methods {
                 if let Some(p) = self.plan_travel(from, dest, m)? {
                     plan = Some((from, p));
                     break 'find;
@@ -1852,12 +1851,10 @@ impl World {
         let mut trip = self.travel(referee, player, &plan)?;
         // A town or other area is a container: arriving puts them at the spot the way in reaches.
         let mut entry = None;
-        if trip.arrived {
-            if let Some(spot) = self.entry_spot(trip.location)? {
-                self.move_entity(player, spot)?;
-                trip.location = spot;
-                entry = Some(self.location_name(spot)?);
-            }
+        if trip.arrived && let Some(spot) = self.entry_spot(trip.location)? {
+            self.move_entity(player, spot)?;
+            trip.location = spot;
+            entry = Some(self.location_name(spot)?);
         }
         let took = describe_span(self.now()? - before, trip.nights);
         let how = match plan.method {
@@ -1956,14 +1953,10 @@ impl World {
         let v: i64 = self.db.query_row("SELECT MAX(perception, tier * 3) FROM entities WHERE id = ?1", params![id], |r| r.get(0)).map_err(err)?;
         Ok(v as f64)
     }
-
-    pub fn time_words(&self) -> Result<String> {
-        Ok(clock::describe(self.now()?))
-    }
 }
 
 fn attr(s: &str) -> String {
-    s.replace('"', "'").replace('<', "").replace('>', "")
+    s.replace('"', "'").replace(['<', '>'], "")
 }
 
 /// "two days", "five hours", "about an hour", "a few minutes".
@@ -2326,7 +2319,7 @@ mod tests {
             let mut s = w.db.prepare("SELECT name, tier, hostile FROM entities WHERE location_id = ?1 ORDER BY id").unwrap();
             s.query_map(params![street], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(|r| r.unwrap()).collect()
         };
-        assert_eq!(tiers, vec![("Cutpurse".into(), 4, true), ("Second Thug".into(), 9.min(6), false)], "one hostile at the rolled tier, the rest capped");
+        assert_eq!(tiers, vec![("Cutpurse".into(), 4, true), ("Second Thug".into(), 6, false)], "one hostile at the rolled tier, the rest capped");
         // The tavern is already connected, so only one new way out was added.
         let names: Vec<String> = w.neighbors(street).unwrap().into_iter().map(|(_, n)| n).collect();
         assert_eq!(names.len(), 2, "{names:?}");

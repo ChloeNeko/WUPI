@@ -85,10 +85,8 @@ pub fn root() -> Option<PathBuf> {
 }
 
 fn write(text: &str) {
-    if let Some(s) = SESSION.get() {
-        if let Ok(mut f) = s.file.lock() {
-            let _ = f.write_all(text.as_bytes());
-        }
+    if let Some(s) = SESSION.get() && let Ok(mut f) = s.file.lock() {
+        let _ = f.write_all(text.as_bytes());
     }
 }
 

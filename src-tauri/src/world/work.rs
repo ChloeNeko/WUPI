@@ -47,27 +47,6 @@ pub fn role_of(words: &str) -> Option<(&'static str, &'static str)> {
     ROLES.iter().find(|(keys, _, _)| super::words::any(words, keys)).map(|(_, role, skill)| (*role, *skill))
 }
 
-fn number_word(w: &str) -> Option<i64> {
-    Some(match w {
-        "a" | "an" | "one" => 1,
-        "two" | "couple" => 2,
-        "three" | "few" => 3,
-        "four" => 4,
-        "five" => 5,
-        "six" => 6,
-        "seven" => 7,
-        "eight" => 8,
-        "nine" => 9,
-        "ten" => 10,
-        "eleven" => 11,
-        "twelve" => 12,
-        "fourteen" => 14,
-        "twenty" => 20,
-        "thirty" => 30,
-        _ => w.parse().ok()?,
-    })
-}
-
 /// A stretch of time in words ("three hours", "2 days", "a week", "all day", "until dawn"), in
 /// minutes. None when the words name no span.
 pub fn span_minutes(words: &str, now: i64) -> Option<i64> {
@@ -89,7 +68,7 @@ pub fn span_minutes(words: &str, now: i64) -> Option<i64> {
     }
     if said(&["rest of the day", "rest of the afternoon", "until evening", "till evening", "until dark", "till dark", "until sundown", "till sundown", "until sunset", "till sunset", "until dusk", "till dusk"]) {
         // Already evening: the day is all but done.
-        return if today >= 19 * clock::HOUR || today < 5 * clock::HOUR { Some(clock::HOUR) } else { until(19) };
+        return if !(5 * clock::HOUR..19 * clock::HOUR).contains(&today) { Some(clock::HOUR) } else { until(19) };
     }
     // "The rest of the night" in broad day: there's none left.
     if said(&["rest of the night"]) && (7 * clock::HOUR..17 * clock::HOUR).contains(&today) {
@@ -110,7 +89,7 @@ pub fn span_minutes(words: &str, now: i64) -> Option<i64> {
             "shift" => 8 * clock::HOUR,
             _ => continue,
         };
-        let n = if i > 0 { tokens[i - 1].parse::<i64>().ok().or_else(|| number_word(tokens[i - 1])) } else { None };
+        let n = if i > 0 { super::holdings::number_word(tokens[i - 1]) } else { None };
         // "half a day", "half an hour"
         if i >= 2 && tokens[i - 2] == "half" {
             return Some(unit / 2);
@@ -120,7 +99,6 @@ pub fn span_minutes(words: &str, now: i64) -> Option<i64> {
     if w.contains("all day") || w.contains("whole day") {
         return Some(10 * clock::HOUR);
     }
-    let today = now.rem_euclid(clock::DAY);
     if w.contains("tonight") || w.contains("by nightfall") || w.contains("by evening") {
         return Some((20 * clock::HOUR - today).max(clock::HOUR));
     }
@@ -138,7 +116,7 @@ pub fn span_minutes(words: &str, now: i64) -> Option<i64> {
 pub fn morning_start(words: &str, now: i64) -> i64 {
     let w = words.to_lowercase();
     let tod = now.rem_euclid(clock::DAY);
-    let evening = tod >= 17 * clock::HOUR || tod < 4 * clock::HOUR;
+    let evening = !(4 * clock::HOUR..17 * clock::HOUR).contains(&tod);
     let morning = ["morning", "dawn", "first light", "tomorrow", "daybreak", "sunrise", "at six", "early tide"].iter().any(|p| w.contains(p));
     let through = ["until morning", "till morning", "until dawn", "till dawn", "until tomorrow", "till tomorrow", "through the night", "overnight", "all night", "tonight", "night shift"].iter().any(|p| w.contains(p));
     if through {
@@ -207,7 +185,6 @@ impl World {
     }
 
     /// The player works for a while. `employer` is who they work for, if anyone here.
-    #[allow(clippy::too_many_arguments)]
     pub fn work(&self, referee: &mut Referee, key: &str, pid: i64, pname: &str, here: i64, employer: Option<&Body>, words: &str, ability: f64, foes: bool) -> Result<Vec<String>> {
         if foes {
             return Ok(vec![format!("{pname} can't work with enemies at hand.")]);
@@ -224,22 +201,18 @@ impl World {
         .clamp(clock::HOUR, 14 * clock::HOUR);
         let hours = minutes as f64 / 60.0;
         // Their own business here: working it is being there.
-        if employer.is_none() {
-            if let Some(h) = self.holding_here(here, pid)? {
-                let (_, skill) = self.business_kind_of(h)?;
-                self.add_owner_hours(h, hours)?;
-                let mut lines = self.wait_for_morning(pname, wait)?;
-                self.exert(pid, (hours * 4.0).round() as i32)?;
-                let t = self.advance(minutes)?;
-                self.set_meta("rested", "1")?;
-                lines.push(format!("{pname} works at {} for {} hours, until {}.", self.holding_name(h)?, hours.round(), clock::describe(t)));
-                if !skill.is_empty() {
-                    if let Some(r) = self.practice(pid, skill, growth::lesson(0.6) * hours / 4.0, false, 5)? {
-                        lines.push(format!("{pname} has grown {r} at {skill}."));
-                    }
-                }
-                return Ok(lines);
+        if employer.is_none() && let Some(h) = self.holding_here(here, pid)? {
+            let (_, skill) = self.business_kind_of(h)?;
+            self.add_owner_hours(h, hours)?;
+            let mut lines = self.wait_for_morning(pname, wait)?;
+            self.exert(pid, (hours * 4.0).round() as i32)?;
+            let t = self.advance(minutes)?;
+            self.set_meta("rested", "1")?;
+            lines.push(format!("{pname} works at {} for {} hours, until {}.", self.holding_name(h)?, hours.round(), clock::describe(t)));
+            if !skill.is_empty() && let Some(r) = self.practice(pid, skill, growth::lesson(0.6) * hours / 4.0, false, 5)? {
+                lines.push(format!("{pname} has grown {r} at {skill}."));
             }
+            return Ok(lines);
         }
         let detail = match employer {
             Some(b) => self.db.query_row("SELECT detail FROM entities WHERE id = ?1", params![b.id], |r| r.get::<_, String>(0)).map_err(err)?,
@@ -258,10 +231,8 @@ impl World {
         if employer.is_none() && self.settlement_of(here)?.is_none() {
             return Ok(vec![format!("{pname} looks for work, but there's nobody out here to work for.")]);
         }
-        if let Some(b) = employer {
-            if b.hostile {
-                return Ok(vec![format!("{pname} offers to work for {}, who has other ideas.", b.name)]);
-            }
+        if let Some(b) = employer && b.hostile {
+            return Ok(vec![format!("{pname} offers to work for {}, who has other ideas.", b.name)]);
         }
         // Already working for them, or asking to start.
         let existing: Option<i64> = match employer {

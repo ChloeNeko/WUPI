@@ -158,8 +158,9 @@ static API: OnceLock<Api> = OnceLock::new();
 pub fn init(data: &Path) {
     let file = data.join("Settings").join("api.json");
     let saved: Saved = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    let http = reqwest::Client::builder().pool_idle_timeout(Duration::from_secs(90)).build().unwrap_or_default();
-    let _ = API.set(Api {
+    // A dead address fails in seconds, so the local model takes over without a long wait.
+    let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).pool_idle_timeout(Duration::from_secs(90)).build().unwrap_or_default();
+    let loaded = API.set(Api {
         file,
         config: RwLock::new(saved.config),
         caps: RwLock::new(saved.caps),
@@ -167,7 +168,10 @@ pub fn init(data: &Path) {
         benched: Mutex::new(None),
         http,
     });
-    recheck(false);
+    // Only on the first load: an engine restart (ai_reload) asks for its own check.
+    if loaded.is_ok() {
+        recheck(false);
+    }
 }
 
 fn api() -> Option<&'static Api> {
@@ -200,6 +204,25 @@ pub fn set_config(c: ApiConfig) -> Result<(), String> {
     let before = config();
     // A new address, key or model is a new connection; a new setting is just a setting.
     let reconnect = before.target() != c.target() || before.key != c.key || before.provider != c.provider || (before.narration || before.tracking) != (c.narration || c.tracking);
+    // Never the key itself: session logs get sent around.
+    let on = |b: bool| if b { "on" } else { "off" };
+    crate::logs::line(&format!(
+        "[api] settings: {} at {}, model {}, key {}, narration {}, tracking {}, thinking {}, sampler t {} top_p {} top_k {} min_p {} rep {} freq {} pres {}",
+        c.provider,
+        c.base_url.trim(),
+        if c.model.trim().is_empty() { "not set" } else { c.model.trim() },
+        if c.key.trim().is_empty() { "not set" } else { "set" },
+        on(c.narration),
+        on(c.tracking),
+        c.thinking,
+        c.temperature,
+        c.top_p,
+        c.top_k,
+        c.min_p,
+        c.repetition_penalty,
+        c.frequency_penalty,
+        c.presence_penalty
+    ));
     if let Ok(mut cur) = a.config.write() {
         *cur = c;
     }
@@ -219,18 +242,14 @@ pub fn status() -> ApiStatus {
 }
 
 fn set_status(state: &str, error: Option<String>) {
-    if let Some(a) = api() {
-        if let Ok(mut s) = a.status.lock() {
-            *s = (state.into(), error);
-        }
+    if let Some(a) = api() && let Ok(mut s) = a.status.lock() {
+        *s = (state.into(), error);
     }
 }
 
 fn bench(why: &str) {
-    if let Some(a) = api() {
-        if let Ok(mut b) = a.benched.lock() {
-            *b = Some(Instant::now() + BENCH);
-        }
+    if let Some(a) = api() && let Ok(mut b) = a.benched.lock() {
+        *b = Some(Instant::now() + BENCH);
     }
     set_status("failed", Some(why.to_string()));
     crate::logs::line(&format!("[api] can't use the API for the next {}s: {why}", BENCH.as_secs()));
@@ -266,10 +285,8 @@ pub fn recheck(fresh: bool) {
                     k.json,
                     k.max_key
                 ));
-                if let Some(a) = api() {
-                    if let Ok(mut cur) = a.caps.write() {
-                        *cur = Some(k);
-                    }
+                if let Some(a) = api() && let Ok(mut cur) = a.caps.write() {
+                    *cur = Some(k);
                 }
                 save();
                 set_status("connected", None);
@@ -463,10 +480,12 @@ pub fn online_only() -> bool {
 
 /// The API's settings when it should take this call: narration (the narrator slot, anything
 /// that writes) or tracking (the tracker slot), with the API set up, connected and not benched.
-/// Online Only, every call that writes.
+/// Online Only, every call that writes, benched or not: there is no local model to take it, so
+/// a bench would only fail every call (and its retries) for a minute after one bad moment.
 pub fn route(body: &Value) -> Option<ApiConfig> {
     let c = config();
-    (!benched() && caps().is_some() && takes(&c, body, online_only())).then_some(c)
+    let everything = online_only();
+    ((everything || !benched()) && caps().is_some() && takes(&c, body, everything)).then_some(c)
 }
 
 fn takes(c: &ApiConfig, body: &Value, everything: bool) -> bool {
@@ -475,7 +494,7 @@ fn takes(c: &ApiConfig, body: &Value, everything: bool) -> bool {
         && match body["id_slot"].as_u64() {
             _ if everything => writes,
             Some(0) => c.narration && writes,
-            Some(2) => c.tracking,
+            Some(2) => c.tracking && writes,
             _ => false,
         }
 }
@@ -483,7 +502,8 @@ fn takes(c: &ApiConfig, body: &Value, everything: bool) -> bool {
 /// Whether narration is going to the API right now (the name guard stands down).
 pub fn narrating() -> bool {
     let c = config();
-    c.ready() && (c.narration || online_only()) && !benched() && caps().is_some()
+    let everything = online_only();
+    c.ready() && (c.narration || everything) && (everything || !benched()) && caps().is_some()
 }
 
 /* Prompts into messages */
@@ -534,6 +554,10 @@ fn request(c: &ApiConfig, k: &Caps, body: &Value, stream: bool) -> Value {
     let thinking = if c.thinking == "default" || k.thinking.contains(&c.thinking) { c.thinking.as_str() } else { "default" };
     let room = if thinking == "off" { 0 } else { THINKING_ROOM };
     let mut r = json!({ "model": c.model.trim(), "messages": msgs, "stream": stream });
+    if stream && matches!(c.provider.as_str(), "openai" | "deepseek") {
+        // These only send a streamed answer's token counts (for the session log) when asked.
+        r["stream_options"] = json!({ "include_usage": true });
+    }
     r[if k.max_key.is_empty() { "max_tokens" } else { k.max_key.as_str() }] = json!(body["n_predict"].as_u64().unwrap_or(1024) + room);
     if k.takes("temperature") {
         let t = body["temperature"].as_f64().unwrap_or(1.0);
@@ -555,10 +579,8 @@ fn request(c: &ApiConfig, k: &Caps, body: &Value, stream: bool) -> Value {
             }
         }
     }
-    if k.takes("seed") {
-        if let Some(s) = body.get("seed") {
-            r["seed"] = s.clone();
-        }
+    if k.takes("seed") && let Some(s) = body.get("seed") {
+        r["seed"] = s.clone();
     }
     if let Some(s) = schema {
         match k.json.as_str() {
@@ -594,7 +616,12 @@ async fn send(http: &reqwest::Client, c: &ApiConfig, body: &Value, limit: Durati
     if !status.is_success() {
         return Err(format!("{status}: {}", text.chars().take(400).collect::<String>()));
     }
-    serde_json::from_str(&text).map_err(|e| format!("not a chat answer ({e}): {}", text.chars().take(200).collect::<String>()))
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("not a chat answer ({e}): {}", text.chars().take(200).collect::<String>()))?;
+    // Some providers (OpenRouter's upstream failures among them) answer 200 with an error inside.
+    if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
+        return Err(format!("the API: {e}"));
+    }
+    Ok(v)
 }
 
 fn content(v: &Value) -> String {
@@ -615,6 +642,21 @@ fn strip_fences(t: &str) -> &str {
     let t = t.trim();
     let t = t.strip_prefix("```json").or_else(|| t.strip_prefix("```")).unwrap_or(t);
     t.strip_suffix("```").unwrap_or(t).trim()
+}
+
+/// The JSON object in a structured answer. Some models (or the providers serving them) put their
+/// thinking in the answer as a `<think>` block, fence the JSON, or say a few words around it.
+fn json_answer(t: &str) -> Option<String> {
+    let t = match t.find("</think>") {
+        Some(end) if t.trim_start().starts_with("<think>") => &t[end + "</think>".len()..],
+        _ => t,
+    };
+    let fenced = strip_fences(t);
+    if serde_json::from_str::<Value>(fenced).is_ok() {
+        return Some(fenced.to_string());
+    }
+    let inner = t.get(t.find('{')?..=t.rfind('}')?)?;
+    serde_json::from_str::<Value>(inner).is_ok().then(|| inner.to_string())
 }
 
 /// A request the provider turned down over `response_format`.
@@ -643,25 +685,22 @@ pub async fn complete(c: &ApiConfig, body: &Value) -> Result<Value, String> {
     let mut k = caps().ok_or("the API isn't connected")?;
     let started = Instant::now();
     let mut r = send(&a.http, c, &request(c, &k, body, false), WHOLE).await;
-    if let Err(e) = &r {
-        if body.get("json_schema").is_some() && k.json != "none" && schema_refused(e) {
-            if let Some(d) = downgrade_json() {
-                k = d;
-                r = send(&a.http, c, &request(c, &k, body, false), WHOLE).await;
-            }
-        }
+    if let Err(e) = &r && body.get("json_schema").is_some() && k.json != "none" && schema_refused(e) && let Some(d) = downgrade_json() {
+        k = d;
+        r = send(&a.http, c, &request(c, &k, body, false), WHOLE).await;
     }
     let v = r.inspect_err(|e| bench(e))?;
     set_status("connected", None);
     let mut text = content(&v);
-    if body.get("json_schema").is_some() {
-        let inner = strip_fences(&text).to_string();
-        if serde_json::from_str::<Value>(&inner).is_err() {
-            return Err(format!("the answer wasn't JSON: {}", text.chars().take(200).collect::<String>()));
-        }
-        text = inner;
-    }
     let cut = v.pointer("/choices/0/finish_reason").and_then(Value::as_str) == Some("length");
+    // Cut off with nothing written (a thinking model that used its whole budget): the caller asks
+    // again with more room. Empty for any other reason is no answer at all.
+    if text.trim().is_empty() && !cut {
+        return Err("the API's answer was empty".into());
+    }
+    if body.get("json_schema").is_some() {
+        text = json_answer(&text).ok_or_else(|| format!("the answer wasn't JSON: {}", text.chars().take(200).collect::<String>()))?;
+    }
     let ms = started.elapsed().as_millis();
     Ok(json!({ "content": text, "timings": timings(v.get("usage"), text.len(), ms), "stop_type": if cut { "limit" } else { "eos" } }))
 }
@@ -746,7 +785,7 @@ mod tests {
 
     #[test]
     fn a_prompt_reads_back_into_chat_messages_with_nothing_of_gemma_left() {
-        let p = format!("{BOS}{}{}{}{}{}{MODEL_OPEN}", turn("system", "Be a narrator."), turn("user", "<story_start/>"), format!("{MODEL_OPEN}The door creaks.<turn|>\n"), turn("user", "<player>\nI enter.\n</player>"), turn("user", "<gm>\nnote\n</gm>"));
+        let p = format!("{BOS}{}{}{MODEL_OPEN}The door creaks.<turn|>\n{}{}{MODEL_OPEN}", turn("system", "Be a narrator."), turn("user", "<story_start/>"), turn("user", "<player>\nI enter.\n</player>"), turn("user", "<gm>\nnote\n</gm>"));
         let m = messages(&p);
         assert_eq!(m.len(), 4);
         assert_eq!((m[0]["role"].as_str(), m[0]["content"].as_str()), (Some("system"), Some("Be a narrator.")));
@@ -799,5 +838,16 @@ mod tests {
         assert_eq!(Value::Object(thinking_fields("deepseek", "high")), json!({ "reasoning_effort": "high" }));
         assert_eq!(Value::Object(thinking_fields("openai", "off")), json!({ "reasoning_effort": "none" }));
         assert!(thinking_fields("custom", "default").is_empty());
+    }
+
+    #[test]
+    fn a_structured_answer_is_found_inside_thinking_fences_and_chatter() {
+        assert_eq!(json_answer("{\"a\":1}").as_deref(), Some("{\"a\":1}"));
+        assert_eq!(json_answer("```json\n{\"a\":1}\n```").as_deref(), Some("{\"a\":1}"));
+        assert_eq!(json_answer("<think>\nhmm {not json}\n</think>\n{\"a\":1}").as_deref(), Some("{\"a\":1}"));
+        assert_eq!(json_answer("Here it is: {\"a\":{\"b\":2}} done.").as_deref(), Some("{\"a\":{\"b\":2}}"));
+        for bad in ["", "no json here", "} backwards {", "{\"a\":"] {
+            assert_eq!(json_answer(bad), None, "{bad}");
+        }
     }
 }

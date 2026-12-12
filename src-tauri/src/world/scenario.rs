@@ -418,8 +418,11 @@ impl World {
             Some(p) => self.entity_location(p)?,
             None => None,
         };
+        // Counted from this life's Day 1, like every other day the card names (scenario_day): an
+        // heir arriving years later would otherwise get every entry still to come at once.
+        let day0: i64 = self.meta("scenario_day0")?.and_then(|v| v.parse().ok()).unwrap_or(0);
         for (i, t) in s.timeline.iter().enumerate() {
-            let at = (t.day - 1) * DAY + t.hour.clamp(0, 23) * HOUR;
+            let at = (day0 + t.day - 1) * DAY + t.hour.clamp(0, 23) * HOUR;
             let key = format!("{i}");
             if at > now || self.marked("timeline", &key)? {
                 continue;

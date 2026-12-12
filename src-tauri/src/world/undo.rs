@@ -73,13 +73,16 @@ pub(super) fn install(db: &Connection) -> Result<()> {
         let insert = |row: &str| format!("'INSERT INTO \"{t}\" (rowid,{names}) VALUES('||{row}.rowid||',{})'", vals(row));
         let update = |row: &str, key: &str| format!("'UPDATE \"{t}\" SET {} WHERE rowid='||{key}.rowid", set(row));
         let delete = |row: &str| format!("'DELETE FROM \"{t}\" WHERE rowid='||{row}.rowid");
+        let row = |r: &str| std::iter::once(format!("{r}.rowid")).chain(cols.iter().map(|c| format!("{r}.\"{c}\""))).collect::<Vec<_>>().join(",");
         let when = "WHEN (SELECT turn FROM undo_state WHERE id = 1) IS NOT NULL";
+        // An update that leaves the row as it was has nothing to undo, so it isn't journaled.
+        let changed = format!("{when} AND ({}) IS NOT ({})", row("OLD"), row("NEW"));
         let log = "INSERT INTO undo_log (turn, variant, sql, redo) SELECT turn, variant,";
         sql += &format!(
             "DROP TRIGGER IF EXISTS undo_{t}_i; DROP TRIGGER IF EXISTS undo_{t}_u; DROP TRIGGER IF EXISTS undo_{t}_d;
              CREATE TRIGGER undo_{t}_i AFTER INSERT ON \"{t}\" {when} BEGIN
                {log} {}, {} FROM undo_state WHERE id = 1; END;
-             CREATE TRIGGER undo_{t}_u AFTER UPDATE ON \"{t}\" {when} BEGIN
+             CREATE TRIGGER undo_{t}_u AFTER UPDATE ON \"{t}\" {changed} BEGIN
                {log} {}, {} FROM undo_state WHERE id = 1; END;
              CREATE TRIGGER undo_{t}_d AFTER DELETE ON \"{t}\" {when} BEGIN
                {log} {}, {} FROM undo_state WHERE id = 1; END;\n",
@@ -245,14 +248,12 @@ impl World {
             let mut report = SyncReport::default();
 
             // A reroll in progress: keep the old version's changes for later.
-            if let Some(r) = reroll_of {
-                if dead.iter().any(|t| t == r) && w.is_suffix(r)? {
-                    if let Some(v) = w.logged_variant(r)? {
-                        w.stash(r, &v)?;
-                        report.stashed.push((r.to_string(), v));
-                    }
-                    dead.retain(|t| t != r);
+            if let Some(r) = reroll_of && dead.iter().any(|t| t == r) && w.is_suffix(r)? {
+                if let Some(v) = w.logged_variant(r)? {
+                    w.stash(r, &v)?;
+                    report.stashed.push((r.to_string(), v));
                 }
+                dead.retain(|t| t != r);
             }
 
             if !dead.is_empty() {

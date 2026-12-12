@@ -40,7 +40,6 @@ pub struct Thread {
     pub note: String,
     pub due_at: Option<i64>,
     pub overdue: bool,
-    pub opened_at: i64,
     pub closed_at: Option<i64>,
     pub rev: i64,
     pub opened_rev: i64,
@@ -181,7 +180,7 @@ impl World {
         let mut stmt = self
             .db
             .prepare(&format!(
-                "SELECT id, kind, text, who, status, note, due_at, overdue, opened_at, closed_at, rev, opened_rev FROM threads {filter} ORDER BY id"
+                "SELECT id, kind, text, who, status, note, due_at, overdue, closed_at, rev, opened_rev FROM threads {filter} ORDER BY id"
             ))
             .map_err(err)?;
         let rows = stmt
@@ -195,10 +194,9 @@ impl World {
                     note: r.get(5)?,
                     due_at: r.get(6)?,
                     overdue: r.get::<_, i64>(7)? != 0,
-                    opened_at: r.get(8)?,
-                    closed_at: r.get(9)?,
-                    rev: r.get(10)?,
-                    opened_rev: r.get(11)?,
+                    closed_at: r.get(8)?,
+                    rev: r.get(9)?,
+                    opened_rev: r.get(10)?,
                 })
             })
             .map_err(err)?;
@@ -260,18 +258,16 @@ impl World {
         // Keeping your word to someone, on time, counts with them; breaking it costs.
         if t.kind != "mystery" && t.kind != "threat" && t.kind != "grudge" {
             let on_player: bool = self.db.query_row("SELECT on_player FROM threads WHERE id = ?1", params![u.id], |r| r.get(0)).map_err(err)?;
-            if on_player {
-                if let Some(owed) = self.person_named_in(&t.who, &[])? {
-                    match status.as_str() {
-                        "done" if !t.overdue => self.word_kept(owed, &t.text, 1)?,
-                        "failed" | "dropped" => {
-                            let penalized: i32 = self.db.query_row("SELECT penalized FROM threads WHERE id = ?1", params![u.id], |r| r.get(0)).map_err(err)?;
-                            if penalized == 0 {
-                                self.word_kept(owed, &t.text, -2)?;
-                            }
+            if on_player && let Some(owed) = self.person_named_in(&t.who, &[])? {
+                match status.as_str() {
+                    "done" if !t.overdue => self.word_kept(owed, &t.text, 1)?,
+                    "failed" | "dropped" => {
+                        let penalized: i32 = self.db.query_row("SELECT penalized FROM threads WHERE id = ?1", params![u.id], |r| r.get(0)).map_err(err)?;
+                        if penalized == 0 {
+                            self.word_kept(owed, &t.text, -2)?;
                         }
-                        _ => {}
                     }
+                    _ => {}
                 }
             }
         }

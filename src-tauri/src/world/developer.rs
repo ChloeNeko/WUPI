@@ -47,7 +47,10 @@ pub struct FactionShift {
 pub struct RumorIn {
     pub place: i64,
     pub text: String,
+    /// Asked for so the Developer weighs how true its rumor is; never written down where anyone
+    /// in the world could read it (the whole answer is in the session log).
     #[serde(default)]
+    #[allow(dead_code)]
     pub truth: String,
 }
 
@@ -173,7 +176,6 @@ impl World {
                             "project_done" => format!("{n} was finished"),
                             "occupied" => format!("{n} moved in nearby"),
                             "rebellion" => "the townsfolk rose up against their ruler".into(),
-                            "staff_quit" => return None,
                             _ => return None,
                         })
                     })
@@ -303,7 +305,6 @@ impl World {
                 .map_err(err)?;
             let fact = self.db.last_insert_rowid();
             self.seed_hearsay(r.place, fact, 0.35)?;
-            let _ = &r.truth;
         }
         let mut last = whats.join(" ");
         if last.chars().count() > 1200 {

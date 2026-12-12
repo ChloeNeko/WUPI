@@ -43,6 +43,7 @@ async fn post(http: &reqwest::Client, url: String, body: &Value, limit: Duration
 /// Every whole completion goes through here, so each one is in the session log (logs.rs). A
 /// job the online API takes (api.rs) goes there first; if that fails, the local model answers.
 async fn completion(http: &reqwest::Client, s: &Server, body: &Value) -> Result<Value, String> {
+    let mut api_error = None;
     if let Some(c) = super::api::route(body) {
         let started = std::time::Instant::now();
         let r = super::api::complete(&c, body).await;
@@ -54,12 +55,16 @@ async fn completion(http: &reqwest::Client, s: &Server, body: &Value) -> Result<
             }
             Err(e) => {
                 crate::logs::call(body, "", None, ms, false, Some(&e), Some(&c.model));
-                crate::logs::line("[api] the local model takes this call");
+                if !s.is_offline() {
+                    crate::logs::line("[api] the local model takes this call");
+                }
+                api_error = Some(e);
             }
         }
     }
     if s.is_offline() {
-        return Err(super::engine::OFFLINE.into());
+        // Online Only: the API's own reason is the one worth showing and retrying on.
+        return Err(api_error.unwrap_or_else(|| super::engine::OFFLINE.into()));
     }
     let started = std::time::Instant::now();
     let r = post(http, s.url("/completion"), body, WHOLE).await;
@@ -175,6 +180,10 @@ pub async fn stream(
             }
             Err((partial, e)) => {
                 crate::logs::call(&body, &partial, None, ms, true, Some(&e), Some(&c.model));
+                // Online Only: there is no local model to carry on, so the API's reason stands.
+                if s.is_offline() {
+                    return Err(e);
+                }
                 if !partial.is_empty() {
                     crate::logs::line("[api] the local model carries on from where the API stopped");
                     let prompt = body["prompt"].as_str().unwrap_or("").to_string();
@@ -251,10 +260,8 @@ async fn stream_inner(
             if let Some(e) = v.get("error") {
                 return Err(format!("llama-server: {e}"));
             }
-            if let Some(t) = v.get("content").and_then(Value::as_str) {
-                if !t.is_empty() && !piece(t) {
-                    return Ok(StreamEnd { timings: None });
-                }
+            if let Some(t) = v.get("content").and_then(Value::as_str) && !t.is_empty() && !piece(t) {
+                return Ok(StreamEnd { timings: None });
             }
             if v.get("stop").and_then(Value::as_bool) == Some(true) {
                 timings = v.get("timings").cloned();

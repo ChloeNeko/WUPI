@@ -109,11 +109,9 @@ impl Server {
 
     pub fn kill(&self) {
         self.stopping.store(true, Ordering::SeqCst);
-        if let Ok(mut c) = self.child.lock() {
-            if let Some(mut child) = c.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+        if let Ok(mut c) = self.child.lock() && let Some(mut child) = c.take() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -378,6 +376,8 @@ fn relay(name: &'static str, pipe: impl std::io::Read + Send + 'static, last: Ar
 
 /// Starts the process. Its output goes to the session log (logs.rs).
 fn launch(name: &'static str, exe: &Path, args: &[String], last: &Arc<Mutex<String>>) -> Result<Child, String> {
+    // The exact build, model and settings, so any session log shows what ran.
+    crate::logs::line(&format!("[ai] starting the {name}: \"{}\" {}", exe.display(), args.join(" ")));
     let mut cmd = Command::new(exe);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(dir) = exe.parent() {
@@ -432,6 +432,7 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result
         let mut args = args;
         let http = reqwest::Client::new();
         let mut ready_since: Option<std::time::Instant> = None;
+        let mut launched = std::time::Instant::now();
         let mut restarts = 0;
         loop {
             tokio::time::sleep(Duration::from_millis(if ready_since.is_some() { 2000 } else { 250 })).await;
@@ -478,6 +479,7 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result
                         if let Ok(mut slot) = child.lock() {
                             *slot = Some(c);
                         }
+                        launched = std::time::Instant::now();
                         relaunches.fetch_add(1, Ordering::SeqCst);
                     }
                     Err(e) => {
@@ -487,13 +489,10 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result
                 }
                 continue;
             }
-            if ready_since.is_none() {
-                if let Ok(r) = http.get(&health).timeout(Duration::from_secs(2)).send().await {
-                    if r.status().is_success() {
-                        ready_since = Some(std::time::Instant::now());
-                        let _ = tx.send(State::Ready);
-                    }
-                }
+            if ready_since.is_none() && let Ok(r) = http.get(&health).timeout(Duration::from_secs(2)).send().await && r.status().is_success() {
+                ready_since = Some(std::time::Instant::now());
+                eprintln!("[ai] the {name} is ready on port {port} after {:.1} s", launched.elapsed().as_secs_f64());
+                let _ = tx.send(State::Ready);
             }
         }
     });
@@ -528,6 +527,7 @@ impl Engine {
             fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         INTERPRETER_LORA.store(false, Ordering::SeqCst);
+        eprintln!("[ai] online only: no local engine, every call that writes goes to the API");
         Ok(Engine { narrator: Server::offline("narrator"), embedder: Server::offline("embedder") })
     }
 

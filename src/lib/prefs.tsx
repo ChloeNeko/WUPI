@@ -214,6 +214,21 @@ interface PrefsCtx {
 
 const Ctx = createContext<PrefsCtx | null>(null);
 
+/** Settings waiting to be written, and the write in progress: one at a time, the newest wins. */
+let unsaved: Prefs | null = null;
+let saving: Promise<void> = Promise.resolve();
+
+function saveToDisk(prefs: Prefs) {
+  const queued = unsaved !== null;
+  unsaved = prefs;
+  if (queued) return;
+  saving = saving.then(async () => {
+    const next = unsaved;
+    unsaved = null;
+    if (next) await invoke("store_set_prefs", { prefs: next }).catch((e) => console.error("settings couldn't be saved", e));
+  });
+}
+
 export function PrefsProvider({ children }: { children: ReactNode }) {
   const [prefs, setState] = useState<Prefs>(load);
   // The file is read before anything is written to it, so the copy in the WebView can't
@@ -236,7 +251,7 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
     } catch {
       /* storage unavailable */
     }
-    if (read && isTauri()) void invoke("store_set_prefs", { prefs }).catch((e) => console.error("settings couldn't be saved", e));
+    if (read && isTauri()) saveToDisk(prefs);
     const root = document.documentElement;
     root.classList.toggle("reduce-motion", prefs.reduceMotion);
     // Appearance is plain CSS from here (index.css): the accent as --primary, the story's prose

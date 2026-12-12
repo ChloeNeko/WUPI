@@ -4,10 +4,6 @@
 //! The rule: AI jobs only ever propose. Rust checks every proposal against this state, decides
 //! outcomes with the referee, and hands the narrator nothing but the facts.
 
-// Most of this is the engine API the interpreter, tracker, archivist and the rest will call
-// once their prompts exist. Until then parts of it are only exercised by the tests.
-#![allow(dead_code)]
-
 pub mod assist;
 pub mod body;
 pub mod build;
@@ -56,7 +52,9 @@ const SCHEMA: &str = include_str!("schema.sql");
 // v11: party, errands, jobs; holdings are run (level, policy, reputation, tenants).
 // v12: effects; threads know who owes them; fight plans.
 // v13: what's left on the dead is marked, for scavengers.
-const VERSION: i64 = 13;
+// v14: indexes on who did what (facts) and who knows it (beliefs), read every turn; journal
+// triggers rebuilt so an update that changes nothing isn't journaled.
+const VERSION: i64 = 14;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -90,6 +88,7 @@ impl World {
     }
 
     /// A throwaway world for tests.
+    #[cfg(test)]
     pub fn in_memory() -> Result<World> {
         memory::register_vec();
         Self::init(Connection::open_in_memory().map_err(err)?)

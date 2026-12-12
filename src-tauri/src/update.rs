@@ -67,10 +67,8 @@ pub async fn app_update_check(app: AppHandle, pending: tauri::State<'_, Pending>
     if let Ok(mut p) = pending.update.lock() {
         // An installer already fetched for a different version is no use any more.
         let same = matches!((&*p, &found), (Some(a), Some(b)) if a.version == b.version);
-        if !same {
-            if let Ok(mut b) = pending.bytes.lock() {
-                *b = None;
-            }
+        if !same && let Ok(mut b) = pending.bytes.lock() {
+            *b = None;
         }
         *p = found;
     }

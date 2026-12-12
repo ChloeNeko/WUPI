@@ -221,6 +221,7 @@ impl World {
     }
 
     /// A route that has to be found before it can be used.
+    #[cfg(test)]
     pub fn add_secret_route(&self, a: i64, b: i64, terrain: &str, km: f64, danger: i32, concealment: i32) -> Result<i64> {
         let id = self.insert_route(a, b, terrain, km, danger)?;
         self.db.execute("UPDATE routes SET concealment = ?2 WHERE id = ?1", params![id, concealment]).map_err(err)?;
@@ -242,19 +243,22 @@ impl World {
             .map_err(err)
     }
 
-    /// The settlement a place is in (itself, when it's one).
+    /// The settlement a place is in (itself, when it's one), up to twelve places up: one query
+    /// for the whole chain.
     pub fn town_of(&self, id: i64) -> Result<Option<i64>> {
-        let mut cur = Some(id);
-        for _ in 0..12 {
-            let Some(c) = cur else { break };
-            let (kind, parent): (String, Option<i64>) =
-                self.db.query_row("SELECT kind, parent_id FROM locations WHERE id = ?1", params![c], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
-            if kind == "settlement" {
-                return Ok(Some(c));
-            }
-            cur = parent;
-        }
-        Ok(None)
+        self.db
+            .query_row(
+                "WITH RECURSIVE up(id, depth) AS (
+                     SELECT ?1, 0
+                     UNION ALL
+                     SELECT l.parent_id, up.depth + 1 FROM locations l JOIN up ON l.id = up.id WHERE l.parent_id IS NOT NULL AND up.depth < 11
+                 )
+                 SELECT l.id FROM up JOIN locations l ON l.id = up.id WHERE l.kind = 'settlement' ORDER BY up.depth LIMIT 1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)
     }
 
     /// The one settlement these words name, if exactly one.
@@ -308,7 +312,7 @@ impl World {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT r.id, r.a, r.b, r.terrain, r.distance_km, r.danger, r.one_way, r.requires FROM routes r
+                "SELECT r.id, r.a, r.b, r.terrain, r.distance_km, r.danger, r.one_way FROM routes r
                  JOIN knowledge k ON k.subject = 'route' AND k.subject_id = r.id AND k.state IN ('noticed', 'known')
                  WHERE r.blocked = 0",
             )
@@ -323,15 +327,12 @@ impl World {
                     r.get::<_, f64>(4)?,
                     r.get::<_, i32>(5)?,
                     r.get::<_, bool>(6)?,
-                    r.get::<_, Option<String>>(7)?,
                 ))
             })
             .map_err(err)?;
         let mut g: HashMap<i64, Vec<Edge>> = HashMap::new();
         for row in rows {
-            let (route, a, b, terrain, km, danger, one_way, requires) = row.map_err(err)?;
-            // Requirements (climbing gear, a key) are checked by the caller before travel.
-            let _ = requires;
+            let (route, a, b, terrain, km, danger, one_way) = row.map_err(err)?;
             if speed(method, &terrain).is_none() {
                 continue;
             }
@@ -394,6 +395,47 @@ impl World {
         Ok(Some(TravelPlan { method, legs, hours }))
     }
 
+    /// Hours by known roads from one place to every place this method reaches within `limit`
+    /// hours: one search for many destinations, where `plan_travel` finds one.
+    pub fn hours_within(&self, from: i64, method: Method, limit: f64) -> Result<HashMap<i64, f64>> {
+        let g = self.graph(method)?;
+        let mut best: HashMap<i64, f64> = HashMap::new();
+        let mut heap = BinaryHeap::new();
+        best.insert(from, 0.0);
+        heap.push(Node(0.0, from));
+        while let Some(Node(cost, at)) = heap.pop() {
+            if cost > *best.get(&at).unwrap_or(&f64::INFINITY) {
+                continue;
+            }
+            for e in g.get(&at).into_iter().flatten() {
+                let next = cost + e.km / speed(method, &e.terrain).unwrap_or(1.0);
+                if next <= limit && next < *best.get(&e.to).unwrap_or(&f64::INFINITY) {
+                    best.insert(e.to, next);
+                    heap.push(Node(next, e.to));
+                }
+            }
+        }
+        Ok(best)
+    }
+
+    /// Every place in a settlement, at any depth, that isn't inside another settlement in it
+    /// (the places whose `town_of` is this one), as (id, name, kind) by id. One query.
+    pub fn places_in_town(&self, town: i64) -> Result<Vec<(i64, String, String)>> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "WITH RECURSIVE down(id, depth) AS (
+                     SELECT id, 1 FROM locations WHERE parent_id = ?1 AND kind <> 'settlement'
+                     UNION
+                     SELECT l.id, down.depth + 1 FROM locations l JOIN down ON l.parent_id = down.id WHERE l.kind <> 'settlement' AND down.depth < 11
+                 )
+                 SELECT l.id, l.name, l.kind FROM locations l WHERE l.id IN (SELECT id FROM down) ORDER BY l.id",
+            )
+            .map_err(err)?;
+        let rows = stmt.query_map(params![town], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
     /// The spot partway along a route, created the first time someone gets stopped there.
     pub fn waypoint(&self, route: i64) -> Result<i64> {
         let (a, b, terrain, km, danger, wp): (i64, i64, String, f64, i32, Option<i64>) = self
@@ -426,7 +468,7 @@ impl World {
         if plan.method == Method::Teleport || plan.legs.is_empty() {
             let dest = plan.legs.last().map(|l| l.to);
             let dest = match (plan.method, dest) {
-                (Method::Teleport, _) => return Err("teleport plans carry their destination separately; use teleport()".into()),
+                (Method::Teleport, _) => return Err("a teleport plan has no legs to walk".into()),
                 (_, Some(d)) => d,
                 (_, None) => origin,
             };
@@ -484,12 +526,6 @@ impl World {
         let here = if matches!(leg.terrain.as_str(), "door" | "passage") { leg.from } else { self.waypoint(leg.route)? };
         self.move_entity(traveler, here)?;
         Ok(TravelOutcome { arrived: false, location: here, minutes: self.now()? - start, legs_done: index, nights, encounter: Some(enc) })
-    }
-
-    /// Instant travel to a place the traveler has been. The caller checks they can actually do it.
-    pub fn teleport(&self, traveler: i64, to: i64) -> Result<TravelOutcome> {
-        self.move_entity(traveler, to)?;
-        Ok(TravelOutcome { arrived: true, location: to, minutes: 0, legs_done: 0, nights: 0, encounter: None })
     }
 }
 

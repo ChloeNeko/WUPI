@@ -64,7 +64,10 @@ fn product_name(words: &str) -> String {
     let lower = w.to_lowercase();
     let verbs = ["make ", "craft ", "forge ", "brew ", "cook ", "build ", "sew ", "carve ", "mix ", "prepare ", "fashion ", "whittle ", "repair ", "mend ", "fix "];
     let start = verbs.iter().filter_map(|v| lower.find(v).map(|i| i + v.len())).min().unwrap_or(0);
-    let name: String = w[start..].split([',', '.', ';']).next().unwrap_or("").trim().chars().take(40).collect();
+    // The offset is found in the lowercased text; a letter whose lowercase is longer or shorter
+    // (a Turkish dotted I) would put it somewhere else in the original, so it's cut from that.
+    let from = if lower.len() == w.len() { w } else { lower.as_str() };
+    let name: String = from.get(start..).unwrap_or("").split([',', '.', ';']).next().unwrap_or("").trim().chars().take(40).collect();
     if name.is_empty() { "something".into() } else { name }
 }
 
@@ -72,7 +75,6 @@ const QUALITY: [(&str, i32, f64, f64); 4] = [("crude", 25, -2.0, 0.6), ("ordinar
 
 impl World {
     /// The player makes or repairs something.
-    #[allow(clippy::too_many_arguments)]
     pub fn craft(&self, referee: &mut Referee, key: &str, pid: i64, pname: &str, here: i64, words: &str, with: Option<(i64, String)>, ability: f64, foes: bool) -> Result<Vec<String>> {
         if foes {
             return Ok(vec![format!("{pname} can't settle down to make anything with enemies at hand.")]);
@@ -187,7 +189,7 @@ impl World {
                     Some(m) if self.meta("made_turn")?.as_deref() == Some(self.turn.as_str()) => format!("{m}|{what}"),
                     _ => what.clone(),
                 };
-                self.set_meta("made_turn", &self.turn.clone())?;
+                self.set_meta("made_turn", &self.turn)?;
                 self.set_meta("made", &made)?;
             }
             None if c.degree == Degree::CriticalFailure => line += "it goes badly wrong, and the materials are ruined.",

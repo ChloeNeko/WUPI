@@ -315,9 +315,11 @@ export interface ForeignChat {
 }
 
 function message(role: ChatMessage["role"], versions: string[], current = 0): ChatMessage | null {
-  const list = versions.map(plainProse).filter(Boolean).map(smartQuotes);
-  if (!list.length) return null;
-  return { id: crypto.randomUUID(), role, versions: list, current: Math.min(Math.max(0, current), list.length - 1) };
+  // Empty swipes are dropped, so the one on screen is found again by where it was, not by number.
+  const kept = versions.map((v, i) => ({ text: plainProse(v), i })).filter((v) => v.text);
+  if (!kept.length) return null;
+  const at = kept.findIndex((v) => v.i === current);
+  return { id: crypto.randomUUID(), role, versions: kept.map((v) => smartQuotes(v.text)), current: Math.max(0, at) };
 }
 
 /** Reads SillyTavern (.jsonl), Agnai, RisuAI and plain role/content chats. */

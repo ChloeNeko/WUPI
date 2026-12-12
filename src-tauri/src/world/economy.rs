@@ -10,7 +10,7 @@
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 
-use super::referee::{Degree, Referee};
+use super::referee::Referee;
 use super::{err, Result, World};
 
 pub const WEALTH: [&str; 7] = ["destitute", "poor", "modest", "comfortable", "wealthy", "rich", "opulent"];
@@ -76,23 +76,23 @@ impl World {
             .map_err(err)
     }
 
-    /// The settlement a place belongs to (a shop belongs to its town).
+    /// The settlement a place belongs to (a shop belongs to its town): the place itself or the
+    /// nearest place above it that is one. One query up the whole chain, which also can't loop
+    /// forever should a save ever hold a place that is its own ancestor.
     pub fn settlement_of(&self, location: i64) -> Result<Option<Settlement>> {
-        let mut cur = Some(location);
-        while let Some(id) = cur {
-            let s = self
-                .db
-                .query_row("SELECT wealth, size, prosperity FROM settlements WHERE location_id = ?1", params![id], |r| {
-                    Ok(Settlement { location_id: id, wealth: r.get::<_, i64>(0)? as usize, size: r.get::<_, i64>(1)? as usize, prosperity: r.get(2)? })
-                })
-                .optional()
-                .map_err(err)?;
-            if s.is_some() {
-                return Ok(s);
-            }
-            cur = self.db.query_row("SELECT parent_id FROM locations WHERE id = ?1", params![id], |r| r.get(0)).optional().map_err(err)?.flatten();
-        }
-        Ok(None)
+        self.db
+            .query_row(
+                "WITH RECURSIVE up(id, depth) AS (
+                     SELECT ?1, 0
+                     UNION ALL
+                     SELECT l.parent_id, up.depth + 1 FROM locations l JOIN up ON l.id = up.id WHERE l.parent_id IS NOT NULL AND up.depth < 32
+                 )
+                 SELECT s.location_id, s.wealth, s.size, s.prosperity FROM up JOIN settlements s ON s.location_id = up.id ORDER BY up.depth LIMIT 1",
+                params![location],
+                |r| Ok(Settlement { location_id: r.get(0)?, wealth: r.get::<_, i64>(1)? as usize, size: r.get::<_, i64>(2)? as usize, prosperity: r.get(3)? }),
+            )
+            .optional()
+            .map_err(err)
     }
 
     pub fn set_market(&self, location: i64, category: &str, supply: f64, demand: f64) -> Result<()> {
@@ -126,6 +126,25 @@ impl World {
 
     pub fn fair_price(&self, location: i64, category: &str, base_value: i64, quality: i32) -> Result<i64> {
         Ok(((base_value as f64) * self.price_level(location, category)? * quality_factor(quality)).round().max(1.0) as i64)
+    }
+
+    /// `fair_price` for many things at one place, given as (category, base value, quality):
+    /// each category's price level is worked out once, not once per thing.
+    pub fn fair_prices(&self, location: i64, things: &[(&str, i64, i32)]) -> Result<Vec<i64>> {
+        let mut levels: Vec<(&str, f64)> = Vec::new();
+        let mut out = Vec::with_capacity(things.len());
+        for &(category, base_value, quality) in things {
+            let level = match levels.iter().find(|l| l.0 == category) {
+                Some(l) => l.1,
+                None => {
+                    let l = self.price_level(location, category)?;
+                    levels.push((category, l));
+                    l
+                }
+            };
+            out.push(((base_value as f64) * level * quality_factor(quality)).round().max(1.0) as i64);
+        }
+        Ok(out)
     }
 
     /// What a vendor asks. Greed marks up; a dishonest vendor in a poor town will often try a
@@ -175,20 +194,6 @@ impl World {
             noticed = referee.check(buyer_eye, 8.0 + wits).degree.succeeded();
         }
         Ok(Quote { fair, asked: asked.round().max(1.0) as i64, scam, noticed })
-    }
-
-    /// Haggling is a contest of wits. Overplaying it can make things worse.
-    pub fn haggle(&self, referee: &mut Referee, quote: &Quote, buyer_skill: f64, vendor_wits: f64) -> i64 {
-        let fair = quote.fair as f64;
-        let asked = quote.asked as f64;
-        let price = match referee.check(buyer_skill, 8.0 + vendor_wits).degree {
-            Degree::CriticalSuccess => fair * 0.85,
-            Degree::Success => (asked + fair * 0.95) / 2.0,
-            Degree::Partial => asked * 0.95,
-            Degree::Failure => asked,
-            Degree::CriticalFailure => asked * 1.1,
-        };
-        price.round().max(1.0) as i64
     }
 
     /* Ledger */
@@ -254,39 +259,47 @@ impl World {
         Ok(id)
     }
 
-    /// "3 gold, 12 silver" using the story's coins. Coins are stored as JSON pairs of
-    /// [name, value in base units], biggest first.
+    /// The story's coins as [name, value in base units] pairs, biggest first (gold, silver and
+    /// copper unless the card set its own).
+    pub(crate) fn coins(&self) -> Result<Vec<(String, i64)>> {
+        Ok(self
+            .meta("currency")?
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]))
+    }
+
     /// What the story's Codex says something costs ("a bowl of stew is 3 coppers at the Half
     /// Tide"): the amount nearest a mention of the thing's last word, in base units. The card is
     /// the truth the story is told from, so a stated price beats the engine's own. Playtest 4's
     /// narrator quoted the Codex's 3 coppers while the engine charged 26.
     pub fn codex_price(&self, thing: &str) -> Result<Option<i64>> {
-        let coins: Vec<(String, i64)> = self
-            .meta("currency")?
-            .and_then(|j| serde_json::from_str(&j).ok())
-            .unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]);
+        let coins = self.coins()?;
         let stem = |w: &str| w.trim_end_matches('s').to_string();
-        let Some(head) = super::build::simplify(thing).split(' ').filter(|w| w.len() >= 3).last().map(stem) else { return Ok(None) };
+        let Some(head) = super::build::simplify(thing).split(' ').rfind(|w| w.len() >= 3).map(stem) else { return Ok(None) };
         let descriptions: Vec<String> = {
             let mut stmt = self.db.prepare("SELECT description FROM codex").map_err(err)?;
             let rows = stmt.query_map([], |r| r.get(0)).map_err(err)?;
             rows.filter_map(|r| r.ok()).collect()
         };
         for d in descriptions {
-            for sentence in d.to_lowercase().split(['.', ';', '!', '?', '\n']) {
+            let lower = d.to_lowercase();
+            // Most entries never mention the thing at all: skip them before splitting them up.
+            if !lower.contains(head.as_str()) {
+                continue;
+            }
+            for sentence in lower.split(['.', ';', '!', '?', '\n']) {
                 let tokens: Vec<&str> = sentence.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).collect();
                 let Some(at) = tokens.iter().position(|t| stem(t) == head) else { continue };
                 let mut best: Option<(usize, i64)> = None;
                 for i in 1..tokens.len() {
                     let Some((_, v)) = coins.iter().find(|(n, _)| stem(&n.to_lowercase()) == stem(tokens[i])) else { continue };
-                    let Some(n) = tokens[i - 1].parse::<i64>().ok().or_else(|| super::holdings::number_word(tokens[i - 1])) else { continue };
+                    let Some(n) = super::holdings::number_word(tokens[i - 1]) else { continue };
                     let far = at.abs_diff(i);
                     if best.is_none_or(|(d, _)| far < d) {
                         best = Some((far, n * v));
                     }
                 }
-                if let Some((far, amount)) = best.filter(|(far, _)| *far <= 8) {
-                    let _ = far;
+                if let Some((_, amount)) = best.filter(|(far, _)| *far <= 8) {
                     return Ok(Some(amount));
                 }
             }
@@ -294,11 +307,9 @@ impl World {
         Ok(None)
     }
 
+    /// "3 gold, 12 silver" using the story's coins.
     pub fn money(&self, amount: i64) -> Result<String> {
-        let coins: Vec<(String, i64)> = self
-            .meta("currency")?
-            .and_then(|j| serde_json::from_str(&j).ok())
-            .unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]);
+        let coins = self.coins()?;
         if amount == 0 {
             return Ok(format!("0 {}", coins.last().map(|c| c.0.as_str()).unwrap_or("coins")));
         }
@@ -316,10 +327,7 @@ impl World {
     /// The narrator's <lore> line on what the story's coins are worth against each other, for
     /// a question asked out of character.
     pub fn currency_note(&self) -> Result<String> {
-        let coins: Vec<(String, i64)> = self
-            .meta("currency")?
-            .and_then(|j| serde_json::from_str(&j).ok())
-            .unwrap_or_else(|| vec![("gold".into(), 10_000), ("silver".into(), 100), ("copper".into(), 1)]);
+        let coins = self.coins()?;
         let pairs: Vec<String> = coins.windows(2).filter(|w| w[1].1 > 0).map(|w| format!("1 {} is {} {}", w[0].0, w[0].1 / w[1].1, w[1].0)).collect();
         Ok(format!("<lore>Coins: {}.</lore>", if pairs.is_empty() { coins.iter().map(|c| c.0.clone()).collect::<Vec<_>>().join(", ") } else { pairs.join(", ") }))
     }

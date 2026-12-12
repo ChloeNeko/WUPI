@@ -135,12 +135,10 @@ fn codex_rows(s: &StoryIn) -> Vec<(String, String, String)> {
 fn query_text(s: &StoryIn) -> String {
     let Some(last) = s.history.last() else { return String::new() };
     let mut q = compose::clean(&last.text);
-    if q.chars().count() < 160 {
-        if let Some(prev) = s.history.iter().rev().skip(1).find(|m| m.role == "narrator") {
-            let t = compose::clean(&prev.text);
-            let tail: String = t.chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
-            q = format!("{q}\n{}", tail.trim());
-        }
+    if q.chars().count() < 160 && let Some(prev) = s.history.iter().rev().skip(1).find(|m| m.role == "narrator") {
+        let t = compose::clean(&prev.text);
+        let tail: String = t.chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
+        q = format!("{q}\n{}", tail.trim());
     }
     q
 }
@@ -558,10 +556,8 @@ impl Ai {
             total += t;
             start -= 1;
         }
-        if start > 0 {
-            if let Some(j) = (start..n).find(|&j| h[j].role == "player") {
-                start = j;
-            }
+        if start > 0 && let Some(j) = (start..n).find(|&j| h[j].role == "player") {
+            start = j;
         }
         let mut st = lock(&self.stories);
         st.get(&s.chat_id).epoch_start = Some(h[start].id.clone());
@@ -605,19 +601,17 @@ impl Ai {
                 sys = compose::turn("system", &compose::narrator_system_with(s, &fresh));
             }
         }
-        if open == Open::Reply {
-            if let Some(last) = h.last().filter(|m| m.role == "player" && !m.afterword) {
-                let key = note_key(last);
-                if !lock(&self.stories).get(&s.chat_id).notes.contains_key(&key) {
-                    let found = self.recall_for(s, start, turn.map(|t| t.recall.as_slice()).unwrap_or(&[]), query);
-                    let mut st = lock(&self.stories);
-                    let state = st.get(&s.chat_id);
-                    let mut note = story::make_note(s, state, start, h.len() - 1, &found);
-                    if let Some(o) = turn.map(|t| t.note.trim()).filter(|o| !o.is_empty()) {
-                        note.text = if note.text.is_empty() { o.to_string() } else { format!("{o}\n{}", note.text) };
-                    }
-                    state.notes.insert(key, note);
+        if open == Open::Reply && let Some(last) = h.last().filter(|m| m.role == "player" && !m.afterword) {
+            let key = note_key(last);
+            if !lock(&self.stories).get(&s.chat_id).notes.contains_key(&key) {
+                let found = self.recall_for(s, start, turn.map(|t| t.recall.as_slice()).unwrap_or(&[]), query);
+                let mut st = lock(&self.stories);
+                let state = st.get(&s.chat_id);
+                let mut note = story::make_note(s, state, start, h.len() - 1, &found);
+                if let Some(o) = turn.map(|t| t.note.trim()).filter(|o| !o.is_empty()) {
+                    note.text = if note.text.is_empty() { o.to_string() } else { format!("{o}\n{}", note.text) };
                 }
+                state.notes.insert(key, note);
             }
         }
         // Where the fallen hero lies, for the epilogue: playtest 3's had the body found on the
@@ -697,7 +691,7 @@ impl Ai {
             .filter(|e| e.path().extension().is_some_and(|x| x == "bin"))
             .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
             .collect();
-        files.sort_by(|a, b| b.0.cmp(&a.0));
+        files.sort_by_key(|f| std::cmp::Reverse(f.0));
         for (_, p) in files.into_iter().skip(4) {
             let _ = fs::remove_file(p);
         }
@@ -720,10 +714,8 @@ impl Ai {
             self.save_slot(&other).await;
         }
         let file = kv_file(chat);
-        if self.paths.kv_dir().join(&file).is_file() {
-            if let Err(e) = llama::slot_file(&self.http, &self.engine.narrator, SLOT_NARRATOR, "restore", &file).await {
-                eprintln!("[ai] slot restore failed, rebuilding: {e}");
-            }
+        if self.paths.kv_dir().join(&file).is_file() && let Err(e) = llama::slot_file(&self.http, &self.engine.narrator, SLOT_NARRATOR, "restore", &file).await {
+            eprintln!("[ai] slot restore failed, rebuilding: {e}");
         }
         *slot = Some(chat.to_string());
     }
@@ -734,10 +726,8 @@ impl Ai {
             self.cancel(&j);
         }
         let slot = tokio::time::timeout(Duration::from_secs(3), self.slot0.lock()).await;
-        if let Ok(slot) = slot {
-            if let Some(chat) = slot.clone() {
-                let _ = tokio::time::timeout(Duration::from_secs(20), self.save_slot(&chat)).await;
-            }
+        if let Ok(slot) = slot && let Some(chat) = slot.clone() {
+            let _ = tokio::time::timeout(Duration::from_secs(20), self.save_slot(&chat)).await;
         }
         self.engine.stop();
     }
@@ -1117,6 +1107,7 @@ impl Ai {
     ///    agree on is kept, or with no majority the one that does the least;
     /// 3. words in the turn that the reading has nothing for ("sleep" and no rest): one more
     ///    reading asked about just those, and only what it finds for them is added.
+    ///
     /// Most turns are one call. Every step is in the session log.
     async fn interpret(&self, s: &StoryIn, scene: &crate::world::resolve::Scene, text: &str, said: &[String]) -> Result<Intent, String> {
         let deed = speech::without(text);
@@ -1296,10 +1287,8 @@ impl Ai {
             let mark = s.history.first().filter(|m| m.role == "narrator").map(|m| story::variant(&m.text)).unwrap_or_default();
             w.set_meta("opening", &mark)?;
             // A new world starts at the hour its opening is set at.
-            if w.meta("clock")?.is_none() {
-                if let Some(at) = s.history.first().filter(|m| m.role == "narrator").and_then(|m| crate::world::clock::opening_time(&m.text)) {
-                    w.set_now(at)?;
-                }
+            if w.meta("clock")?.is_none() && let Some(at) = s.history.first().filter(|m| m.role == "narrator").and_then(|m| crate::world::clock::opening_time(&m.text)) {
+                w.set_now(at)?;
             }
         }
         eprintln!("[ai] story setup ({}ms): sheet {}, place {}", started.elapsed().as_millis(), needs_sheet, needs_place);
@@ -1533,11 +1522,9 @@ impl Ai {
         let world = self.world(chat)?;
         let mut w = lock(&world);
         w.set_turn("", "")?;
-        if let Some(p) = w.player()? {
-            if w.entity_location(p)? == Some(loc) && w.is_built(loc)? {
-                let eye = w.eye(p)?;
-                w.enter(&mut Referee::new(), loc, eye, false)?;
-            }
+        if let Some(p) = w.player()? && w.entity_location(p)? == Some(loc) && w.is_built(loc)? {
+            let eye = w.eye(p)?;
+            w.enter(&mut Referee::new(), loc, eye, false)?;
         }
         Ok(())
     }
@@ -1722,10 +1709,8 @@ impl Ai {
         // Walking into a place that isn't built yet (prefetch hasn't got to it): build it now.
         for a in intent.actions.iter().filter(|a| a.kind == "move") {
             if let Some(t) = a.target.and_then(|l| scene.thing(l)).filter(|t| t.kind == Kind::Exit) {
-                if !lock(&world).is_built(t.id)? {
-                    if let Err(e) = self.build_place(s, t.id, queue::TURN).await {
-                        eprintln!("[ai] couldn't build {} before the player got there: {e}", t.name);
-                    }
+                if !lock(&world).is_built(t.id)? && let Err(e) = self.build_place(s, t.id, queue::TURN).await {
+                    eprintln!("[ai] couldn't build {} before the player got there: {e}", t.name);
                 }
                 // Time passed there while nobody was looking: it catches up before the player
                 // walks in (Rust only, milliseconds), journaled under this turn.
@@ -2767,15 +2752,11 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
         });
     }
     // A new story gets its player's sheet and its opening place before the first turn.
-    if world_on {
-        if let Err(e) = retry_busy_job(|| ai.setup(&story, queue::PREP)).await {
-            eprintln!("[ai] story setup failed: {e}");
-        }
+    if world_on && let Err(e) = retry_busy_job(|| ai.setup(&story, queue::PREP)).await {
+        eprintln!("[ai] story setup failed: {e}");
     }
-    if world_on && sys.scenario {
-        if let Err(e) = ai.compile_scenario(&story).await {
-            eprintln!("[ai] scenario failed: {e}");
-        }
+    if world_on && sys.scenario && let Err(e) = ai.compile_scenario(&story).await {
+        eprintln!("[ai] scenario failed: {e}");
     }
     // Tracking happens before the slot is let go, so the next turn always sees its changes.
     // Everything here holds the narrator slot, and the player's next turn (or an epilogue, or
@@ -2811,10 +2792,8 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
     }
     // The passage walked the player somewhere in town (the tracker's "go"): they look around
     // there now if it's built; if not, it's built first thing (prefetch, or the next turn).
-    if let Some(now) = ai.player_at(&chat).filter(|n| world_on && Some(*n) != before) {
-        if let Err(e) = ai.look_around(&chat, now) {
-            eprintln!("[ai] couldn't look around after the walk: {e}");
-        }
+    if let Some(now) = ai.player_at(&chat).filter(|n| world_on && Some(*n) != before) && let Err(e) = ai.look_around(&chat, now) {
+        eprintln!("[ai] couldn't look around after the walk: {e}");
     }
     // So do the reactions of the people who matter: the next turn's narrator plays them as
     // they now feel. A failure here never blocks the story.
@@ -3094,18 +3073,16 @@ pub async fn ai_author(ai: State<'_, AiState>, story: StoryIn, passage: PassageI
     // Cut off by the budget mid-sentence: back to the last whole sentence, when the original
     // ended on one.
     let ends = |s: &str| s.trim_end().ends_with(['.', '!', '?', '"', '\u{201D}']);
-    if ends(sel) && !ends(&out) {
-        if let Some(i) = out.rfind(['.', '!', '?']) {
-            let keep = out[..=i].trim().to_string();
-            if !keep.is_empty() {
-                out = keep;
-            }
+    if ends(sel) && !ends(&out) && let Some(i) = out.rfind(['.', '!', '?']) {
+        let keep = out[..=i].trim().to_string();
+        if !keep.is_empty() {
+            out = keep;
         }
     }
     // Still not shorter: the whole sentences that fit in most of the original's length.
     if shorter && out.chars().count() * 10 > sel.chars().count() * 9 {
         let room = sel.chars().count() * 4 / 5;
-        let cut = out.char_indices().filter(|(i, c)| ['.', '!', '?'].contains(c) && out[..*i].chars().count() < room).map(|(i, c)| i + c.len_utf8()).last();
+        let cut = out.char_indices().filter(|(i, c)| ['.', '!', '?'].contains(c) && out[..*i].chars().count() < room).map(|(i, c)| i + c.len_utf8()).next_back();
         if let Some(end) = cut {
             out = out[..end].trim().to_string();
         }
@@ -3115,7 +3092,7 @@ pub async fn ai_author(ai: State<'_, AiState>, story: StoryIn, passage: PassageI
     let longer = crate::world::words::any(&instructions, &["longer", "expand", "more detail", "elaborate", "extend", "flesh", "add", "more", "describe", "lengthen"]);
     if !shorter && !longer && out.chars().count() * 5 > sel.chars().count() * 6 {
         let room = sel.chars().count() * 23 / 20;
-        let cut = out.char_indices().filter(|(i, c)| ['.', '!', '?'].contains(c) && out[..*i].chars().count() < room).map(|(i, c)| i + c.len_utf8()).last();
+        let cut = out.char_indices().filter(|(i, c)| ['.', '!', '?'].contains(c) && out[..*i].chars().count() < room).map(|(i, c)| i + c.len_utf8()).next_back();
         if let Some(end) = cut {
             out = out[..end].trim().to_string();
         }

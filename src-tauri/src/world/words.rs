@@ -23,12 +23,8 @@ fn ending_ok(cue: &str, rest: &str) -> bool {
         return true;
     }
     // A doubled last letter before the ending: running, stopped.
-    if let Some(last) = cue.chars().last() {
-        if let Some(r) = rest.strip_prefix(last) {
-            if ["ed", "ing", "er", "ers"].contains(&r) {
-                return true;
-            }
-        }
+    if let Some(last) = cue.chars().last() && let Some(r) = rest.strip_prefix(last) && ["ed", "ing", "er", "ers"].contains(&r) {
+        return true;
     }
     false
 }

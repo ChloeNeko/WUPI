@@ -110,11 +110,6 @@ impl World {
         Ok(true)
     }
 
-    /// Noticed or better.
-    pub fn knows(&self, subject: &str, id: i64) -> Result<bool> {
-        Ok(self.knowledge(subject, id)?.as_deref().map(rank).unwrap_or(0) >= rank(NOTICED))
-    }
-
     pub fn add_feature(&self, location: i64, kind: &str, name: &str, detail: &str, concealment: i32, danger: i32) -> Result<i64> {
         self.db
             .execute(
@@ -149,10 +144,8 @@ impl World {
 
         let mut look = |subject: &str, id: i64, name: String, hidden: f64| -> Result<()> {
             let state = if hidden <= 0.0 { Some(KNOWN) } else { state_for(referee.check(eye, hidden).degree) };
-            if let Some(s) = state {
-                if self.learn(subject, id, s)? {
-                    out.push(Revealed { subject: subject.into(), id, name, state: s.into() });
-                }
+            if let Some(s) = state && self.learn(subject, id, s)? {
+                out.push(Revealed { subject: subject.into(), id, name, state: s.into() });
             }
             Ok(())
         };

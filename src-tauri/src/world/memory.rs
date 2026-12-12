@@ -22,9 +22,6 @@ const POOL: usize = 40;
 /// A memory passage is at most about this long, so a recall brings back the moment, not the
 /// whole turn.
 pub const PASSAGE_CHARS: usize = 600;
-/// The longest Codex description embedded whole (the embedder reads 2048 tokens at most). The
-/// keyword index always holds all of it.
-pub const CODEX_EMBED_CHARS: usize = 6000;
 
 /// Loads sqlite-vec into every connection opened after this.
 pub fn register_vec() {
@@ -40,7 +37,7 @@ pub(crate) fn blob(v: &[f32]) -> Vec<u8> {
 }
 
 fn unblob(b: &[u8]) -> Vec<f32> {
-    b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
 }
 
 /// Cosine similarity, 1 for the same direction.
@@ -376,7 +373,6 @@ impl World {
 pub struct CodexHit {
     /// The entry's id on the card.
     pub entry: String,
-    pub score: f64,
     pub sim: Option<f32>,
     pub keyword: bool,
 }
@@ -474,7 +470,7 @@ impl World {
         for f in self.hybrid("codex_fts", "codex_vec", query, embedding, POOL)? {
             let entry: Option<String> = self.db.query_row("SELECT entry FROM codex WHERE id = ?1", params![f.id], |r| r.get(0)).optional().map_err(err)?;
             if let Some(entry) = entry {
-                out.push(CodexHit { entry, score: f.rrf, sim: f.sim, keyword: f.keyword });
+                out.push(CodexHit { entry, sim: f.sim, keyword: f.keyword });
             }
             if out.len() >= k {
                 break;

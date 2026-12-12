@@ -194,13 +194,15 @@ pub async fn store_delete(kind: String, id: String) -> Result<(), String> {
 
 /// Settings as last saved, or nothing before they ever were.
 #[tauri::command]
-pub fn store_prefs() -> Option<Value> {
-    read(&prefs_file(&folder::data()))
+pub async fn store_prefs() -> Option<Value> {
+    tauri::async_runtime::spawn_blocking(|| read(&prefs_file(&folder::data()))).await.ok().flatten()
 }
 
+/// Off the window's thread: Settings save on every change (a name as it's typed), and a disk
+/// write there would stall the page. The frontend sends them one at a time, in order.
 #[tauri::command]
-pub fn store_set_prefs(prefs: Value) -> Result<(), String> {
-    write(&prefs_file(&folder::data()), &prefs)
+pub async fn store_set_prefs(prefs: Value) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || write(&prefs_file(&folder::data()), &prefs)).await.map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

@@ -52,7 +52,6 @@ fn task_info(kind: &str) -> (&'static str, i64) {
 
 #[derive(Clone, Debug)]
 struct Errand {
-    id: i64,
     agent: i64,
     kind: String,
     task: String,
@@ -60,7 +59,6 @@ struct Errand {
     target_entity: Option<i64>,
     item: Option<i64>,
     return_to: Option<i64>,
-    due_at: i64,
     fee: i64,
 }
 
@@ -118,7 +116,6 @@ impl World {
     }
 
     /// Sends someone off. `fee` is what they were paid for it (0 for a favor or a companion).
-    #[allow(clippy::too_many_arguments)]
     pub fn send_errand(&self, referee: &mut Referee, agent: i64, kind: &str, words: &str, here: i64, target_loc: Option<i64>, target_entity: Option<i64>, item: Option<i64>, fee: i64) -> Result<String> {
         let now = self.now()?;
         let (_, usual) = task_info(kind);
@@ -156,20 +153,18 @@ impl World {
     fn errand(&self, id: i64) -> Result<Errand> {
         self.db
             .query_row(
-                "SELECT id, agent_id, kind, task, target_loc, target_entity, item_id, return_to, due_at, fee FROM errands WHERE id = ?1",
+                "SELECT agent_id, kind, task, target_loc, target_entity, item_id, return_to, fee FROM errands WHERE id = ?1",
                 params![id],
                 |r| {
                     Ok(Errand {
-                        id: r.get(0)?,
-                        agent: r.get(1)?,
-                        kind: r.get(2)?,
-                        task: r.get(3)?,
-                        target_loc: r.get(4)?,
-                        target_entity: r.get(5)?,
-                        item: r.get(6)?,
-                        return_to: r.get(7)?,
-                        due_at: r.get(8)?,
-                        fee: r.get(9)?,
+                        agent: r.get(0)?,
+                        kind: r.get(1)?,
+                        task: r.get(2)?,
+                        target_loc: r.get(3)?,
+                        target_entity: r.get(4)?,
+                        item: r.get(5)?,
+                        return_to: r.get(6)?,
+                        fee: r.get(7)?,
                     })
                 },
             )
@@ -196,7 +191,9 @@ impl World {
         let pname = self.body_name(pid).unwrap_or_default();
         let agent = self.body(e.agent)?;
         if agent.health <= 0 {
+            // Died out there: lost, and out of the party like anyone killed on the job below.
             self.db.execute("UPDATE errands SET status = 'lost', report = 'never came back' WHERE id = ?1", params![id]).map_err(err)?;
+            self.db.execute("DELETE FROM party WHERE entity_id = ?1", params![e.agent]).map_err(err)?;
             return Ok(());
         }
         let (skill, _) = task_info(&e.kind);
@@ -413,11 +410,9 @@ impl World {
                 let a = self.body(e.agent)?;
                 let lethal = danger >= 5 || matches!(e.kind.as_str(), "spy" | "steal");
                 let hurt = self.harm(&a, if lethal { 70 } else { 40 }, true)?;
-                if matches!(e.kind.as_str(), "spy" | "steal") {
-                    if let Some(t) = &target {
-                        self.learn_claim(t.id, &format!("{} was caught {} them, sent by {pname}.", agent.name, if e.kind == "spy" { "spying on" } else { "robbing" }), 80, Some(pid), true, 3)?;
-                        self.db.execute("UPDATE npc_minds SET trust = MAX(-10, trust - 3) WHERE entity_id = ?1", params![t.id]).map_err(err)?;
-                    }
+                if matches!(e.kind.as_str(), "spy" | "steal") && let Some(t) = &target {
+                    self.learn_claim(t.id, &format!("{} was caught {} them, sent by {pname}.", agent.name, if e.kind == "spy" { "spying on" } else { "robbing" }), 80, Some(pid), true, 3)?;
+                    self.db.execute("UPDATE npc_minds SET trust = MAX(-10, trust - 3) WHERE entity_id = ?1", params![t.id]).map_err(err)?;
                 }
                 report += &match hurt {
                     Harm::Dead => ", and it got them killed".to_string(),
@@ -442,7 +437,6 @@ impl World {
         } else {
             self.db.execute("DELETE FROM party WHERE entity_id = ?1", params![e.agent]).map_err(err)?;
         }
-        let _ = e.due_at;
         Ok(())
     }
 
@@ -525,7 +519,6 @@ impl World {
 
     /// "hire" and "send": staff for the player's business here, a hireling to travel with, or
     /// someone off on a task, paid by the job, done as a favor, or on the player's say so.
-    #[allow(clippy::too_many_arguments)]
     pub fn hire_or_send(&self, referee: &mut Referee, key: &str, pid: i64, pname: &str, b: &super::resolve::Body, here: i64, kind: &str, words: &str, item: Option<i64>, ability: f64) -> Result<Vec<String>> {
         // "Run an errand" names no kind of task, but it is one.
         let task = errand_kind(words).or_else(|| super::words::any(words, &["errand", "errands"]).then_some("other"));
@@ -600,11 +593,6 @@ impl World {
         }
         let paid = if fee > 0 { format!(" {pname} pays {} for it.", self.money(fee)?) } else { String::new() };
         Ok(vec![format!("{}{paid}", self.send_errand(referee, b.id, task, words, here, target_loc, target_entity, item, fee)?)])
-    }
-
-    /// Whether someone is out on an errand (offscreen life leaves them alone meanwhile).
-    pub fn on_errand(&self, id: i64) -> Result<bool> {
-        self.db.query_row("SELECT COUNT(*) > 0 FROM errands WHERE agent_id = ?1 AND status = 'out'", params![id], |r| r.get(0)).map_err(err)
     }
 }
 

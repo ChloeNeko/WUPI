@@ -4,6 +4,7 @@
 //!   disguise don't lead the law back to them, except for witnesses who see through it;
 //! - the watch doesn't come for a wanted man it can't recognize;
 //! - people who know the player get a look at them, once per disguise, and may see through it.
+//!
 //! Taking it off, being knocked out or going to sleep ends it.
 
 use rusqlite::params;
@@ -36,11 +37,10 @@ impl World {
     }
 
     /// How well someone knows the player: met them, remembers them, has feelings about them.
-    fn familiarity(&self, watcher: i64, player: i64) -> Result<f64> {
+    fn familiarity(&self, watcher: i64) -> Result<f64> {
         let memories: i64 = self.db.query_row("SELECT COUNT(*) FROM npc_memories WHERE entity_id = ?1", params![watcher], |r| r.get(0)).map_err(err)?;
         let feelings: i64 = self.db.query_row("SELECT COALESCE(ABS(trust) + ABS(affection), 0) FROM npc_minds WHERE entity_id = ?1", params![watcher], |r| r.get(0)).unwrap_or(0);
         let party: bool = self.db.query_row("SELECT COUNT(*) > 0 FROM party WHERE entity_id = ?1", params![watcher], |r| r.get(0)).map_err(err)?;
-        let _ = player;
         Ok(if party { 6.0 } else if memories >= 3 || feelings >= 6 { 4.0 } else if memories > 0 || feelings > 0 { 2.0 } else { 0.0 })
     }
 
@@ -48,8 +48,7 @@ impl World {
     /// player, against how good it is. Rolled once per watcher and disguise.
     pub fn sees_through(&self, referee: &mut Referee, watcher: i64, extra: f64) -> Result<bool> {
         let Some((_, score, since)) = self.disguise()? else { return Ok(true) };
-        let Some(pid) = self.player()? else { return Ok(true) };
-        let eye = self.eye(watcher)? + self.familiarity(watcher, pid)? + extra;
+        let eye = self.eye(watcher)? + self.familiarity(watcher)? + extra;
         Ok(self.check_once(referee, &format!("disguise:{since}:{watcher}"), eye, score)?.degree.succeeded())
     }
 
@@ -77,15 +76,15 @@ impl World {
     /// People here who know the player, getting a look at them in disguise. Lines for the
     /// narrator about anyone who saw through it. Call with the turn set.
     pub fn disguise_looks(&self, referee: &mut Referee, pid: i64, pname: &str) -> Result<Vec<String>> {
-        let Some((as_what, _, _)) = self.disguise()? else { return Ok(vec![]) };
+        let Some((as_what, _, since)) = self.disguise()? else { return Ok(vec![]) };
         let Some(here) = self.entity_location(pid)? else { return Ok(vec![]) };
         let mut lines = Vec::new();
         for (id, name) in self.minded_at(here)? {
-            if self.familiarity(id, pid)? <= 0.0 {
+            if self.familiarity(id)? <= 0.0 {
                 continue;
             }
             // Each looks once per disguise; it's kept, so they don't keep rolling.
-            let key = format!("disguise_looked:{id}:{}", self.disguise()?.map(|d| d.2).unwrap_or(0));
+            let key = format!("disguise_looked:{id}:{since}");
             if self.meta(&key)?.is_some() {
                 continue;
             }
