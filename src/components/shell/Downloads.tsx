@@ -97,18 +97,21 @@ export function Downloads() {
           <div className="h-full rounded-full" style={{ width: `${progress * 100}%` }} />
         </div>
       )}
-      {/* The part's own progress: which of how many, how much, how fast, how long. */}
+      {/* The part's own progress: which of how many, how much and how fast on one line, how long
+          on its own line below, so neither wraps. */}
       {now.part && !plan.error && (
-        <p className="text-[12px] leading-snug tabular-nums text-muted-foreground">
-          {[
-            now.count > 1 && `${now.index + 1} of ${now.count}`,
-            now.part.bytes > 0 ? `${bytes(now.part.done)} of ${bytes(now.part.bytes)}` : bytes(now.part.done),
-            plan.speed > 0 && rate(plan.speed),
-            timeLeft(now.partLeft),
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </p>
+        <div className="flex flex-col gap-0.5 text-[12px] leading-snug tabular-nums text-muted-foreground">
+          <p className="truncate">
+            {[
+              now.count > 1 && `${now.index + 1} of ${now.count}`,
+              now.part.bytes > 0 ? `${bytes(now.part.done)} of ${bytes(now.part.bytes)}` : bytes(now.part.done),
+              plan.speed > 0 && rate(plan.speed),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+          {timeLeft(now.partLeft) && <p className="text-center">{timeLeft(now.partLeft)}</p>}
+        </div>
       )}
       {plan.error && <p className="text-[12px] leading-snug text-muted-foreground">{plan.error}</p>}
     </div>
