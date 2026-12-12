@@ -12,6 +12,7 @@ import { useLibrary } from "@/lib/library";
 import type { Glance } from "@/lib/narrator";
 import type { PageId } from "@/lib/nav";
 import { usePrefs } from "@/lib/prefs";
+import { DEMO_CARDS, DEMO_CHATS, DEMO_GLANCES } from "@/lib/demo";
 import { chatsWithCards } from "@/lib/recent";
 import { useEngine } from "@/lib/useEngine";
 import type { CardsIntent } from "@/pages/CardsPage";
@@ -20,7 +21,11 @@ interface HomePageProps {
   go: (id: PageId) => void;
   play: (chatId: string) => void;
   openCards: (intent: CardsIntent) => void;
+  /** The tour: example stories and cards (lib/demo) instead of the player's own, none of them live. */
+  demo?: boolean;
 }
+
+const nothing = () => {};
 
 function greeting() {
   const h = new Date().getHours();
@@ -136,29 +141,34 @@ function StoryTile({ chat, card, as, at, onPlay }: StoryProps) {
  * Home: straight back into the newest story, the other recent ones a click away, and the cards
  * still waiting to be played beside the three ways to make a new one.
  */
-export function HomePage({ go, play, openCards }: HomePageProps) {
+export function HomePage({ go, play, openCards, demo = false }: HomePageProps) {
   const { prefs } = usePrefs();
-  const { ready: chatsReady, chats } = useChats();
-  const { ready: libraryReady, cards, players } = useLibrary();
-  const engine = useEngine();
+  const own = useChats();
+  const library = useLibrary();
+  const live = useEngine();
+  const engine = demo ? null : live;
   const name = prefs.callName.trim() || "Traveler";
+  const chats = demo ? DEMO_CHATS : own.chats;
+  const cards = demo ? DEMO_CARDS : library.cards;
+  const players = demo ? [] : library.players;
 
   const stories = chatsWithCards(chats, cards);
   const [newest, ...rest] = stories;
   const others = rest.slice(0, 4);
-  const at = useGlances(stories.slice(0, 5).map((s) => s.chat.id));
+  const glances = useGlances(demo ? [] : stories.slice(0, 5).map((s) => s.chat.id));
+  const at = demo ? DEMO_GLANCES : glances;
 
   // Cards with no story yet come first: they're the ones still waiting.
   const played = new Set(chats.map((c) => c.cardId));
   const fresh = [...cards].sort((a, b) => Number(played.has(a.id)) - Number(played.has(b.id)) || b.updatedAt - a.updatedAt).slice(0, 4);
 
-  const ready = chatsReady && libraryReady;
+  const ready = demo || (own.ready && library.ready);
   const story = (s: { chat: Chat; card: Card }) => ({
     chat: s.chat,
     card: s.card,
     as: playedAs(s.chat, players, prefs.callName),
     at: at[s.chat.id],
-    onPlay: () => play(s.chat.id),
+    onPlay: demo ? nothing : () => play(s.chat.id),
   });
 
   return (
@@ -248,8 +258,8 @@ export function HomePage({ go, play, openCards }: HomePageProps) {
                         icon={k.icon}
                         color={k.color}
                         badge={badgeOf(c)}
-                        onClick={() => openCards({ filter: "all", editId: c.id })}
-                        action={<PlayButton card={c} onStart={play} />}
+                        onClick={demo ? nothing : () => openCards({ filter: "all", editId: c.id })}
+                        action={demo ? undefined : <PlayButton card={c} onStart={play} />}
                       />
                     );
                   })}

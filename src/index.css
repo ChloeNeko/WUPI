@@ -2153,12 +2153,17 @@ html.reduce-motion *::after {
 .tour-dim[data-empty="true"] > rect {
   fill-opacity: 0.4;
 }
+/* The lights and the coach glide together, on one smooth curve with no overshoot (a spring
+   here read as rubber banding). */
+.tour {
+  --tour-glide: 560ms cubic-bezier(0.65, 0, 0.35, 1);
+}
 .tour-hole {
   transition:
-    x 520ms var(--ease-spring),
-    y 520ms var(--ease-spring),
-    width 520ms var(--ease-spring),
-    height 520ms var(--ease-spring);
+    x var(--tour-glide),
+    y var(--tour-glide),
+    width var(--tour-glide),
+    height var(--tour-glide);
 }
 /* A soft glowing frame around each light. */
 .tour-ring {
@@ -2169,23 +2174,30 @@ html.reduce-motion *::after {
     0 0 0 2px color-mix(in oklch, var(--primary) 60%, transparent),
     0 0 36px 4px color-mix(in oklch, var(--primary) 28%, transparent);
   transition:
-    left 520ms var(--ease-spring),
-    top 520ms var(--ease-spring),
-    width 520ms var(--ease-spring),
-    height 520ms var(--ease-spring),
+    left var(--tour-glide),
+    top var(--tour-glide),
+    width var(--tour-glide),
+    height var(--tour-glide),
     opacity 300ms var(--ease-out);
 }
 .tour-ring[data-on="false"] {
   opacity: 0;
 }
 .tour-coach {
-  animation: tour-coach-in 480ms var(--ease-spring) both;
+  animation: tour-coach-in 420ms var(--ease-out) both;
   transition:
-    left 520ms var(--ease-spring),
-    top 520ms var(--ease-spring);
+    left var(--tour-glide),
+    top var(--tour-glide);
 }
 @keyframes tour-coach-in {
-  from { opacity: 0; scale: 0.94; translate: 0 8px; }
+  from { opacity: 0; scale: 0.97; translate: 0 6px; }
+}
+/* Each step's words fade in where the last ones were. */
+.tour-coach-body {
+  animation: tour-body-in 300ms var(--ease-out) both;
+}
+@keyframes tour-body-in {
+  from { opacity: 0; translate: 0 4px; }
 }
 .tour-hub-line {
   transition: opacity 360ms var(--ease-out), translate 420ms var(--ease-spring);

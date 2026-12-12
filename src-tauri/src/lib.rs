@@ -189,6 +189,7 @@ pub fn run() {
             setup::setup_model_link,
             setup::setup_model_pick,
             setup::setup_cancel,
+            setup::setup_discard,
             setup::setup_save,
             setup::setup_tour_done,
             setup::setup_imported,

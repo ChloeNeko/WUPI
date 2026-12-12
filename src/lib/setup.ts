@@ -69,27 +69,42 @@ export const BACKENDS: { id: Backend; label: string }[] = [
 
 export type TierId = "best" | "balanced" | "light" | "lightest";
 
+/** The storyteller to get: one of the sizes, or a model of the player's own ("custom"). */
+export type Pick = TierId | "custom";
+
 export interface Tier {
   id: TierId;
   label: string;
+  /** The file's quantization: how much the model was compressed to make it smaller. */
+  quant: string;
   blurb: string;
   url: string;
   bytes: number;
 }
 
+/** The storyteller every size is a copy of. */
+export const STORYTELLER_MODEL = "Fenrir X 26B";
+
 const FENRIR = "https://huggingface.co/mradermacher/Fenrir-X-26B-A4B-i1-GGUF/resolve/main/Fenrir-X-26B-A4B.i1-";
 
 export const TIERS: Tier[] = [
-  { id: "best", label: "Best", blurb: "The richest writing.", url: `${FENRIR}Q5_K_M.gguf`, bytes: 19132894048 },
-  { id: "balanced", label: "Balanced", blurb: "Nearly as good, a little lighter.", url: `${FENRIR}Q4_K_M.gguf`, bytes: 16796019552 },
-  { id: "light", label: "Light", blurb: "Made for smaller graphics cards.", url: `${FENRIR}IQ4_XS.gguf`, bytes: 13917729632 },
-  { id: "lightest", label: "Lightest", blurb: "Fits the most PCs, writes a little plainer.", url: `${FENRIR}IQ3_M.gguf`, bytes: 12392567136 },
+  { id: "best", label: "Best", quant: "Q5_K_M", blurb: "The least compressed copy: the richest, sharpest writing, and it needs the most room.", url: `${FENRIR}Q5_K_M.gguf`, bytes: 19132894048 },
+  { id: "balanced", label: "Balanced", quant: "Q4_K_M", blurb: "A little more compressed: writing nearly as good as Best, about 2 GB smaller.", url: `${FENRIR}Q4_K_M.gguf`, bytes: 16796019552 },
+  { id: "light", label: "Light", quant: "IQ4_XS", blurb: "Compressed further to fit smaller graphics cards. It still writes well.", url: `${FENRIR}IQ4_XS.gguf`, bytes: 13917729632 },
+  { id: "lightest", label: "Lightest", quant: "IQ3_M", blurb: "The most compressed copy, so it fits the most PCs. Its writing is a little plainer.", url: `${FENRIR}IQ3_M.gguf`, bytes: 12392567136 },
 ];
 
 export const MEMORY_MODEL = {
+  name: "EmbeddingGemma 2",
   url: "https://huggingface.co/unsloth/embeddinggemma-2-GGUF/resolve/main/embeddinggemma-2-Q8_0.gguf",
   bytes: 309855520,
 };
+
+/** Whether a pasted link looks like a direct .gguf file (the backend checks it again). */
+export function isModelLink(link: string) {
+  const l = link.trim();
+  return /^https?:\/\/\S+$/i.test(l) && /\.gguf$/i.test(l.split(/[?#]/)[0]);
+}
 
 /** llama.cpp b12024's own downloads for each build (CUDA also takes its runtime). */
 export const ENGINE_BYTES: Record<Backend, number> = { cuda: 588692523, vulkan: 37516123, cpu: 24574821 };
@@ -112,15 +127,15 @@ export function fitOf(tier: Tier, sys: SystemInfo): Fit {
 }
 
 export const FIT_LABEL: Record<Fit, string> = {
-  gpu: "Fits Your Graphics Card",
-  shared: "Shares Your Memory",
+  gpu: "Fits in Your VRAM",
+  shared: "Uses VRAM + RAM",
   no: "Too Big for This PC",
 };
 
 /** What each fit means, said once under the sizes. */
 export const FIT_NOTE: Record<Fit, string> = {
-  gpu: "It fits on your graphics card, the fastest way to run.",
-  shared: "Your graphics card and memory share the work: it runs well, a little slower than all on the card.",
+  gpu: "It fits in your graphics card's VRAM, the fastest way to run.",
+  shared: "Your graphics card's VRAM and your PC's RAM share the work: it runs well, a little slower than all in VRAM.",
   no: "This PC doesn't have the room for it, so it may not run well.",
 };
 
@@ -168,7 +183,7 @@ export function advise(sys: SystemInfo): Advice {
   return {
     mode: "online",
     tier: "lightest",
-    why: `Your ${card} has ${gb(sys.gpu.vram)} of its own memory, less than WUPI's storyteller needs. An online model is the smoother choice.`,
+    why: `Your ${card} has ${gb(sys.gpu.vram)} of VRAM, less than WUPI's storyteller needs. An online model is the smoother choice.`,
   };
 }
 
@@ -346,19 +361,37 @@ export function planShare(p: PlanState) {
   return total > 0 ? p.parts.reduce((n, x) => n + Math.min(x.done, x.bytes), 0) / total : 0;
 }
 
-/** The downloads a choice needs, leaving out what's already on this PC. */
-export function jobsFor(status: SetupStatus, backend: Backend, tier: TierId): Job[] {
-  const t = TIERS.find((x) => x.id === tier) ?? TIERS[0];
+/**
+ * The downloads a choice needs, leaving out what's already on this PC: the engine, the memory,
+ * then the storyteller (a size, or with `pick` "custom" the model at `link`, whose size is only
+ * known once it starts). A custom pick without a link has no storyteller to fetch.
+ */
+export function jobsFor(status: SetupStatus, backend: Backend, pick: Pick, link = ""): Job[] {
   const out: Job[] = [];
   if (!status.engine.ok) out.push({ id: "engine", label: "The Engine", bytes: ENGINE_BYTES[backend], run: (on) => downloadEngine(backend, on) });
-  if (!status.narrator.ok) out.push({ id: "narrator", label: "The Storyteller", bytes: t.bytes, run: (on) => downloadModel("narrator", t.url, on) });
   if (!status.embed.ok) out.push({ id: "embed", label: "The Memory", bytes: MEMORY_MODEL.bytes, run: (on) => downloadModel("embed", MEMORY_MODEL.url, on) });
+  if (!status.narrator.ok) {
+    if (pick === "custom") {
+      const url = link.trim();
+      if (isModelLink(url)) out.push({ id: "narrator", label: "The Storyteller", bytes: 0, run: (on) => downloadModel("narrator", url, on) });
+    } else {
+      const t = TIERS.find((x) => x.id === pick) ?? TIERS[0];
+      out.push({ id: "narrator", label: "The Storyteller", bytes: t.bytes, run: (on) => downloadModel("narrator", t.url, on) });
+    }
+  }
   return out;
 }
 
+/** Bumped when the queue is thrown away, so a run still winding down leaves the state alone. */
+let generation = 0;
+/** The part downloading now. */
+let current: Promise<unknown> | null = null;
+const EMPTY_PLAN: PlanState = { parts: [], running: false, error: null, finished: false };
+
 /** Downloads each part in turn. Parts already in from an earlier run are skipped. */
 export async function startPlan(list: Job[]): Promise<void> {
-  if (plan.running) return;
+  if (plan.running || discarding) return;
+  const gen = ++generation;
   jobs = list;
   const kept = new Map(plan.parts.map((p) => [p.id, p]));
   setPlan({
@@ -369,23 +402,33 @@ export async function startPlan(list: Job[]): Promise<void> {
   });
   for (const job of list) {
     if (plan.parts.find((p) => p.id === job.id)?.state === "done") continue;
+    if (gen !== generation) return;
     patchPart(job.id, { state: "active", done: 0 });
+    const run = job.run((p) => {
+      if (gen !== generation) return;
+      // An engine can be two downloads: each is its share of the whole.
+      const share = p.stage === "unpack" ? 1 : p.total > 0 ? (p.part - 1 + p.done / p.total) / p.parts : 0;
+      const size = p.parts === 1 && p.total > 0 && p.stage === "download" ? p.total : job.bytes;
+      patchPart(job.id, { done: share * size, bytes: size });
+    });
+    current = run;
     try {
-      await job.run((p) => {
-        // An engine can be two downloads: each is its share of the whole.
-        const share = p.stage === "unpack" ? 1 : p.total > 0 ? (p.part - 1 + p.done / p.total) / p.parts : 0;
-        const size = p.parts === 1 && p.total > 0 && p.stage === "download" ? p.total : job.bytes;
-        patchPart(job.id, { done: share * size, bytes: size });
-      });
+      await run;
+      if (gen !== generation) return;
       patchPart(job.id, { state: "done", done: plan.parts.find((p) => p.id === job.id)?.bytes ?? job.bytes });
     } catch (e) {
+      // Thrown away while it ran: discardPlan has already cleared the state.
+      if (gen !== generation) return;
       const why = String(e);
       const cancelled = why === "cancelled";
       patchPart(job.id, { state: cancelled ? "waiting" : "failed" });
       setPlan({ ...plan, running: false, error: cancelled ? null : why.charAt(0).toUpperCase() + why.slice(1) });
       return;
+    } finally {
+      if (current === run) current = null;
     }
   }
+  if (gen !== generation) return;
   setPlan({ ...plan, running: false, finished: true });
   // Everything's here: start the AI on it.
   await reloadAi();
@@ -396,6 +439,45 @@ export function retryPlan() {
   void startPlan(jobs);
 }
 
+/** Pauses the queue: what's half fetched stays, so Try Again picks up from there. */
 export function cancelPlan() {
   if (plan.running) cancelDownload();
+}
+
+let discarding = false;
+
+/**
+ * Cancels the queue for good: the download in progress stops and its half fetched files are
+ * deleted (setup.rs setup_discard). Parts that already finished stay installed. Afterwards the
+ * queue is empty, so the setup or Settings > Local can start it again from nothing.
+ */
+export async function discardPlan(): Promise<void> {
+  if (discarding) return;
+  discarding = true;
+  // From here the queue starts nothing new and leaves the state alone.
+  generation++;
+  const running = current;
+  try {
+    if (running) {
+      // Asked again until it has stopped: a cancel can reach the backend a moment before the
+      // download it's meant for takes its slot (which clears it). An engine being unpacked
+      // finishes first, as it would anyway.
+      let stopped = false;
+      void running.then(
+        () => (stopped = true),
+        () => (stopped = true),
+      );
+      while (!stopped) {
+        cancelDownload();
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+    if (isTauri()) await invoke("setup_discard");
+  } catch {
+    // The files stay; the queue is still emptied, and the next try starts over them.
+  } finally {
+    discarding = false;
+    jobs = [];
+    setPlan(EMPTY_PLAN);
+  }
 }

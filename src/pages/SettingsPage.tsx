@@ -41,12 +41,14 @@ import {
   fitOf,
   gb,
   gpuName,
+  isModelLink,
   jobsFor,
   setupStatus,
   startPlan,
   systemInfo,
   usePlan,
   type Mode,
+  type Pick,
   type SetupStatus,
   type SystemInfo,
   type TierId,
@@ -377,7 +379,8 @@ function Storage({ info, reload }: Loaded) {
 function Local({ color, reload }: { color: string; reload: () => void }) {
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [system, setSystem] = useState<SystemInfo | null>(null);
-  const [tier, setTier] = useState<TierId>("best");
+  const [pick, setPick] = useState<Pick>("best");
+  const [link, setLink] = useState("");
   const [recommended, setRecommended] = useState<TierId | null>(null);
   const [own, setOwn] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -400,7 +403,7 @@ function Local({ color, reload }: { color: string; reload: () => void }) {
       setSystem(sys);
       const a = advise(sys);
       setRecommended(a.mode === "local" ? a.tier : null);
-      setTier(a.mode === "local" ? a.tier : (TIERS.find((t) => fitOf(t, sys) !== "no")?.id ?? "lightest"));
+      setPick(a.mode === "local" ? a.tier : (TIERS.find((t) => fitOf(t, sys) !== "no")?.id ?? "lightest"));
     });
   }, []);
 
@@ -416,7 +419,7 @@ function Local({ color, reload }: { color: string; reload: () => void }) {
 
   if (!status) return <Nothing loading={loading} error={null} />;
   const backend = system?.backend ?? status.gpu;
-  const jobs = jobsFor(status, backend, tier);
+  const jobs = jobsFor(status, backend, pick, link);
 
   // Saves the choice and starts the AI again on it.
   const apply = async (mode: Mode) => {
@@ -470,8 +473,22 @@ function Local({ color, reload }: { color: string; reload: () => void }) {
         />
       ) : (
         <div className="border-b border-[var(--border)] py-5">
-          <LocalPlan status={status} system={system} backend={backend} tier={tier} onTier={setTier} recommended={recommended} />
-          {jobs.length > 0 && !plan.running && !plan.error && (
+          <LocalPlan
+            status={status}
+            system={system}
+            backend={backend}
+            pick={pick}
+            onPick={setPick}
+            link={link}
+            onLink={setLink}
+            recommended={recommended}
+            onChanged={() => {
+              refresh();
+              // A model file of your own takes effect once the AI starts again on it.
+              if (status.mode !== "online") void apply(status.mode);
+            }}
+          />
+          {jobs.length > 0 && !plan.running && !plan.error && (pick !== "custom" || status.narrator.ok || isModelLink(link)) && (
             <div className="mt-1 flex justify-end">
               <Button variant="primary" size="icon-lg" aria-label="Download Everything" onClick={() => void startPlan(jobs)}>
                 <Download />

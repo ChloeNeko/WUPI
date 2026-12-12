@@ -194,7 +194,39 @@ function union(boxes: Box[]): Box | null {
   return { left, top, width: Math.max(...boxes.map((b) => b.left + b.width)) - left, height: Math.max(...boxes.map((b) => b.top + b.height)) - top };
 }
 
-/** Where each of the step's targets is on screen, followed as the layout moves. */
+/** Nearly the same place, closer than `same`: for telling whether something has stopped moving. */
+const still = (a: Box[], b: Box[]) =>
+  a.length === b.length &&
+  a.every((x, i) => Math.abs(x.left - b[i].left) < 0.25 && Math.abs(x.top - b[i].top) < 0.25 && Math.abs(x.width - b[i].width) < 0.25 && Math.abs(x.height - b[i].height) < 0.25);
+
+/** What changes where something is or how big. A fade or the sky's color shifting doesn't. */
+const PLACING = /^(transform|translate|scale|rotate|left|top|right|bottom|inset|width|height|margin|padding|grid-template)/;
+
+/** Whether a page slide, a pop in or a hub drop is still moving this element (or what holds it).
+    Endless animations (a bobbing icon) don't count: they never finish. */
+function moving(el: Element) {
+  return document.getAnimations().some((a) => {
+    if (a.playState !== "running") return false;
+    const effect = a.effect as KeyframeEffect | null;
+    const target = effect?.target;
+    if (!effect || !(target instanceof Element) || !target.contains(el)) return false;
+    if (effect.getComputedTiming().iterations === Infinity) return false;
+    const props = a instanceof CSSTransition ? [a.transitionProperty] : effect.getKeyframes().flatMap((k) => Object.keys(k));
+    return props.some((p) => PLACING.test(p.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)));
+  });
+}
+
+/** Frames in a row a target has to hold still before the lights move to it. */
+const SETTLE_FRAMES = 5;
+/** The longest the lights wait for a new step's page to settle. */
+const SETTLE_MAX = 1400;
+
+/**
+ * Where each of the step's targets is on screen. A new step's lights only move once what they
+ * light has settled (a page sliding in, the editor opening, a long page scrolling to it), so they
+ * glide once, straight to where it ends up, instead of chasing it as it moves. After that they
+ * follow the layout as it changes, again once each change has settled.
+ */
 function useTarget(selectors: string[] | undefined, step: number): Box[] {
   const [boxes, setBoxes] = useState<Box[]>([]);
   useEffect(() => {
@@ -202,28 +234,38 @@ function useTarget(selectors: string[] | undefined, step: number): Box[] {
       setBoxes([]);
       return;
     }
-    const measure = () => {
-      const next = selectors
-        .map((s) => document.querySelector(s)?.getBoundingClientRect())
-        .filter((r): r is DOMRect => !!r && r.width > 0 && r.height > 0)
+    const began = performance.now();
+    let frame = 0;
+    let last: Box[] = [];
+    let held = 0;
+    let shown = false;
+    let scrolled = false;
+    const tick = () => {
+      const els = selectors.map((s) => document.querySelector(s)).filter((e): e is Element => !!e);
+      const next = els
+        .map((e) => e.getBoundingClientRect())
+        .filter((r) => r.width > 0 && r.height > 0)
         .map(padded);
-      setBoxes((b) => (same(b, next) ? b : next));
+      held = next.length > 0 && still(last, next) && !els.some(moving) ? held + 1 : 0;
+      last = next;
+      const late = !shown && performance.now() - began > SETTLE_MAX;
+      if (held >= SETTLE_FRAMES || late) {
+        // What's lit has to be on screen: a long page scrolls to it first, then the lights go.
+        const first = els[0]?.getBoundingClientRect();
+        if (!scrolled && first && (first.top < 0 || first.bottom > window.innerHeight)) {
+          scrolled = true;
+          held = 0;
+          els[0].scrollIntoView({ block: "center", behavior: "smooth" });
+        } else {
+          scrolled = true;
+          shown = true;
+          setBoxes((b) => (same(b, next) ? b : next));
+        }
+      }
+      frame = window.requestAnimationFrame(tick);
     };
-    // A page that just opened can take a moment to lay out.
-    measure();
-    const t = window.setInterval(measure, 140);
-    window.addEventListener("resize", measure);
-    // What's lit has to be on screen: a long page scrolls to it.
-    const scroll = window.setTimeout(() => {
-      const el = document.querySelector(selectors[0]);
-      const r = el?.getBoundingClientRect();
-      if (el && r && (r.top < 0 || r.bottom > window.innerHeight)) el.scrollIntoView({ block: "center", behavior: "smooth" });
-    }, 300);
-    return () => {
-      window.clearInterval(t);
-      window.clearTimeout(scroll);
-      window.removeEventListener("resize", measure);
-    };
+    frame = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(frame);
     // The step is what matters: its selectors are fixed per step.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step]);
@@ -317,13 +359,17 @@ export function Tour({
     return () => window.clearTimeout(t);
   }, [at]);
 
-  // The coach's own size, for placing it. Only a real change is kept, or this would loop.
+  // The coach's own size, for placing it, kept as its words change. Only a real change is kept,
+  // or this would loop.
   useLayoutEffect(() => {
     const el = coach.current;
     if (!el) return;
-    const next = { w: el.offsetWidth, h: el.offsetHeight };
-    setSize((s) => (s.w === next.w && s.h === next.h ? s : next));
-  }, [at, asking, boxes, hubCount]);
+    const read = () => setSize((s) => (s.w === el.offsetWidth && s.h === el.offsetHeight ? s : { w: el.offsetWidth, h: el.offsetHeight }));
+    read();
+    const watch = new ResizeObserver(read);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
 
   const end = useCallback(() => {
     void tourDone();
@@ -426,13 +472,16 @@ export function Tour({
       {[0, 1].map((i) => (
         <div key={i} className="tour-ring" data-on={!!boxes[i]} style={ringStyle(boxes[i] ?? boxes[0])} />
       ))}
-      <div ref={coach} key={asking ? "ask" : step.id} className="tour-coach glass-strong fixed w-[25rem] rounded-[1.75rem] px-6 pt-5 pb-5" style={placeCoach(box, size.w, size.h)}>
-        {!asking && (
-          <Button variant="ghost" size="icon" className="absolute top-3 right-3" aria-label="Skip the Tour" onClick={() => setAsking(true)}>
-            <X />
-          </Button>
-        )}
-        {body}
+      {/* One card the whole tour, so it glides from place to place; only its words fade over. */}
+      <div ref={coach} className="tour-coach glass-strong fixed w-[25rem] rounded-[1.75rem] px-6 pt-5 pb-5" style={placeCoach(box, size.w, size.h)}>
+        <div key={asking ? "ask" : step.id} className="tour-coach-body">
+          {!asking && (
+            <Button variant="ghost" size="icon" className="absolute top-3 right-3" aria-label="Skip the Tour" onClick={() => setAsking(true)}>
+              <X />
+            </Button>
+          )}
+          {body}
+        </div>
       </div>
     </div>
   );

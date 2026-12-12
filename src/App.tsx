@@ -149,9 +149,10 @@ function Shell() {
         </main>
       ) : (
         <main className="scroll-area h-full transition-opacity duration-700" style={{ opacity: reveal.page ? 1 : 0 }} key={`${page}-${visit}`}>
-          {page === "home" && <HomePage go={go} play={play} openCards={openCards} />}
+          {/* The tour shows Home and Cards filled out with example cards, not the player's own. */}
+          {page === "home" && <HomePage go={go} play={play} openCards={openCards} demo={phase === "tour"} />}
           {page === "explore" && <ExplorePage />}
-          {page === "cards" && <CardsPage intent={cardsIntent} onPlay={play} />}
+          {page === "cards" && <CardsPage intent={cardsIntent} onPlay={play} demo={phase === "tour"} />}
           {page === "codex" && <CodexPage />}
           {page === "saves" && <SavesPage onPlay={play} />}
           {page === "player" && <PlayerPage />}

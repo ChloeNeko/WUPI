@@ -16,6 +16,7 @@ import {
   fitOf,
   gb,
   gpuName,
+  isModelLink,
   jobsFor,
   reloadAi,
   saveSetup,
@@ -27,9 +28,9 @@ import {
   type Advice,
   type Backend,
   type Mode,
+  type Pick,
   type SetupStatus,
   type SystemInfo,
-  type TierId,
 } from "@/lib/setup";
 import { cn } from "@/lib/utils";
 
@@ -113,7 +114,7 @@ function PcStrip({ system, looking }: { system: SystemInfo | null; looking: bool
   if (!system) return null;
   return (
     <div className="mb-6 grid grid-cols-4 gap-2.5">
-      <Spec icon={Monitor} label="Graphics" value={gpuName(system) || "None Found"} sub={system.gpu?.vram ? `${gb(system.gpu.vram)} of Its Own Memory` : undefined} delay={0} />
+      <Spec icon={Monitor} label="Graphics" value={gpuName(system) || "None Found"} sub={system.gpu?.vram ? `${gb(system.gpu.vram)} VRAM` : undefined} delay={0} />
       <Spec icon={Cpu} label="Processor" value={cpuName(system.cpu) || "Unknown"} sub={system.threads ? `${system.threads} Threads` : undefined} delay={70} />
       <Spec icon={MemoryStick} label="Memory" value={gb(system.ram)} delay={140} />
       <Spec icon={HardDrive} label="Free Space" value={bytes(system.free)} delay={210} />
@@ -122,15 +123,23 @@ function PcStrip({ system, looking }: { system: SystemInfo | null; looking: bool
 }
 
 const MODE_CARDS: { id: Mode; icon: LucideIcon; color: string; title: string; text: string; tags: string[] }[] = [
-  { id: "local", icon: Monitor, color: "var(--pastel-lavender)", title: "On This PC", text: "Everything runs on your graphics card. Private, free, and it works offline.", tags: ["Private", "Free", "Strong GPU"] },
-  { id: "both", icon: Sparkles, color: "var(--pastel-pink)", title: "PC + Online", text: "Your PC keeps the memory and the world. An online model you choose writes the story.", tags: ["Big Models", "API Key", "Strong GPU"] },
-  { id: "online", icon: Cloud, color: "var(--pastel-sky)", title: "Online Only", text: "Nothing big to download. An online model does it all, while World Building rests for now.", tags: ["Any PC", "API Key"] },
+  { id: "local", icon: Monitor, color: "var(--pastel-lavender)", title: "On This PC", text: "Everything runs on your graphics card. Private, free, and it works offline.", tags: ["Private", "Free", "Works Offline"] },
+  { id: "both", icon: Sparkles, color: "var(--pastel-pink)", title: "PC + Online", text: "Your PC keeps the memory and the world. An online model you choose writes the story.", tags: ["Top Writing", "World Building", "API Key"] },
+  { id: "online", icon: Cloud, color: "var(--pastel-sky)", title: "Online Only", text: "Nothing big to download. An online model does it all, while World Building rests for now.", tags: ["Any PC", "No Downloads", "API Key"] },
 ];
 
 function ModeStep({ mode, setMode, system, looking, advice }: { mode: Mode; setMode: (m: Mode) => void; system: SystemInfo | null; looking: boolean; advice: Advice | null }) {
   return (
     <>
-      <Heading title="Where Should the AI Run?" sub="WUPI looked at your PC to suggest the best fit. You can change this anytime in Settings." />
+      <Heading
+        title="Where Should the AI Run?"
+        sub={
+          <>
+            WUPI looked at your PC to suggest the best fit.
+            <span className="block">You can change this anytime in Settings.</span>
+          </>
+        }
+      />
       <PcStrip system={system} looking={looking} />
       <div className="grid grid-cols-3 gap-3" role="radiogroup" aria-label="Where the AI Runs">
         {MODE_CARDS.map((m, i) => {
@@ -181,8 +190,10 @@ function LocalStep({
   status,
   system,
   backend,
-  tier,
-  setTier,
+  pick,
+  setPick,
+  link,
+  setLink,
   advice,
   refresh,
   onBusy,
@@ -190,8 +201,10 @@ function LocalStep({
   status: SetupStatus;
   system: SystemInfo | null;
   backend: Backend;
-  tier: TierId;
-  setTier: (t: TierId) => void;
+  pick: Pick;
+  setPick: (p: Pick) => void;
+  link: string;
+  setLink: (l: string) => void;
   advice: Advice | null;
   refresh: () => void;
   onBusy: (b: boolean) => void;
@@ -205,7 +218,17 @@ function LocalStep({
           <LocalSetup color={PINK} status={status} onChanged={refresh} onBusy={onBusy} />
         </div>
       ) : (
-        <LocalPlan status={status} system={system} backend={backend} tier={tier} onTier={setTier} recommended={advice?.mode === "local" ? advice.tier : null} />
+        <LocalPlan
+          status={status}
+          system={system}
+          backend={backend}
+          pick={pick}
+          onPick={setPick}
+          link={link}
+          onLink={setLink}
+          recommended={advice?.mode === "local" ? advice.tier : null}
+          onChanged={refresh}
+        />
       )}
       <div className="mt-3 flex justify-center">
         <button type="button" className="setup-link" onClick={() => setOwn((v) => !v)}>
@@ -404,7 +427,8 @@ export function Setup({ onDone }: { onDone: (tour: boolean) => void }) {
   const [looking, setLooking] = useState(true);
   const [advice, setAdvice] = useState<Advice | null>(null);
   const [mode, setMode] = useState<Mode>("local");
-  const [tier, setTier] = useState<TierId>("best");
+  const [pick, setPick] = useState<Pick>("best");
+  const [link, setLink] = useState("");
   const [step, setStep] = useState<Step>("hello");
   const [busy, setBusy] = useState(false);
   const [finishing, setFinishing] = useState(false);
@@ -427,7 +451,7 @@ export function Setup({ onDone }: { onDone: (tour: boolean) => void }) {
       setSystem(sys);
       const a = advise(sys);
       setAdvice(a);
-      setTier(a.mode === "local" ? a.tier : (TIERS.find((t) => fitOf(t, sys) !== "no")?.id ?? "lightest"));
+      setPick(a.mode === "local" ? a.tier : (TIERS.find((t) => fitOf(t, sys) !== "no")?.id ?? "lightest"));
       // The suggestion is the starting choice, unless one was already made.
       if (!picked.current) setMode(a.mode);
     });
@@ -462,10 +486,12 @@ export function Setup({ onDone }: { onDone: (tour: boolean) => void }) {
   const backend: Backend = system?.backend ?? status.gpu;
   const steps = stepsFor(mode);
   const at = Math.max(0, steps.indexOf(step));
-  const jobs = jobsFor(status, backend, tier);
+  const jobs = jobsFor(status, backend, pick, link);
   const needsDownload = step === "local" && jobs.length > 0 && !plan.running && !plan.finished;
   const onlineReady = !!config && !!config.key.trim() && !!config.model.trim() && !!config.baseUrl.trim();
-  const canNext = !busy && !finishing && (step !== "online" || onlineReady);
+  // A storyteller of your own needs its link (or a file chosen) before going on.
+  const customReady = pick !== "custom" || status.narrator.ok || isModelLink(link) || plan.running;
+  const canNext = !busy && !finishing && (step !== "online" || onlineReady) && (step !== "local" || customReady);
 
   const go = (by: number) => {
     const next = steps[at + by];
@@ -505,7 +531,18 @@ export function Setup({ onDone }: { onDone: (tour: boolean) => void }) {
             {step === "hello" && <Hello />}
             {step === "mode" && <ModeStep mode={mode} setMode={pickMode} system={system} looking={looking} advice={advice} />}
             {step === "local" && (
-              <LocalStep status={status} system={system} backend={backend} tier={tier} setTier={setTier} advice={advice} refresh={refresh} onBusy={setBusy} />
+              <LocalStep
+                status={status}
+                system={system}
+                backend={backend}
+                pick={pick}
+                setPick={setPick}
+                link={link}
+                setLink={setLink}
+                advice={advice}
+                refresh={refresh}
+                onBusy={setBusy}
+              />
             )}
             {step === "online" && <OnlineStep mode={mode} config={config} setConfig={editConfig} />}
             {step === "ready" && <Ready mode={mode} name={prefs.callName} downloading={plan.running} busy={finishing} onTour={() => void finish(true)} onSkip={() => void finish(false)} />}

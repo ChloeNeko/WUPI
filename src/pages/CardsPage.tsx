@@ -10,6 +10,7 @@ import { importCards } from "@/lib/importers";
 import { EmptyState, Page, PageHeader } from "@/components/common/Page";
 import { Segmented } from "@/components/common/Segmented";
 import { blankCard, CARD_KINDS, KIND_BY_ID, type Card, type CardKind } from "@/lib/cards";
+import { DEMO_CARDS } from "@/lib/demo";
 import { useLibrary } from "@/lib/library";
 import { NAV_BY_ID } from "@/lib/nav";
 
@@ -19,9 +20,13 @@ type CastFilter = "all" | "solo" | "group";
 /** What the Cards page should open straight into, if anything. */
 export type CardsIntent = { filter: CardsFilter; create?: CardKind; editId?: string };
 
-export function CardsPage({ intent, onPlay }: { intent: CardsIntent; onPlay: (chatId: string) => void }) {
+/** `demo` (the tour) shows example cards (lib/demo) in place of the player's own, none of them live. */
+export function CardsPage({ intent, onPlay, demo = false }: { intent: CardsIntent; onPlay: (chatId: string) => void; demo?: boolean }) {
   const nav = NAV_BY_ID.cards;
-  const { ready, cards, saveCard, saveCodex } = useLibrary();
+  const library = useLibrary();
+  const { saveCard, saveCodex } = library;
+  const ready = demo || library.ready;
+  const cards = demo ? DEMO_CARDS : library.cards;
   const [filter, setFilter] = useState<CardsFilter>(intent.filter);
   const [cast, setCast] = useState<CastFilter>("all");
   const [query, setQuery] = useState("");
@@ -141,8 +146,8 @@ export function CardsPage({ intent, onPlay }: { intent: CardsIntent; onPlay: (ch
                 icon={k.icon}
                 color={k.color}
                 badge={c.kind === "character" && c.cast === "group" ? "Group" : k.label}
-                onClick={() => setEditing({ card: c, isNew: false })}
-                action={<PlayButton card={c} onStart={onPlay} />}
+                onClick={() => !demo && setEditing({ card: c, isNew: false })}
+                action={demo ? undefined : <PlayButton card={c} onStart={onPlay} />}
               />
             );
           })}

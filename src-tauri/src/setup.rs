@@ -424,6 +424,30 @@ pub fn setup_cancel() {
     CANCEL.store(true, Ordering::SeqCst);
 }
 
+/// Deletes what stopped downloads left behind: the models' `.part` files and the engine's
+/// downloads folder (its zips, whole or part fetched). Finished engines and models stay. Refused
+/// while a download runs, since its file is still open; holding the slot keeps one from starting.
+#[tauri::command]
+pub fn setup_discard() -> Result<(), String> {
+    let _slot = Slot::take()?;
+    discard_partials(&crate::folder::models(), &crate::folder::engine().join("downloads"))
+}
+
+fn discard_partials(models: &Path, downloads: &Path) -> Result<(), String> {
+    if let Ok(entries) = fs::read_dir(models) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("part")) {
+                fs::remove_file(&p).map_err(|e| format!("couldn't delete {}: {e}", p.display()))?;
+            }
+        }
+    }
+    if downloads.exists() {
+        fs::remove_dir_all(downloads).map_err(|e| format!("couldn't delete the engine's downloads: {e}"))?;
+    }
+    Ok(())
+}
+
 /// Saves how WUPI runs its AI (local, both or online) and, with `done`, that the first-run
 /// setup is over. Call ai_reload after for it to take effect.
 #[tauri::command]
@@ -637,6 +661,26 @@ mod tests {
         assert!(direct_link("C:\\models\\model.gguf").is_err());
         assert_eq!(engine_assets("cuda").unwrap().len(), 2, "the build and its CUDA runtime");
         assert!(engine_assets("metal").is_err());
+    }
+
+    #[test]
+    fn discarding_deletes_only_partial_downloads() {
+        let root = std::env::temp_dir().join(format!("wupi-discard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let models = root.join("Models");
+        let downloads = root.join("Engine").join("downloads");
+        fs::create_dir_all(&models).unwrap();
+        fs::create_dir_all(&downloads).unwrap();
+        fs::write(models.join("story.gguf"), b"GGUF").unwrap();
+        fs::write(models.join("big.gguf.part"), b"GG").unwrap();
+        fs::write(downloads.join("llama.zip.part"), b"PK").unwrap();
+        discard_partials(&models, &downloads).unwrap();
+        assert!(models.join("story.gguf").is_file(), "finished models stay");
+        assert!(!models.join("big.gguf.part").exists());
+        assert!(!downloads.exists());
+        // Nothing left to delete is fine too.
+        discard_partials(&models, &downloads).unwrap();
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
