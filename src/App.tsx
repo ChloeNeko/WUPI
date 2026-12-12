@@ -8,6 +8,7 @@ import { QuickHub } from "@/components/shell/QuickHub";
 import { AssistantChat } from "@/components/shell/AssistantChat";
 import { LoadFailed } from "@/components/shell/LoadFailed";
 import { PawMenu } from "@/components/shell/PawMenu";
+import { UpdatePrompt } from "@/components/shell/UpdatePrompt";
 import { Updating } from "@/components/shell/Updating";
 import { startPhase } from "@/lib/setup";
 import { checkForUpdates } from "@/lib/update";
@@ -78,9 +79,9 @@ function Shell() {
   // No browser shortcuts, right click, zoom or dragging. Text boxes still edit normally.
   useEffect(() => installLockdown(), []);
 
-  // A new WUPI is looked for at every launch and, like Steam or Discord, installed right away.
+  // A new WUPI is looked for at every launch; one found asks what to do (UpdatePrompt).
   useEffect(() => {
-    if (isTauri()) void checkForUpdates(true);
+    if (isTauri() || import.meta.env.DEV) void checkForUpdates(true);
   }, []);
 
   // The first time, the setup comes first and then the tour; a tour cut short starts again.
@@ -131,6 +132,7 @@ function Shell() {
       <>
         <Backdrop matte={false} reroll="setup" />
         {phase === "setup" && <Setup onDone={(tour) => (tour ? startTour() : endTour())} />}
+        <UpdatePrompt />
         <Updating />
       </>
     );
@@ -162,6 +164,7 @@ function Shell() {
       {phase === "tour" && <Tour onReveal={setReveal} go={go} openCards={openCards} onEnd={endTour} />}
       <LoadFailed />
       <Downloads />
+      <UpdatePrompt />
       <Updating />
     </>
   );

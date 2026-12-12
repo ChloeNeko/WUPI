@@ -507,6 +507,7 @@ function Local({ color, reload }: { color: string; reload: () => void }) {
 
 function About() {
   const u = useUpdate();
+  const { prefs, setPrefs } = usePrefs();
   const busy = u.phase === "checking" || u.phase === "downloading" || u.phase === "installing";
   const ready = u.phase === "available" || u.phase === "failed";
   const check = () => {
@@ -532,6 +533,14 @@ function About() {
       <p className="h-5 font-display text-[13px] font-medium tracking-wide text-muted-foreground">
         {update === "latest" || update === "available" ? label : ""}
       </p>
+      {u.phase === "available" && u.onClose && <p className="text-[13px] text-faint">It installs when you shut WUPI down or restart it.</p>}
+      <div className="mt-6 flex w-full max-w-md items-center justify-between gap-6 border-t border-[var(--border)] pt-5">
+        <div className="text-left">
+          <p className="font-display text-[15px] font-medium tracking-wide">Ask Before Updating</p>
+          <p className="text-[13px] leading-relaxed text-faint">Off: new versions install quietly when you close WUPI.</p>
+        </div>
+        <Toggle label="Ask Before Updating" checked={prefs.askUpdates} onChange={(askUpdates) => setPrefs({ askUpdates })} />
+      </div>
     </div>
   );
 }

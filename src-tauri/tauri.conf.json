@@ -21,6 +21,8 @@
         "decorations": false,
         "shadow": true,
         "fullscreen": true,
+        "visible": false,
+        "backgroundColor": "#0d0b12",
         "dragDropEnabled": false
       }
     ],

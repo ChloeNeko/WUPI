@@ -24,7 +24,8 @@ export function PawMenu() {
     idle: { icon: Download, label: "Check for Updates" },
     checking: { icon: LoaderCircle, label: "Checking" },
     latest: { icon: Check, label: "Up to Date" },
-    available: { icon: Download, label: `Update to ${update.version ?? "the New Version"}` },
+    // Set to install on closing, it can still be installed right now from here.
+    available: { icon: Download, label: update.onClose ? `Install ${update.version ?? "the Update"} Now` : `Update to ${update.version ?? "the New Version"}` },
     downloading: { icon: LoaderCircle, label: "Updating" },
     installing: { icon: LoaderCircle, label: "Updating" },
     failed: { icon: Download, label: "Try the Update Again" },

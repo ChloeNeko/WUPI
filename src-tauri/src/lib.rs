@@ -55,16 +55,36 @@ async fn ai_reload(app: AppHandle) -> Result<(), String> {
     started.map(|_| ())
 }
 
+/// The window has been shown once (it starts hidden, so the launch never flashes white).
+static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Shows the window, borderless fullscreen, the first time. Later calls do nothing, so the tray's
+/// Sleep stays asleep.
+fn show_first(app: &AppHandle) {
+    if !SHOWN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        wake(app);
+    }
+}
+
+/// The page is running (main.tsx): the window can appear, already dark, and the app fades in
+/// over it (index.html).
+#[tauri::command]
+fn app_ready(app: AppHandle) {
+    show_first(&app);
+}
+
 /// Paw menu: Sleep hides WUPI into the system tray. The model stays loaded.
 #[tauri::command]
 fn app_sleep(window: tauri::Window) -> Result<(), String> {
     window.hide().map_err(|e| e.to_string())
 }
 
-/// Paw menu: Restart relaunches WUPI.
+/// Paw menu: Restart relaunches WUPI (on the new version, when an update was set to install on
+/// closing).
 #[tauri::command]
 async fn app_restart(app: AppHandle) {
     stop_ai(&app).await;
+    update::install_on_exit(&app, true);
     app.restart();
 }
 
@@ -148,6 +168,13 @@ pub fn run() {
             // which the page asks for as soon as it loads.
             let config = app.config().app.windows.first().cloned().ok_or("no window in tauri.conf.json")?;
             tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?.data_directory(folder::webview()).build()?;
+            // It starts hidden and the page shows it once it has drawn (app_ready). Should the
+            // page never say so, it appears anyway rather than leave WUPI invisible.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(6));
+                show_first(&handle);
+            });
 
             let wake_item = MenuItem::with_id(app, "wake", "Wake", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Shutdown", true, None::<&str>)?;
@@ -178,6 +205,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            app_ready,
             app_sleep,
             app_restart,
             app_quit,
@@ -201,6 +229,7 @@ pub fn run() {
             setup::setup_system,
             update::app_update_check,
             update::app_update_install,
+            update::app_update_on_exit,
             ai::ai_glance,
             ai::ai_info,
             ai::ai_clear_cache,
@@ -238,6 +267,9 @@ pub fn run() {
     app.run(|app, event| {
         if let RunEvent::Exit = event {
             tauri::async_runtime::block_on(stop_ai(app));
+            // An update the player asked to have installed on closing goes in now (WUPI doesn't
+            // open again after it).
+            update::install_on_exit(app, false);
         }
     });
 }

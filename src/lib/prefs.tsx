@@ -119,6 +119,9 @@ export interface Prefs extends Profile {
   livingSky: boolean;
   /** Play screen: a small notice of what the engine read from each reply, with Undo. */
   changeNotices: boolean;
+  /** A new version found at launch asks what to do (shell/UpdatePrompt). Off: it installs quietly
+   *  when WUPI closes. */
+  askUpdates: boolean;
   systems: Systems;
 }
 
@@ -138,6 +141,7 @@ const DEFAULTS: Prefs = {
   background: "normal",
   livingSky: true,
   changeNotices: true,
+  askUpdates: true,
   systems: SYSTEMS_ON,
 };
 

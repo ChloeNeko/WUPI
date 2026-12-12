@@ -3,7 +3,23 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
     <title>WUPI</title>
+    <!-- The launch: dark from the very first frame (the window's own color, src-tauri/tauri.conf.json),
+         then the app fades in once the window is up (main.tsx sets data-shown). -->
+    <style>
+      html,
+      body {
+        background: #0d0b12;
+      }
+      #root {
+        opacity: 0;
+        transition: opacity 700ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      html[data-shown] #root {
+        opacity: 1;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>

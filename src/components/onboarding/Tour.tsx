@@ -63,7 +63,7 @@ const STEPS: Step[] = [
   {
     id: "paw",
     title: "The Paw",
-    text: "Your menu. Sleep tucks WUPI into the system tray with its AI still loaded, and here are Restart, Shutdown and Check for Updates. WUPI also updates itself whenever it starts.",
+    text: "Your menu. Sleep tucks WUPI into the system tray with its AI still loaded, and here are Restart, Shutdown and Check for Updates. When a new version is out, WUPI asks whether to install it now or when you close it.",
     place: "home",
     reveal: { paw: true },
     target: ['[aria-label="WUPI Menu"]'],
