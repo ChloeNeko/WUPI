@@ -323,6 +323,8 @@ export interface PlanState {
   error: string | null;
   /** Every part arrived. */
   finished: boolean;
+  /** How fast the part downloading now is coming in, in bytes a second (0 until known). */
+  speed: number;
 }
 
 export interface Job {
@@ -332,7 +334,7 @@ export interface Job {
   run: (on: (p: Progress) => void) => Promise<unknown>;
 }
 
-let plan: PlanState = { parts: [], running: false, error: null, finished: false };
+let plan: PlanState = { parts: [], running: false, error: null, finished: false, speed: 0 };
 let jobs: Job[] = [];
 const planListeners = new Set<() => void>();
 
@@ -353,6 +355,41 @@ export function usePlan(): PlanState {
     },
     () => plan,
   );
+}
+
+/** 1468006 bytes a second is "1.4 MB/s". */
+export function rate(bps: number) {
+  if (bps >= 1024 ** 3) return `${(bps / 1024 ** 3).toFixed(1)} GB/s`;
+  if (bps >= 1024 ** 2) return `${(bps / 1024 ** 2).toFixed(1)} MB/s`;
+  return `${Math.max(1, Math.round(bps / 1024))} KB/s`;
+}
+
+/** Seconds left, said roughly: "About 4 Min Left", "About 2 Hr 10 Min Left". */
+export function timeLeft(seconds: number) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  if (seconds < 60) return "Less Than a Minute Left";
+  const min = Math.round(seconds / 60);
+  if (min < 60) return `About ${min} Min Left`;
+  // Past an hour, to the nearest five minutes.
+  const r = Math.round(min / 5) * 5;
+  const h = Math.floor(r / 60);
+  const m = r % 60;
+  return `About ${h} Hr${m > 0 ? ` ${m} Min` : ""} Left`;
+}
+
+/** The part downloading now, which of how many it is, and how long it and the rest have left. */
+export function planNow(p: PlanState) {
+  const index = p.parts.findIndex((x) => x.state === "active");
+  const part = index >= 0 ? p.parts[index] : undefined;
+  const rest = p.parts.reduce((n, x) => n + Math.max(0, x.bytes - x.done), 0);
+  return {
+    part,
+    index,
+    count: p.parts.length,
+    share: part && part.bytes > 0 ? Math.min(1, part.done / part.bytes) : 0,
+    partLeft: part && p.speed > 0 ? (part.bytes - part.done) / p.speed : 0,
+    allLeft: p.speed > 0 ? rest / p.speed : 0,
+  };
 }
 
 /** How far the whole queue is, 0 to 1. */
@@ -386,7 +423,7 @@ export function jobsFor(status: SetupStatus, backend: Backend, pick: Pick, link 
 let generation = 0;
 /** The part downloading now. */
 let current: Promise<unknown> | null = null;
-const EMPTY_PLAN: PlanState = { parts: [], running: false, error: null, finished: false };
+const EMPTY_PLAN: PlanState = { parts: [], running: false, error: null, finished: false, speed: 0 };
 
 /** Downloads each part in turn. Parts already in from an earlier run are skipped. */
 export async function startPlan(list: Job[]): Promise<void> {
@@ -399,17 +436,45 @@ export async function startPlan(list: Job[]): Promise<void> {
     running: list.length > 0,
     error: null,
     finished: false,
+    speed: 0,
   });
   for (const job of list) {
     if (plan.parts.find((p) => p.id === job.id)?.state === "done") continue;
     if (gen !== generation) return;
+    setPlan({ ...plan, speed: 0 });
     patchPart(job.id, { state: "active", done: 0 });
+    // An engine can be two downloads, one after the other: their bytes add up. A first file
+    // already fetched by an earlier try is skipped, so it counts as in.
+    let base = 0;
+    let atPart = 1;
+    let partTotal = 0;
+    // How fast it's coming in, smoothed so the time left doesn't jump around.
+    let speed = 0;
+    let sampledAt = 0;
+    let sampledBytes = 0;
     const run = job.run((p) => {
       if (gen !== generation) return;
-      // An engine can be two downloads: each is its share of the whole.
-      const share = p.stage === "unpack" ? 1 : p.total > 0 ? (p.part - 1 + p.done / p.total) / p.parts : 0;
       const size = p.parts === 1 && p.total > 0 && p.stage === "download" ? p.total : job.bytes;
-      patchPart(job.id, { done: share * size, bytes: size });
+      let done = size;
+      if (p.stage === "download") {
+        if (p.part !== atPart) {
+          base = partTotal > 0 ? base + partTotal : Math.max(0, job.bytes - p.total);
+          atPart = p.part;
+        }
+        if (p.total > 0) partTotal = p.total;
+        done = Math.min(size, base + p.done);
+        const now = performance.now();
+        if (sampledAt === 0) {
+          sampledAt = now;
+          sampledBytes = done;
+        } else if (now - sampledAt >= 700) {
+          const rate = ((done - sampledBytes) * 1000) / (now - sampledAt);
+          if (rate >= 0) speed = speed > 0 ? speed * 0.65 + rate * 0.35 : rate;
+          sampledAt = now;
+          sampledBytes = done;
+        }
+      }
+      setPlan({ ...plan, speed: p.stage === "download" ? speed : 0, parts: plan.parts.map((x) => (x.id === job.id ? { ...x, done, bytes: size } : x)) });
     });
     current = run;
     try {
@@ -422,14 +487,14 @@ export async function startPlan(list: Job[]): Promise<void> {
       const why = String(e);
       const cancelled = why === "cancelled";
       patchPart(job.id, { state: cancelled ? "waiting" : "failed" });
-      setPlan({ ...plan, running: false, error: cancelled ? null : why.charAt(0).toUpperCase() + why.slice(1) });
+      setPlan({ ...plan, running: false, speed: 0, error: cancelled ? null : why.charAt(0).toUpperCase() + why.slice(1) });
       return;
     } finally {
       if (current === run) current = null;
     }
   }
   if (gen !== generation) return;
-  setPlan({ ...plan, running: false, finished: true });
+  setPlan({ ...plan, running: false, finished: true, speed: 0 });
   // Everything's here: start the AI on it.
   await reloadAi();
 }

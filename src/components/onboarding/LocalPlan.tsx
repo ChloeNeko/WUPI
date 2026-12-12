@@ -15,8 +15,10 @@ import {
   fitOf,
   isModelLink,
   pickModel,
-  planShare,
+  planNow,
+  rate,
   retryPlan,
+  timeLeft,
   usePlan,
   type Backend,
   type PartId,
@@ -250,9 +252,18 @@ export function LocalPlan({
           </>
         ) : plan.running ? (
           <>
-            <span className="flex items-center gap-2 text-muted-foreground">
+            <span className="flex items-center gap-2 tabular-nums text-muted-foreground">
               <LoaderCircle className="size-4 animate-spin" />
-              Downloading, {Math.floor(planShare(plan) * 100)}% Done
+              {(() => {
+                const now = planNow(plan);
+                return [
+                  now.part ? `Downloading ${now.part.label.replace(/^The /, "the ")}${now.count > 1 ? ` (${now.index + 1} of ${now.count})` : ""}` : "Downloading",
+                  plan.speed > 0 && rate(plan.speed),
+                  now.allLeft > 0 && `${timeLeft(now.allLeft)}${now.count > 1 ? " for Everything" : ""}`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+              })()}
             </span>
             <Button variant="glass" size="icon" aria-label="Pause Download" onClick={cancelPlan}>
               <X />

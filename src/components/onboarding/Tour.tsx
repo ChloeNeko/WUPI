@@ -34,6 +34,8 @@ interface Step {
   /** What to light up, all of it together. Nothing: the coach sits in the middle. */
   target?: string[];
   extra?: "hub";
+  /** The light is a circle around something round (the cat), not a rounded box. */
+  round?: boolean;
 }
 
 const STEPS: Step[] = [
@@ -144,7 +146,8 @@ const STEPS: Step[] = [
     text: "That's me, the cat in the corner! Ask me anything about the app, or ask me to do things: make a card, change a setting, even peek inside a story. The little arrow hides me, and I peek back out when your mouse comes near.",
     place: "home",
     reveal: { cat: true },
-    target: [".cat-dock"],
+    target: [".cat-button"],
+    round: true,
   },
   {
     id: "done",
@@ -202,6 +205,9 @@ const still = (a: Box[], b: Box[]) =>
 /** What changes where something is or how big. A fade or the sky's color shifting doesn't. */
 const PLACING = /^(transform|translate|scale|rotate|left|top|right|bottom|inset|width|height|margin|padding|grid-template)/;
 
+/** An animation this close to its end has all but stopped moving things: the lights set off. */
+const NEARLY_DONE = 160;
+
 /** Whether a page slide, a pop in or a hub drop is still moving this element (or what holds it).
     Endless animations (a bobbing icon) don't count: they never finish. */
 function moving(el: Element) {
@@ -210,14 +216,16 @@ function moving(el: Element) {
     const effect = a.effect as KeyframeEffect | null;
     const target = effect?.target;
     if (!effect || !(target instanceof Element) || !target.contains(el)) return false;
-    if (effect.getComputedTiming().iterations === Infinity) return false;
+    const timing = effect.getComputedTiming();
+    if (timing.iterations === Infinity) return false;
+    if (Number(timing.endTime ?? 0) - Number(timing.localTime ?? 0) < NEARLY_DONE) return false;
     const props = a instanceof CSSTransition ? [a.transitionProperty] : effect.getKeyframes().flatMap((k) => Object.keys(k));
     return props.some((p) => PLACING.test(p.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)));
   });
 }
 
 /** Frames in a row a target has to hold still before the lights move to it. */
-const SETTLE_FRAMES = 5;
+const SETTLE_FRAMES = 3;
 /** The longest the lights wait for a new step's page to settle. */
 const SETTLE_MAX = 1400;
 
@@ -227,8 +235,14 @@ const SETTLE_MAX = 1400;
  * glide once, straight to where it ends up, instead of chasing it as it moves. After that they
  * follow the layout as it changes, again once each change has settled.
  */
-function useTarget(selectors: string[] | undefined, step: number): Box[] {
-  const [boxes, setBoxes] = useState<Box[]>([]);
+function useTarget(selectors: string[] | undefined, step: number, round: boolean): { boxes: Box[]; round: boolean } {
+  // The shape goes with the boxes, so a circle never shows on the last step's target.
+  const [lit, setLit] = useState<{ boxes: Box[]; round: boolean }>({ boxes: [], round: false });
+  const setBoxes = (next: Box[] | ((b: Box[]) => Box[])) =>
+    setLit((l) => {
+      const boxes = typeof next === "function" ? next(l.boxes) : next;
+      return boxes === l.boxes && l.round === round ? l : { boxes, round };
+    });
   useEffect(() => {
     if (!selectors?.length) {
       setBoxes([]);
@@ -269,18 +283,21 @@ function useTarget(selectors: string[] | undefined, step: number): Box[] {
     // The step is what matters: its selectors are fixed per step.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step]);
-  return boxes;
+  return lit;
 }
+
+/** How round a light's corners are: a circle around something round, else a soft box. */
+const radius = (b: Box, round: boolean) => (round ? Math.min(b.width, b.height) / 2 : 20);
 
 /** A hole in the dim, or (nothing to light) a point in the middle of the screen. */
-function holeStyle(b: Box | undefined): CSSProperties {
+function holeStyle(b: Box | undefined, round: boolean): CSSProperties {
   const x = b ?? { left: window.innerWidth / 2, top: window.innerHeight / 2, width: 0, height: 0 };
-  return { x: x.left, y: x.top, width: x.width, height: x.height } as CSSProperties;
+  return { x: x.left, y: x.top, width: x.width, height: x.height, rx: radius(x, round), ry: radius(x, round) } as CSSProperties;
 }
 
-function ringStyle(b: Box | undefined): CSSProperties {
+function ringStyle(b: Box | undefined, round: boolean): CSSProperties {
   const x = b ?? { left: window.innerWidth / 2, top: window.innerHeight / 2, width: 0, height: 0 };
-  return { left: x.left, top: x.top, width: x.width, height: x.height };
+  return { left: x.left, top: x.top, width: x.width, height: x.height, borderRadius: radius(x, round) };
 }
 
 /** Where the coach card goes: beside the light, wherever it fits, else in the middle. */
@@ -328,7 +345,7 @@ export function Tour({
   const [size, setSize] = useState({ w: 400, h: 240 });
 
   const step = STEPS[at];
-  const boxes = useTarget(step.target, at);
+  const { boxes, round } = useTarget(step.target, at, !!step.round);
   const box = union(boxes);
   const reveal = revealAt(at);
 
@@ -463,23 +480,24 @@ export function Tour({
           <mask id="tour-holes">
             <rect width="100%" height="100%" fill="white" />
             {[0, 1].map((i) => (
-              <rect key={i} className="tour-hole" rx={20} fill="black" style={holeStyle(boxes[i] ?? boxes[0])} />
+              <rect key={i} className="tour-hole" fill="black" style={holeStyle(boxes[i] ?? boxes[0], round)} />
             ))}
           </mask>
         </defs>
         <rect width="100%" height="100%" mask="url(#tour-holes)" />
       </svg>
       {[0, 1].map((i) => (
-        <div key={i} className="tour-ring" data-on={!!boxes[i]} style={ringStyle(boxes[i] ?? boxes[0])} />
+        <div key={i} className="tour-ring" data-on={!!boxes[i]} style={ringStyle(boxes[i] ?? boxes[0], round)} />
       ))}
-      {/* One card the whole tour, so it glides from place to place; only its words fade over. */}
+      {/* One card the whole tour, so it glides from place to place; only its words fade over.
+          The skip button sits on the card itself, so it stays in its top right corner. */}
       <div ref={coach} className="tour-coach glass-strong fixed w-[25rem] rounded-[1.75rem] px-6 pt-5 pb-5" style={placeCoach(box, size.w, size.h)}>
+        {!asking && (
+          <Button variant="ghost" size="icon" className="absolute top-3 right-3 z-10" aria-label="Skip the Tour" onClick={() => setAsking(true)}>
+            <X />
+          </Button>
+        )}
         <div key={asking ? "ask" : step.id} className="tour-coach-body">
-          {!asking && (
-            <Button variant="ghost" size="icon" className="absolute top-3 right-3" aria-label="Skip the Tour" onClick={() => setAsking(true)}>
-              <X />
-            </Button>
-          )}
           {body}
         </div>
       </div>

@@ -2153,17 +2153,19 @@ html.reduce-motion *::after {
 .tour-dim[data-empty="true"] > rect {
   fill-opacity: 0.4;
 }
-/* The lights and the coach glide together, on one smooth curve with no overshoot (a spring
-   here read as rubber banding). */
+/* The lights and the coach glide together: off at once, easing into place, with no overshoot
+   (a spring here read as rubber banding, a slow start as lag). */
 .tour {
-  --tour-glide: 560ms cubic-bezier(0.65, 0, 0.35, 1);
+  --tour-glide: 480ms cubic-bezier(0.22, 0.9, 0.3, 1);
 }
 .tour-hole {
   transition:
     x var(--tour-glide),
     y var(--tour-glide),
     width var(--tour-glide),
-    height var(--tour-glide);
+    height var(--tour-glide),
+    rx var(--tour-glide),
+    ry var(--tour-glide);
 }
 /* A soft glowing frame around each light. */
 .tour-ring {
@@ -2178,6 +2180,7 @@ html.reduce-motion *::after {
     top var(--tour-glide),
     width var(--tour-glide),
     height var(--tour-glide),
+    border-radius var(--tour-glide),
     opacity 300ms var(--ease-out);
 }
 .tour-ring[data-on="false"] {
@@ -2192,12 +2195,13 @@ html.reduce-motion *::after {
 @keyframes tour-coach-in {
   from { opacity: 0; scale: 0.97; translate: 0 6px; }
 }
-/* Each step's words fade in where the last ones were. */
+/* Each step's words fade in where the last ones were. Opacity only: a moving wrapper would
+   pull the card's absolutely placed skip button along with it. */
 .tour-coach-body {
-  animation: tour-body-in 300ms var(--ease-out) both;
+  animation: tour-body-in 260ms var(--ease-out) both;
 }
 @keyframes tour-body-in {
-  from { opacity: 0; translate: 0 4px; }
+  from { opacity: 0; }
 }
 .tour-hub-line {
   transition: opacity 360ms var(--ease-out), translate 420ms var(--ease-spring);
