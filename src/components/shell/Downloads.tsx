@@ -6,7 +6,7 @@ import { bytes, discardPlan, planNow, planShare, rate, retryPlan, timeLeft, useP
  * The setup's downloads, still going after it: a small pill at the top right with how far along
  * they are. It says so when they're all in (the AI starts on them by itself), and offers Try
  * Again when one fails. The X cancels them for good, deleting what was half downloaded, after a
- * second click to be sure. Settings > Local has the details.
+ * second click to be sure. Settings > AI has the details.
  */
 export function Downloads() {
   const plan = usePlan();
@@ -65,7 +65,7 @@ export function Downloads() {
             </>
           )}
         </div>
-        <p className="text-[12px] leading-snug text-muted-foreground">What's half downloaded gets deleted. You can start again anytime in Settings, under Local.</p>
+        <p className="text-[12px] leading-snug text-muted-foreground">What's half downloaded gets deleted. You can start again anytime in Settings, under AI.</p>
       </div>
     );
   }

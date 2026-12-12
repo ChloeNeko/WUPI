@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { Chips } from "@/components/common/Chips";
-import { Input, Toggle } from "@/components/common/Field";
+import { Input, Textarea, Toggle } from "@/components/common/Field";
 import { Segmented } from "@/components/common/Segmented";
-import { PRONOUNS, usePrefs } from "@/lib/prefs";
+import { PRONOUNS, RESPONSE_LENGTHS, usePrefs } from "@/lib/prefs";
 
 /** One question: label on top, answer below, divider between. */
 function Question({ label, htmlFor, children }: { label: string; htmlFor?: string; children: ReactNode }) {
@@ -55,13 +55,24 @@ export function ProfileForm({ color }: { color: string }) {
           <Input aria-label="Pronouns" value={prefs.pronouns} maxLength={30} autoFocus onChange={(e) => setPrefs({ pronouns: e.target.value })} />
         )}
       </Question>
+
+      {/* Who plays when a story has no Player Card: sent to the story as the player character. */}
+      <Question label="Description" htmlFor="profile-description">
+        <Textarea
+          id="profile-description"
+          value={prefs.description}
+          placeholder="Who you are in your stories"
+          maxLength={4000}
+          onChange={(e) => setPrefs({ description: e.target.value })}
+        />
+      </Question>
     </>
   );
 }
 
 /**
  * How the narrator writes for this player: sent with every story as its <style>, so a change
- * here takes effect from the next message on.
+ * here takes effect from the next message on. The card's own description sets the tone.
  */
 export function StoryForm({ color }: { color: string }) {
   const { prefs, setPrefs } = usePrefs();
@@ -80,35 +91,21 @@ export function StoryForm({ color }: { color: string }) {
         />
       </Question>
 
-      <Question label="Tone">
-        <Segmented
-          className="self-start"
-          value={prefs.tone}
-          onChange={(tone) => setPrefs({ tone })}
-          options={[
-            { id: "light", label: "Lighthearted", color },
-            { id: "balanced", label: "Balanced", color },
-            { id: "dark", label: "Dark", color },
-          ]}
-        />
-      </Question>
-
       <Question label="Response Length">
         <Segmented
           className="self-start"
           value={prefs.length}
           onChange={(length) => setPrefs({ length })}
-          options={[
-            { id: "short", label: "Short", color },
-            { id: "medium", label: "Medium", color },
-            { id: "long", label: "Long", color },
-          ]}
+          options={RESPONSE_LENGTHS.map((l) => ({ ...l, color }))}
         />
       </Question>
 
-      <Question label="Show Changes">
-        <Toggle label="Show Changes" checked={prefs.changeNotices} onChange={(changeNotices) => setPrefs({ changeNotices })} />
-      </Question>
+      {/* After each reply, a small notice of what the story picked up from it (time passing, an
+          item taken, someone arriving), with Undo. */}
+      <div className="flex min-h-16 items-center justify-between gap-6 py-5">
+        <span className="font-display text-[15px] font-semibold tracking-wide">Show Story Updates</span>
+        <Toggle label="Show Story Updates" checked={prefs.changeNotices} onChange={(changeNotices) => setPrefs({ changeNotices })} />
+      </div>
     </>
   );
 }

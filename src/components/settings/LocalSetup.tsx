@@ -71,7 +71,7 @@ type Job = { what: "engine" | ModelKind; progress: Progress | null };
 /**
  * The local model's three parts: the engine (llama.cpp, fetched for this PC's graphics card), the
  * story model and the memory model (picked from this PC, or fetched from a link). Used by the
- * first-run setup and Settings > Local. `onChanged` runs after a part was set, `onBusy` while a
+ * first-run setup and Settings > AI. `onChanged` runs after a part was set, `onBusy` while a
  * download runs.
  */
 export function LocalSetup({ color, status, onChanged, onBusy }: { color: string; status: SetupStatus; onChanged: () => void; onBusy?: (busy: boolean) => void }) {

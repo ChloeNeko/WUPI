@@ -131,7 +131,7 @@ function ParagraphsInner({ text, speech, marks }: { text: string; speech: string
       {toParagraphs(text, marks).map((segs, i) => (
         <p key={i}>
           {segs.map((s) => (
-            <span key={s.offset} data-o={s.offset} className={cn(s.speech && speech, s.marks)}>
+            <span key={s.offset} data-o={s.offset} className={cn(s.speech && speech, s.act && "chat-act", s.marks)}>
               {s.text}
             </span>
           ))}
@@ -237,7 +237,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   // reply starts, the box is locked, so nothing else can be sent on top of it.
   const [queued, setQueued] = useState(false);
   /* The change notice: what the engine read from the newest reply, with Undo (Settings > Story >
-     Show Changes). It goes when the story moves on, and Undo is only offered until then. */
+     Show Story Updates). It goes when the story moves on, and Undo is only offered until then. */
   const [notice, setNotice] = useState<{ reply: string; lines: string[]; state: "shown" | "undoing" | "undone" | "late" } | null>(null);
   const [noticeHeld, setNoticeHeld] = useState(false);
   const noticesOn = useRef(prefs.changeNotices);
@@ -245,7 +245,6 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
 
   // Each story keeps its own drawer: closed in a new story, as it was left in an old one.
   const drawerOpen = !!chat.choicesOpen;
-  const story = prefs.chatStyle !== "bubbles";
   // A highlight being rewritten counts too: a reroll, edit or send meanwhile would land in the
   // same version and one of the two would be lost.
   const busy = thinking || stream !== null || starting || !!sel?.busy;
@@ -281,7 +280,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   );
 
   const chatId = chat.id;
-  const { pronouns, tone, perspective, length, systems } = prefs;
+  const { pronouns, perspective, length, systems } = prefs;
   const legacy = chat.legacy;
   const ctxFor = useCallback(
     (history: ChatMessage[], rerollOf?: string): NarratorContext => ({
@@ -295,13 +294,13 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
         .map((c) => ({ name: c.name, description: c.description })),
       player: { name: player.name, description: player.description },
       codex: codex.filter((x) => card.codex.includes(x.id)).flatMap((x) => x.entries),
-      profile: { pronouns, tone, perspective, length },
+      profile: { pronouns, perspective, length },
       systems,
       history: history
         .map((m) => ({ id: m.id, role: m.role, text: messageText(m), afterword: m.afterword, epilogue: m.epilogue, finale: m.finale, opening: m.opening }))
         .filter((h) => h.text.trim()),
     }),
-    [chatId, legacy, card, cards, codex, player.name, player.description, pronouns, tone, perspective, length, systems],
+    [chatId, legacy, card, cards, codex, player.name, player.description, pronouns, perspective, length, systems],
   );
 
   /* Whenever the story changes without the narrator writing, the backend brings the world in line
@@ -361,11 +360,10 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
 
   /* The sky behind the story: the card's color, and the hour it is in the story's world. */
   const skyPart = fate?.sky;
-  const livingSky = prefs.livingSky;
   useEffect(() => {
     setSkyTint(kind.color);
-    setSkyPhase(livingSky ? phaseOf(skyPart) : "night");
-  }, [kind.color, skyPart, livingSky]);
+    setSkyPhase(phaseOf(skyPart));
+  }, [kind.color, skyPart]);
 
   /* The recap goes once the story moves on (a message sent, deleted or rerolled). */
   useEffect(() => {
@@ -990,7 +988,8 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const showShimmer = busy || choices.status === "loading";
   const showChoices = !showShimmer && lastIsNarrator && choices.status === "ready" && choices.key === lastKey;
   const canSend = !busy && !dead && (draft.trim().length > 0 || last?.role === "player");
-  const mode = story ? "is-story" : "is-bubbles";
+  // The narrator as prose, the player in bubbles (the Bubbles style for both is retired).
+  const mode = "is-story";
 
   const tools = (m: ChatMessage, i: number) => {
     if (editing?.id === m.id) {

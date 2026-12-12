@@ -2,7 +2,7 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 
 /**
- * The first-run setup, the tour and Settings > Local (src-tauri/src/setup.rs): how WUPI runs its
+ * The first-run setup, the tour and Settings > AI (src-tauri/src/setup.rs): how WUPI runs its
  * AI, what this PC can handle, and the engine and model downloads.
  */
 
@@ -514,7 +514,7 @@ let discarding = false;
 /**
  * Cancels the queue for good: the download in progress stops and its half fetched files are
  * deleted (setup.rs setup_discard). Parts that already finished stay installed. Afterwards the
- * queue is empty, so the setup or Settings > Local can start it again from nothing.
+ * queue is empty, so the setup or Settings > AI can start it again from nothing.
  */
 export async function discardPlan(): Promise<void> {
   if (discarding) return;

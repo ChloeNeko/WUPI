@@ -331,6 +331,47 @@ impl World {
         Ok(())
     }
 
+    /// Settings > Storage > Reset Memory: drops every passage kept from the story's turns (the
+    /// next sync stores them again from the messages, ai::backfill_memory) and every Codex vector
+    /// (made again from the card's entries), so all of it comes back made by the memory model
+    /// there is now. Facts added through WUPI can't be rebuilt from anything: they stay, without
+    /// their vectors, and are handed back to be given new ones (`set_memory_vector`).
+    pub fn reset_memory(&self) -> Result<Vec<(i64, String)>> {
+        let tx = self.tx()?;
+        let turns: Vec<(i64, String)> = {
+            let mut stmt = self.db.prepare("SELECT id, text FROM memories WHERE kind = 'turn' OR kind LIKE 'turn.%'").map_err(err)?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(err)?
+        };
+        for (id, text) in &turns {
+            self.db.execute("INSERT INTO memories_fts (memories_fts, rowid, text) VALUES ('delete', ?1, ?2)", params![id, text]).map_err(err)?;
+            self.db.execute("DELETE FROM memories_vec WHERE rowid = ?1", params![id]).map_err(err)?;
+            self.db.execute("DELETE FROM memories WHERE id = ?1", params![id]).map_err(err)?;
+        }
+        let facts: Vec<(i64, String)> = {
+            let mut stmt = self.db.prepare("SELECT id, text FROM memories ORDER BY id").map_err(err)?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(err)?
+        };
+        for (id, _) in &facts {
+            self.db.execute("DELETE FROM memories_vec WHERE rowid = ?1", params![id]).map_err(err)?;
+        }
+        self.db.execute("DELETE FROM codex_vec", []).map_err(err)?;
+        self.db.execute("UPDATE codex SET embedded = 0", []).map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(facts)
+    }
+
+    /// A memory's new vector, after Reset Memory.
+    pub fn set_memory_vector(&self, id: i64, v: &[f32]) -> Result<()> {
+        check_dims(v)?;
+        let tx = self.tx()?;
+        self.db.execute("DELETE FROM memories_vec WHERE rowid = ?1", params![id]).map_err(err)?;
+        self.db.execute("INSERT INTO memories_vec (rowid, embedding) VALUES (?1, ?2)", params![id, blob(v)]).map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(())
+    }
+
     /// Turn ids that have memories of a kind, for cleaning up after deleted messages. A kind like
     /// "turn" also covers its passages ("turn.0", "turn.1"...).
     pub fn memory_turns(&self, kind: &str) -> Result<Vec<String>> {
@@ -540,6 +581,22 @@ mod tests {
         assert_eq!(w.recall("goblins", None, 5, &HashSet::new()).unwrap().len(), 1);
         w.forget_turn("t1").unwrap();
         assert!(w.recall("goblins", Some(&vec_for(1)), 5, &HashSet::new()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reset_drops_turns_and_vectors_and_keeps_facts_to_embed_again() {
+        let w = World::in_memory().unwrap();
+        w.remember_turn("t1", &[("The ferryman took two coins.".to_string(), Some(vec_for(1)))], None).unwrap();
+        let fact = w.remember("f1", "fact", "Wren hates boats.", 3, None, Some(&vec_for(2))).unwrap();
+        let facts = w.reset_memory().unwrap();
+        assert_eq!(facts, vec![(fact, "Wren hates boats.".to_string())]);
+        assert!(w.memory_turns("turn").unwrap().is_empty(), "turns come back from the messages");
+        assert!(w.recall("ferryman coins", None, 5, &HashSet::new()).unwrap().is_empty());
+        // The fact stays findable by its words, and by meaning once it has its new vector.
+        assert_eq!(w.recall("boats", None, 5, &HashSet::new()).unwrap().len(), 1);
+        assert!(w.recall("zzz", Some(&vec_for(2)), 5, &HashSet::new()).unwrap().iter().all(|h| h.sim.is_none_or(|s| s < 0.9)));
+        w.set_memory_vector(fact, &vec_for(2)).unwrap();
+        assert!(w.recall("zzz", Some(&vec_for(2)), 5, &HashSet::new()).unwrap()[0].sim.unwrap() > 0.99);
     }
 
     #[test]

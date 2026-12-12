@@ -79,9 +79,14 @@ function Shell() {
   // No browser shortcuts, right click, zoom or dragging. Text boxes still edit normally.
   useEffect(() => installLockdown(), []);
 
-  // A new WUPI is looked for at every launch; one found asks what to do (UpdatePrompt).
+  // A new WUPI is looked for at every launch, unless updates are set to be checked by hand
+  // (Settings > About); one found asks what to do or installs on closing (UpdatePrompt).
+  const { prefs } = usePrefs();
+  const updateMode = prefs.updateMode;
   useEffect(() => {
-    if (isTauri() || import.meta.env.DEV) void checkForUpdates(true);
+    if ((isTauri() || import.meta.env.DEV) && updateMode !== "manual") void checkForUpdates(true);
+    // Once, at launch, with the setting as it was saved.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // The first time, the setup comes first and then the tour; a tour cut short starts again.
@@ -115,16 +120,16 @@ function Shell() {
 
   // The sky takes the color of the section on screen and, outside a story, the real time of
   // day. A story sets both itself while it's open (ChatScreen): its card's color, its own clock.
-  const { prefs } = usePrefs();
-  const livingSky = prefs.livingSky;
   useEffect(() => {
     if (playing) return;
     setSkyTint(NAV_BY_ID[page].color);
-    const tell = () => setSkyPhase(livingSky ? clockPhase() : "night");
+    const tell = () => setSkyPhase(clockPhase());
     tell();
     const t = window.setInterval(tell, 5 * 60 * 1000);
     return () => window.clearInterval(t);
-  }, [page, playing, livingSky]);
+  }, [page, playing]);
+  // Background None: the plain matte everywhere, and the sky stops running.
+  const noSky = prefs.background === "none";
 
   // The setup has the sky to itself: none of the app shows until it's done.
   if (phase === "loading" || phase === "setup") {
@@ -140,7 +145,7 @@ function Shell() {
 
   return (
     <>
-      <Backdrop matte={!!playing} reroll={playing ? `play-${playing}` : `${page}-${visit}`} />
+      <Backdrop matte={!!playing || noSky} reroll={playing ? `play-${playing}` : `${page}-${visit}`} />
       {reveal.paw && <PawMenu />}
       <QuickHub current={playing ? null : page} onNavigate={go} shown={reveal.hub} forceOpen={reveal.hubOpen} />
       {reveal.cat && <AssistantChat page={page} playing={playing} go={go} play={play} openCards={openCards} />}

@@ -3,15 +3,31 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 
 export const PRONOUNS = ["He/Him", "She/Her", "They/Them"] as const;
 
-export type Tone = "light" | "balanced" | "dark";
 export type Perspective = "first" | "second" | "third";
-export type ResponseLength = "short" | "medium" | "long";
-export type ChatStyle = "story" | "bubbles";
-export type TextSize = "small" | "medium" | "large";
+/** Flexible lets the moment decide: a line for a quick exchange, a long passage when a scene opens up. */
+export type ResponseLength = "short" | "medium" | "long" | "flexible";
+export type TextSize = "tiny" | "small" | "medium" | "large" | "huge";
+/** What happens when WUPI finds a new version at launch (Settings > About). */
+export type UpdateMode = "auto" | "ask" | "manual";
+
+export const RESPONSE_LENGTHS: { id: ResponseLength; label: string }[] = [
+  { id: "short", label: "Short" },
+  { id: "medium", label: "Medium" },
+  { id: "long", label: "Long" },
+  { id: "flexible", label: "Flexible" },
+];
+
+export const UPDATE_MODES: { id: UpdateMode; label: string }[] = [
+  { id: "auto", label: "Update Automatically" },
+  { id: "ask", label: "Ask Before Update" },
+  { id: "manual", label: "Manually Update" },
+];
 
 /**
- * Which systems run beyond the narrator (Settings > Systems), sent with every story. All off is
- * the narrator alone with memory and Codex. Mirrors src-tauri/src/ai/systems.rs.
+ * Which systems run beyond the narrator, sent with every story. All off is the narrator alone
+ * with memory and Codex. Settings > Systems shows them as a few plain switches, each turning a
+ * group of these on or off (components/settings/SystemsForm.tsx). Mirrors
+ * src-tauri/src/ai/systems.rs.
  */
 export interface Systems {
   engineNarrator: boolean;
@@ -53,41 +69,70 @@ export const SYSTEMS_OFF: Systems = {
  *  as the user left them. */
 export const SYSTEMS_ON: Systems = Object.fromEntries(Object.keys(SYSTEMS_OFF).map((k) => [k, true])) as unknown as Systems;
 
+export const TEXT_SIZES: { id: TextSize; label: string }[] = [
+  { id: "tiny", label: "Tiny" },
+  { id: "small", label: "Small" },
+  { id: "medium", label: "Medium" },
+  { id: "large", label: "Large" },
+  { id: "huge", label: "Huge" },
+];
 /** How much the story's text grows or shrinks for each Text Size. */
-export const TEXT_SCALE: Record<TextSize, number> = { small: 0.92, medium: 1, large: 1.12 };
+export const TEXT_SCALE: Record<TextSize, number> = { tiny: 0.84, small: 0.92, medium: 1, large: 1.12, huge: 1.26 };
 
-/* Appearance. The accent is the user's own color: buttons, toggles, focus rings, the player's
-   side of a story. Each section keeps its own pastel for its icon and the sky. */
-export type Accent = "pink" | "magenta" | "lavender" | "periwinkle" | "sky" | "mint" | "peach" | "butter";
-export const ACCENTS: { id: Accent; label: string; color: string }[] = [
-  { id: "pink", label: "Pink", color: "var(--pastel-pink)" },
-  { id: "magenta", label: "Magenta", color: "oklch(0.76 0.17 338)" },
-  { id: "lavender", label: "Lavender", color: "var(--pastel-lavender)" },
-  { id: "periwinkle", label: "Periwinkle", color: "var(--pastel-periwinkle)" },
-  { id: "sky", label: "Sky", color: "var(--pastel-sky)" },
-  { id: "mint", label: "Mint", color: "var(--pastel-mint)" },
-  { id: "peach", label: "Peach", color: "var(--pastel-peach)" },
-  { id: "butter", label: "Butter", color: "var(--pastel-butter)" },
-];
-/** The color of a story's prose (index.css, --story-text). */
-export type StoryText = "soft" | "bright" | "warm" | "cool" | "tinted";
-export const STORY_TEXTS: { id: StoryText; label: string; color: string }[] = [
+/* Appearance. Each section keeps its own pastel for its icon and the sky; the colors below are
+   the story's text: its prose, its spoken lines, and what's written between asterisks. Twelve
+   of each. */
+export interface Swatch<T extends string> {
+  id: T;
+  label: string;
+  color: string;
+}
+
+/** The story's prose (index.css, --story-text). Light, so it stays easy to read on the dark matte. */
+export type StoryText = "soft" | "white" | "silver" | "cream" | "peach" | "rose" | "blush" | "lilac" | "periwinkle" | "sky" | "mint" | "sage";
+export const STORY_TEXTS: Swatch<StoryText>[] = [
   { id: "soft", label: "Soft", color: "oklch(0.92 0.01 300)" },
-  { id: "bright", label: "Bright", color: "oklch(0.985 0 0)" },
-  { id: "warm", label: "Warm", color: "oklch(0.93 0.035 80)" },
-  { id: "cool", label: "Cool", color: "oklch(0.93 0.03 235)" },
-  { id: "tinted", label: "Tinted", color: "color-mix(in oklab, var(--primary) 30%, oklch(0.95 0.005 300))" },
+  { id: "white", label: "White", color: "oklch(0.985 0 0)" },
+  { id: "silver", label: "Silver", color: "oklch(0.83 0.012 280)" },
+  { id: "cream", label: "Cream", color: "oklch(0.94 0.04 90)" },
+  { id: "peach", label: "Peach", color: "oklch(0.92 0.045 55)" },
+  { id: "rose", label: "Rose", color: "oklch(0.91 0.045 15)" },
+  { id: "blush", label: "Blush", color: "oklch(0.91 0.05 350)" },
+  { id: "lilac", label: "Lilac", color: "oklch(0.91 0.05 310)" },
+  { id: "periwinkle", label: "Periwinkle", color: "oklch(0.91 0.045 275)" },
+  { id: "sky", label: "Sky", color: "oklch(0.92 0.045 235)" },
+  { id: "mint", label: "Mint", color: "oklch(0.93 0.05 165)" },
+  { id: "sage", label: "Sage", color: "oklch(0.91 0.045 135)" },
 ];
-/** Spoken lines in a story: the card's color, the accent, or the same as the prose. */
-export type Dialogue = "card" | "accent" | "plain";
-export const DIALOGUES: { id: Dialogue; label: string }[] = [
-  { id: "card", label: "Card Color" },
-  { id: "accent", label: "Accent" },
-  { id: "plain", label: "Plain" },
+
+/** The hues spoken lines and asterisks share: each list adds one neutral of its own. */
+type Hue = "pink" | "red" | "coral" | "amber" | "gold" | "lime" | "mint" | "teal" | "sky" | "blue" | "lavender";
+const HUES: Swatch<Hue>[] = [
+  { id: "pink", label: "Pink", color: "oklch(0.82 0.13 350)" },
+  { id: "red", label: "Red", color: "oklch(0.76 0.15 18)" },
+  { id: "coral", label: "Coral", color: "oklch(0.8 0.13 42)" },
+  { id: "amber", label: "Amber", color: "oklch(0.84 0.13 70)" },
+  { id: "gold", label: "Gold", color: "oklch(0.89 0.13 98)" },
+  { id: "lime", label: "Lime", color: "oklch(0.88 0.14 128)" },
+  { id: "mint", label: "Mint", color: "oklch(0.86 0.12 162)" },
+  { id: "teal", label: "Teal", color: "oklch(0.84 0.1 195)" },
+  { id: "sky", label: "Sky", color: "oklch(0.82 0.11 235)" },
+  { id: "blue", label: "Blue", color: "oklch(0.76 0.13 268)" },
+  { id: "lavender", label: "Lavender", color: "oklch(0.8 0.12 302)" },
 ];
-/** The sky behind everything: darker, as it is, or livelier. */
-export type Background = "dim" | "normal" | "vivid";
+
+/** Spoken lines in a story (index.css, --speech). */
+export type Dialogue = Hue | "white";
+export const DIALOGUES: Swatch<Dialogue>[] = [...HUES, { id: "white", label: "White", color: "oklch(0.97 0 0)" }];
+
+/** What's written between asterisks in a story (index.css, --asterisk). */
+export type Asterisk = Hue | "gray";
+export const ASTERISKS: Swatch<Asterisk>[] = [{ id: "gray", label: "Gray", color: "oklch(0.74 0.02 290)" }, ...HUES];
+
+/** The sky behind everything: none (a plain dark matte, the sky stopped), darker, as it is, or livelier. */
+export type Background = "none" | "dim" | "normal" | "vivid";
 export const BACKGROUNDS: { id: Background; label: string }[] = [
+  { id: "none", label: "None" },
   { id: "dim", label: "Dim" },
   { id: "normal", label: "Normal" },
   { id: "vivid", label: "Vivid" },
@@ -98,7 +143,8 @@ export interface Profile {
   /** What WUPI calls the user. */
   callName: string;
   pronouns: string;
-  tone: Tone;
+  /** Who the user is when they play without a Player Card: their character in the stories. */
+  description: string;
   perspective: Perspective;
   length: ResponseLength;
 }
@@ -107,41 +153,36 @@ export interface Prefs extends Profile {
   reduceMotion: boolean;
   /** Assistant cat tucked away at the bottom right edge. */
   assistantHidden: boolean;
-  /** Play screen: narrator as prose (story) or both sides in bubbles. */
-  chatStyle: ChatStyle;
   /** Play screen: how big the story's text is. */
   textSize: TextSize;
-  accentColor: Accent;
   storyText: StoryText;
   dialogue: Dialogue;
+  asterisk: Asterisk;
   background: Background;
-  /** The sky behind everything follows the time: the story's clock while playing, the real one elsewhere. Off keeps it night. */
-  livingSky: boolean;
   /** Play screen: a small notice of what the engine read from each reply, with Undo. */
   changeNotices: boolean;
-  /** A new version found at launch asks what to do (shell/UpdatePrompt). Off: it installs quietly
-   *  when WUPI closes. */
-  askUpdates: boolean;
+  /** A new version found at launch installs quietly when WUPI closes (auto), asks what to do
+   *  (ask, shell/UpdatePrompt), or isn't looked for at all (manual: Settings > About and the paw
+   *  menu still check). */
+  updateMode: UpdateMode;
   systems: Systems;
 }
 
 const DEFAULTS: Prefs = {
   callName: "",
   pronouns: "",
-  tone: "balanced",
+  description: "",
   perspective: "second",
   length: "medium",
   reduceMotion: false,
   assistantHidden: false,
-  chatStyle: "story",
   textSize: "medium",
-  accentColor: "pink",
   storyText: "soft",
-  dialogue: "card",
-  background: "normal",
-  livingSky: true,
+  dialogue: "pink",
+  asterisk: "gray",
+  background: "vivid",
   changeNotices: true,
-  askUpdates: true,
+  updateMode: "ask",
   systems: SYSTEMS_ON,
 };
 
@@ -149,6 +190,10 @@ const DEFAULTS: Prefs = {
 function oneOf<T extends string>(v: unknown, list: readonly { id: T }[], fallback: T): T {
   return list.find((x) => x.id === v)?.id ?? fallback;
 }
+
+/** Colors older versions offered, as the nearest one now. */
+const OLD_STORY_TEXT: Record<string, StoryText> = { bright: "white", warm: "cream", cool: "sky", tinted: "blush" };
+const OLD_DIALOGUE: Record<string, Dialogue> = { plain: "white" };
 
 /**
  * Settings live in the WUPI folder's Data\Settings\preferences.json (store.rs). A copy is kept in
@@ -170,34 +215,53 @@ function load(): Prefs {
 function clean(raw: unknown): Prefs {
   try {
     if (raw && typeof raw === "object") {
-      // Drop fields older versions stored that no longer exist: the first accent picker (the
-      // current one is accentColor), and the Suggest Choices switch, which each story now keeps
-      // for itself (Chat.choicesOpen).
+      // Drop fields older versions stored that no longer exist: profile questions since removed,
+      // the accent pickers, Tone (the card sets it), Message Style, Living Sky, the Suggest
+      // Choices switch (each story keeps its own, Chat.choicesOpen), and Ask Before Updating
+      // (now updateMode).
       const {
         about: _a,
         genres: _g,
         avoid: _v,
         difficulty: _d,
-        description: _s,
         accent: _c,
+        accentColor: _ac,
         choicesOpen: _o,
+        tone: _t,
+        chatStyle: _cs,
+        livingSky: _ls,
+        askUpdates,
         ...saved
       } = raw as Partial<Prefs> & {
         about?: string;
-        description?: string;
         genres?: string[];
         avoid?: string;
         difficulty?: string;
         accent?: string;
+        accentColor?: string;
         choicesOpen?: boolean;
+        tone?: string;
+        chatStyle?: string;
+        livingSky?: boolean;
+        askUpdates?: boolean;
       };
+      // Settings saved before this version carried Normal as the background only because it
+      // was the default then; Vivid is now.
+      const older = !("updateMode" in saved);
+      const background = older && saved.background === "normal" ? "vivid" : saved.background;
+      const storyText = OLD_STORY_TEXT[saved.storyText as string] ?? saved.storyText;
+      const dialogue = OLD_DIALOGUE[saved.dialogue as string] ?? saved.dialogue;
       return {
         ...DEFAULTS,
         ...saved,
-        accentColor: oneOf(saved.accentColor, ACCENTS, DEFAULTS.accentColor),
-        storyText: oneOf(saved.storyText, STORY_TEXTS, DEFAULTS.storyText),
-        dialogue: oneOf(saved.dialogue, DIALOGUES, DEFAULTS.dialogue),
-        background: oneOf(saved.background, BACKGROUNDS, DEFAULTS.background),
+        description: typeof saved.description === "string" ? saved.description : "",
+        length: oneOf(saved.length, RESPONSE_LENGTHS, DEFAULTS.length),
+        textSize: oneOf(saved.textSize, TEXT_SIZES, DEFAULTS.textSize),
+        storyText: oneOf(storyText, STORY_TEXTS, DEFAULTS.storyText),
+        dialogue: oneOf(dialogue, DIALOGUES, DEFAULTS.dialogue),
+        asterisk: oneOf(saved.asterisk, ASTERISKS, DEFAULTS.asterisk),
+        background: oneOf(background, BACKGROUNDS, DEFAULTS.background),
+        updateMode: oneOf(saved.updateMode ?? (askUpdates === false ? "auto" : undefined), UPDATE_MODES, DEFAULTS.updateMode),
         systems: { ...SYSTEMS_OFF, ...saved.systems },
       };
     }
@@ -229,6 +293,8 @@ function saveToDisk(prefs: Prefs) {
   });
 }
 
+const colorOf = <T extends string>(list: Swatch<T>[], id: T) => (list.find((x) => x.id === id) ?? list[0]).color;
+
 export function PrefsProvider({ children }: { children: ReactNode }) {
   const [prefs, setState] = useState<Prefs>(load);
   // The file is read before anything is written to it, so the copy in the WebView can't
@@ -254,11 +320,11 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
     if (read && isTauri()) saveToDisk(prefs);
     const root = document.documentElement;
     root.classList.toggle("reduce-motion", prefs.reduceMotion);
-    // Appearance is plain CSS from here (index.css): the accent as --primary, the story's prose
-    // as --story-text, the rest as attributes the stylesheet reads.
-    root.style.setProperty("--primary", (ACCENTS.find((a) => a.id === prefs.accentColor) ?? ACCENTS[0]).color);
-    root.style.setProperty("--story-text", (STORY_TEXTS.find((t) => t.id === prefs.storyText) ?? STORY_TEXTS[0]).color);
-    root.dataset.dialogue = prefs.dialogue;
+    // Appearance is plain CSS from here (index.css): the story's colors as custom properties,
+    // the background as an attribute the stylesheet reads.
+    root.style.setProperty("--story-text", colorOf(STORY_TEXTS, prefs.storyText));
+    root.style.setProperty("--speech", colorOf(DIALOGUES, prefs.dialogue));
+    root.style.setProperty("--asterisk", colorOf(ASTERISKS, prefs.asterisk));
     root.dataset.bg = prefs.background;
   }, [prefs, read]);
 

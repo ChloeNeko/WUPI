@@ -1,14 +1,17 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
 /**
- * Settings > API: an online model taking over narration and tracking (src-tauri/src/ai/api.rs).
+ * Settings > AI: an online model taking over narration and tracking (src-tauri/src/ai/api.rs).
  * WUPI stays on the local model unless one is set up and connected, and falls back to it
  * whenever the API fails. On connecting, WUPI finds out what the model takes (`Caps`), and only
  * ever sends that.
  */
 
 export type Provider = "openrouter" | "openai" | "deepseek" | "zai" | "custom";
+/** The levels a model can take, as providers spell them. Settings offers Off, Low, Medium and
+ *  High, and older versions saved Default too. */
 export type Thinking = "default" | "off" | "minimal" | "low" | "medium" | "high" | "max";
+export type ThinkingPick = "off" | "low" | "medium" | "high";
 
 export interface ApiConfig {
   provider: Provider;
@@ -50,15 +53,50 @@ export const PROVIDERS: { id: Provider; label: string; url: string }[] = [
   { id: "custom", label: "Custom", url: "" },
 ];
 
-export const THINKING: { id: Thinking; label: string }[] = [
-  { id: "default", label: "Default" },
+const EFFORTS: Thinking[] = ["minimal", "low", "medium", "high", "max"];
+
+/**
+ * The level a pick really sends, from those the model takes: Low is the least it takes above
+ * off, High the most, Medium medium. A pick it can't do falls back to Off, or to its lowest when
+ * thinking can't be turned off; "default" (nothing sent) when it takes no level at all. Mirrors
+ * api::thinking_level in src-tauri/src/ai/api.rs.
+ */
+export function resolveThinking(chosen: Thinking, offered: Thinking[]): Thinking {
+  const efforts = EFFORTS.filter((l) => offered.includes(l));
+  const pick =
+    chosen === "off"
+      ? offered.includes("off") ? "off" : undefined
+      : chosen === "low" || chosen === "minimal"
+        ? efforts[0]
+        : chosen === "medium"
+          ? offered.includes("medium") ? "medium" : undefined
+          : chosen === "high" || chosen === "max"
+            ? efforts[efforts.length - 1]
+            : undefined;
+  return pick ?? (offered.includes("off") ? "off" : (efforts[0] ?? "default"));
+}
+
+const PICKS: { id: ThinkingPick; label: string }[] = [
   { id: "off", label: "Off" },
-  { id: "minimal", label: "Minimal" },
   { id: "low", label: "Low" },
   { id: "medium", label: "Medium" },
   { id: "high", label: "High" },
-  { id: "max", label: "Max" },
 ];
+
+/**
+ * The thinking choices worth showing for a model: only those it can do, and never two that come
+ * to the same level (a model with one effort shows High, not Low and High).
+ */
+export function thinkingChoices(offered: Thinking[]): { id: ThinkingPick; label: string; level: Thinking }[] {
+  const seen = new Map<Thinking, ThinkingPick>();
+  for (const id of ["off", "high", "medium", "low"] as ThinkingPick[]) {
+    const level = resolveThinking(id, offered);
+    // A pick that only lands on the fallback isn't one the model has.
+    const real = id === "off" ? level === "off" : id === "medium" ? level === "medium" : level !== "off" && level !== "default";
+    if (real && !seen.has(level)) seen.set(level, id);
+  }
+  return PICKS.filter((p) => [...seen.values()].includes(p.id)).map((p) => ({ ...p, level: resolveThinking(p.id, offered) }));
+}
 
 /** The sampler settings: their API name, where they live in ApiConfig, their range and step. */
 export const SAMPLERS: { param: string; key: keyof ApiConfig; label: string; min: number; max: number; step: number }[] = [
@@ -99,4 +137,37 @@ export async function apiStatus(): Promise<ApiStatus | null> {
 /** Connects again and finds out once more what the model takes. */
 export function checkApi() {
   if (isTauri()) void invoke("ai_api_check").catch(() => {});
+}
+
+/* The local narrator (src-tauri/src/ai/local.rs): its sampler, and words it may never write. */
+
+export interface LocalConfig {
+  temperature: number;
+  topK: number;
+  topP: number;
+  minP: number;
+  repeatPenalty: number;
+  dry: number;
+  bannedWords: string[];
+}
+
+export const LOCAL_SAMPLERS: { key: keyof Omit<LocalConfig, "bannedWords">; label: string; min: number; max: number; step: number }[] = [
+  { key: "temperature", label: "Temperature", min: 0, max: 2, step: 0.05 },
+  { key: "topK", label: "Top K", min: 0, max: 200, step: 1 },
+  { key: "topP", label: "Top P", min: 0, max: 1, step: 0.01 },
+  { key: "minP", label: "Min P", min: 0, max: 1, step: 0.01 },
+  { key: "repeatPenalty", label: "Repetition Penalty", min: 1, max: 2, step: 0.01 },
+  { key: "dry", label: "DRY", min: 0, max: 2, step: 0.05 },
+];
+
+/** What the narrator was tuned with. */
+export const LOCAL_DEFAULTS: Omit<LocalConfig, "bannedWords"> = { temperature: 1, topK: 64, topP: 1, minP: 0.1, repeatPenalty: 1, dry: 0.8 };
+
+export async function getLocal(): Promise<LocalConfig | null> {
+  if (!isTauri()) return null;
+  return invoke<LocalConfig>("ai_local_get").catch(() => null);
+}
+
+export async function setLocal(config: LocalConfig): Promise<void> {
+  if (isTauri()) await invoke("ai_local_set", { config });
 }

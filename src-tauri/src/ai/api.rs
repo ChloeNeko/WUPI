@@ -1,5 +1,5 @@
 //! An online model (any OpenAI compatible chat API: OpenRouter, OpenAI, DeepSeek, Z.ai, or a
-//! custom address) taking over narration and tracking, set in Settings > API.
+//! custom address) taking over narration and tracking, set in Settings > AI.
 //!
 //! WUPI uses the local model unless an API is set up (address, key and model) and the job is
 //! switched on for it. Every call goes through llama.rs, which asks `route` first: a call the API
@@ -40,8 +40,28 @@ const PROBE_TOKENS: u64 = 256;
 
 /// The sampler settings Settings offers, by their API name.
 pub const SAMPLERS: [&str; 7] = ["temperature", "top_p", "top_k", "min_p", "repetition_penalty", "frequency_penalty", "presence_penalty"];
-/// Thinking levels after Default (send nothing, the model's own default).
+/// Thinking levels a model can take, as providers spell them, least first. Settings offers only
+/// Off, Low, Medium and High (`thinking_level` turns those into one of these).
 pub const LEVELS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "max"];
+
+/// The level sent for the one picked in Settings, from those the model takes (`offered`): Low
+/// is the least it takes above off (minimal, where that's the lowest), High the most (max, where
+/// it has one), Medium medium. A pick the model can't do, or a setting older versions saved
+/// (Default), falls back to Off, or to Low when thinking can't be turned off. "default" (send
+/// nothing, the model's own default) only when it takes no level at all. Mirrors
+/// resolveThinking in src/lib/api.ts.
+pub fn thinking_level(chosen: &str, offered: &[String]) -> String {
+    let has = |l: &str| offered.iter().any(|x| x == l);
+    let efforts: Vec<&str> = LEVELS[1..].iter().copied().filter(|l| has(l)).collect();
+    let pick = match chosen {
+        "off" => has("off").then_some("off"),
+        "low" | "minimal" => efforts.first().copied(),
+        "medium" => has("medium").then_some("medium"),
+        "high" | "max" => efforts.last().copied(),
+        _ => None,
+    };
+    pick.or_else(|| if has("off") { Some("off") } else { efforts.first().copied() }).unwrap_or("default").to_string()
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -53,7 +73,8 @@ pub struct ApiConfig {
     pub model: String,
     pub narration: bool,
     pub tracking: bool,
-    /// default, or one of LEVELS.
+    /// off, low, medium or high (see `thinking_level`). Older versions also saved default,
+    /// minimal and max.
     pub thinking: String,
     /// Narration's sampler. Tracking keeps its own near greedy settings.
     pub temperature: f64,
@@ -76,7 +97,7 @@ impl Default for ApiConfig {
             model: String::new(),
             narration: true,
             tracking: true,
-            thinking: "default".into(),
+            thinking: "off".into(),
             temperature: 1.0,
             top_p: 1.0,
             top_k: 64,
@@ -466,7 +487,7 @@ async fn published(c: &ApiConfig, k: &mut Caps) -> Result<(), String> {
 
 /* Routing */
 
-/// Online Only (the first-run setup or Settings > Local): there's no local model, so every call
+/// Online Only (the first-run setup or Settings > AI): there's no local model, so every call
 /// that writes goes to the API, whatever Narration and Tracking say.
 static ONLINE_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -551,7 +572,8 @@ fn request(c: &ApiConfig, k: &Caps, body: &Value, stream: bool) -> Value {
             None => msgs.push(json!({ "role": "user", "content": ask })),
         }
     }
-    let thinking = if c.thinking == "default" || k.thinking.contains(&c.thinking) { c.thinking.as_str() } else { "default" };
+    let thinking = thinking_level(&c.thinking, &k.thinking);
+    let thinking = thinking.as_str();
     let room = if thinking == "off" { 0 } else { THINKING_ROOM };
     let mut r = json!({ "model": c.model.trim(), "messages": msgs, "stream": stream });
     if stream && matches!(c.provider.as_str(), "openai" | "deepseek") {
@@ -561,8 +583,10 @@ fn request(c: &ApiConfig, k: &Caps, body: &Value, stream: bool) -> Value {
     r[if k.max_key.is_empty() { "max_tokens" } else { k.max_key.as_str() }] = json!(body["n_predict"].as_u64().unwrap_or(1024) + room);
     if k.takes("temperature") {
         let t = body["temperature"].as_f64().unwrap_or(1.0);
-        // Narration: the setting, plus the little extra heat rerolls get (narrate_job).
-        r["temperature"] = json!(if narration { (c.temperature + (t - 1.0)).clamp(0.0, 2.0) } else { t });
+        // Narration: the setting, plus the little extra heat rerolls get (narrate_job, on top of
+        // the local narrator's own temperature).
+        let heat = (t - super::local::config().temperature).max(0.0);
+        r["temperature"] = json!(if narration { (c.temperature + heat).clamp(0.0, 2.0) } else { t });
     }
     if narration {
         let values: [(&str, Value); 6] = [
@@ -838,6 +862,21 @@ mod tests {
         assert_eq!(Value::Object(thinking_fields("deepseek", "high")), json!({ "reasoning_effort": "high" }));
         assert_eq!(Value::Object(thinking_fields("openai", "off")), json!({ "reasoning_effort": "none" }));
         assert!(thinking_fields("custom", "default").is_empty());
+    }
+
+    #[test]
+    fn low_and_high_are_the_least_and_most_the_model_takes() {
+        let levels = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let all = levels(&LEVELS);
+        assert_eq!([thinking_level("low", &all), thinking_level("medium", &all), thinking_level("high", &all)], ["minimal", "medium", "max"]);
+        let some = levels(&["low", "high"]);
+        assert_eq!([thinking_level("low", &some), thinking_level("high", &some)], ["low", "high"]);
+        // Medium it doesn't have, and Off it can't do, fall back to its lowest.
+        assert_eq!([thinking_level("medium", &some), thinking_level("off", &some)], ["low", "low"]);
+        // Older settings: Default, Minimal and Max.
+        assert_eq!([thinking_level("default", &all), thinking_level("minimal", &all), thinking_level("max", &some)], ["off", "minimal", "high"]);
+        // A model that takes no level at all gets nothing sent.
+        assert_eq!(thinking_level("high", &[]), "default");
     }
 
     #[test]

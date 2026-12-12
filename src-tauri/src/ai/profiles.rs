@@ -67,6 +67,18 @@ pub fn prose(slot: u32, prompt: &str, n_predict: u32, temperature: f32, bans: &[
     b
 }
 
+/// The narrator: prose, on the sampler set in Settings > AI (local.rs). Its defaults are the ones
+/// `prose` uses.
+pub fn narrator(slot: u32, prompt: &str, n_predict: u32, temperature: f32, bans: &[u32], tuned: &super::local::LocalConfig) -> Value {
+    let mut b = prose(slot, prompt, n_predict, temperature, bans);
+    b["top_k"] = json!(tuned.top_k);
+    b["top_p"] = json!(tuned.top_p);
+    b["min_p"] = json!(tuned.min_p);
+    b["repeat_penalty"] = json!(tuned.repeat_penalty);
+    b["dry_multiplier"] = json!(tuned.dry);
+    b
+}
+
 /// Structured jobs: JSON schema enforced by grammar, no DRY (JSON repeats keys on purpose).
 pub fn data(slot: u32, prompt: &str, n_predict: u32, temperature: f32, schema: Value) -> Value {
     let mut b = base(slot, prompt, n_predict);
@@ -108,11 +120,12 @@ pub fn data_prose(slot: u32, prompt: &str, n_predict: u32, temperature: f32, sch
     b
 }
 
-/// Replies per Response Length setting.
+/// The most a reply may run to, per Response Length setting: room for the paragraphs <style>
+/// asks for, cut off past that. Flexible has the most room, since the moment decides.
 pub fn reply_tokens(length: &str) -> u32 {
     match length {
         "short" => 260,
-        "long" => 900,
+        "long" | "flexible" => 900,
         _ => 520,
     }
 }

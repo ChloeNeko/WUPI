@@ -24,9 +24,10 @@ export function PlayPage({ chatId, onPlay }: { chatId: string; onPlay: (chatId: 
   }
 
   const pc = chat.playerId ? players.find((p) => p.id === chat.playerId) : undefined;
+  // Without a Player Card the user plays as themselves: the Name and Description in Settings.
   const player = {
     name: pc?.name.trim() || prefs.callName.trim() || "Traveler",
-    description: pc?.description ?? "",
+    description: pc ? pc.description : prefs.description,
     image: pc?.image ?? null,
   };
 

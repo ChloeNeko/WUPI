@@ -6,10 +6,10 @@ import { usePrefs } from "@/lib/prefs";
 import { dismissPrompt, installOnClose, installUpdate, useUpdate } from "@/lib/update";
 
 /**
- * A new version found at launch: install it now (WUPI closes and opens again on it), have it
- * installed when WUPI closes, or never ask again (from then on, updates install quietly when WUPI
- * closes; Settings > About turns the question back on). Closing the popup leaves the update in
- * the paw menu.
+ * A new version found at launch, with updates set to Ask Before Update: install it now (WUPI
+ * closes and opens again on it), have it installed when WUPI closes, or never ask again (Update
+ * Automatically from then on; Settings > About changes it back). Set to Update Automatically, it
+ * installs quietly when WUPI closes. Closing the popup leaves the update in the paw menu.
  */
 export function UpdatePrompt() {
   const u = useUpdate();
@@ -17,13 +17,14 @@ export function UpdatePrompt() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const asking = u.asking && u.phase === "available";
+  const ask = prefs.updateMode === "ask";
 
   const later = async (forGood: boolean) => {
     setBusy(true);
     setError(null);
     try {
       await installOnClose();
-      if (forGood) setPrefs({ askUpdates: false });
+      if (forGood) setPrefs({ updateMode: "auto" });
     } catch (e) {
       const why = String(e);
       setError(why.charAt(0).toUpperCase() + why.slice(1));
@@ -32,13 +33,13 @@ export function UpdatePrompt() {
     }
   };
 
-  // Asked never to ask: the update goes in quietly when WUPI closes.
+  // Not to be asked: the update goes in quietly when WUPI closes.
   useEffect(() => {
-    if (asking && !prefs.askUpdates) void installOnClose().catch(dismissPrompt);
-  }, [asking, prefs.askUpdates]);
+    if (asking && !ask) void installOnClose().catch(dismissPrompt);
+  }, [asking, ask]);
 
   useEffect(() => {
-    if (!asking || !prefs.askUpdates) return;
+    if (!asking || !ask) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
@@ -46,9 +47,9 @@ export function UpdatePrompt() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [asking, prefs.askUpdates]);
+  }, [asking, ask]);
 
-  if (!asking || !prefs.askUpdates) return null;
+  if (!asking || !ask) return null;
   // The release's own notes, when they say more than its name.
   const notes = u.notes.trim() && u.notes.trim() !== `WUPI ${u.version}` ? u.notes.trim() : "";
 

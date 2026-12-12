@@ -116,7 +116,7 @@ function CustomModel({ link, onLink, locked, onChosen }: { link: string; onLink:
 /**
  * What WUPI downloads to run on this PC, said simply: the engine, the memory and the storyteller
  * (four sizes to pick from, each marked by how it runs here, or a model of the player's own).
- * Shared by the setup and Settings > Local; the download itself is started by whoever shows it
+ * Shared by the setup and Settings > AI; the download itself is started by whoever shows it
  * (lib/setup startPlan). `onChanged` runs when a model file on this PC was chosen.
  */
 export function LocalPlan({

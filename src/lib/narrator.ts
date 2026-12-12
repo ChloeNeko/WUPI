@@ -18,7 +18,7 @@ export interface NarratorContext {
   player: { name: string; description: string };
   /** Entries from every Codex attached to the card. */
   codex: CodexEntry[];
-  profile: Pick<Profile, "pronouns" | "tone" | "perspective" | "length">;
+  profile: Pick<Profile, "pronouns" | "perspective" | "length">;
   /** Which systems run beyond the narrator (Settings > Systems). */
   systems: Systems;
   history: { id: string; role: ChatRole; text: string; afterword?: boolean; epilogue?: boolean; finale?: boolean; opening?: boolean }[];
@@ -117,10 +117,30 @@ export function openFolder(which: "saves" | "logs" | "models") {
   if (isTauri()) void invoke("ai_open_folder", { which }).catch(() => {});
 }
 
-/** Writes a backup file to the WUPI folder's Backups and shows it. Returns where it went. */
-export async function exportFile(name: string, json: string): Promise<string | null> {
+/** Every story forgets the memory kept from its turns and rebuilds it from its messages when
+ *  it's next opened. Returns how many stories were reset. */
+export async function resetMemory(): Promise<number> {
+  if (!isTauri()) return 0;
+  return invoke<number>("ai_memory_reset");
+}
+
+/** Writes a backup of the cards, Codex, Player Cards and stories (worlds and memory included)
+ *  to the WUPI folder's Backups and shows it (src-tauri/src/backup.rs). Returns where it went. */
+export async function backUp(): Promise<string | null> {
   if (!isTauri()) return null;
-  return invoke<string>("app_export", { name, json });
+  return invoke<string>("app_backup");
+}
+
+/** What bringing a backup back did: an older backup (the library as JSON) comes back as its
+ *  text for the page to read; a newer one is already on disk. */
+export type Restored =
+  | { kind: "json"; text: string }
+  | { kind: "zip"; cards: number; codex: number; players: number; stories: number; skipped: number };
+
+/** Asks for a backup file and brings it back. Null when nothing was picked. */
+export async function restoreBackup(): Promise<Restored | null> {
+  if (!isTauri()) return null;
+  return invoke<Restored | null>("app_restore");
 }
 
 /** The shape the backend expects. Name placeholders from imported cards ({{char}}, {{user}})

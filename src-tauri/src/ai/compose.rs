@@ -36,9 +36,8 @@ pub struct ProfileIn {
     #[serde(default)]
     pub pronouns: String,
     #[serde(default)]
-    pub tone: String,
-    #[serde(default)]
     pub perspective: String,
+    /// short, medium, long or flexible.
     #[serde(default)]
     pub length: String,
 }
@@ -150,7 +149,8 @@ fn system(instructions: &str, data: &str) -> String {
 }
 
 /// The player's Story settings as <style>: only the line that applies for each setting
-/// (texts in prompt.rs), so the prose jobs never read the options they didn't pick.
+/// (texts in prompt.rs), so the prose jobs never read the options they didn't pick. The tone is
+/// the card's own: its description sets it, so there's no setting for it.
 pub fn style_block(s: &StoryIn) -> String {
     let p = &s.profile;
     let mut lines = vec![match p.perspective.as_str() {
@@ -162,18 +162,13 @@ pub fn style_block(s: &StoryIn) -> String {
     if !pronouns.is_empty() {
         lines.push(format!("{} {pronouns}.", prompt::STYLE_PRONOUNS));
     }
-    let tone = match p.tone.as_str() {
-        "light" => prompt::STYLE_LIGHT,
-        "dark" => prompt::STYLE_DARK,
-        _ => prompt::STYLE_BALANCED,
-    };
-    lines.push(format!("{tone} {}", prompt::STYLE_TONE_NOTE));
-    let length = match p.length.as_str() {
-        "short" => prompt::STYLE_SHORT,
-        "long" => prompt::STYLE_LONG,
-        _ => prompt::STYLE_MEDIUM,
-    };
-    lines.push(format!("{length} {}", prompt::STYLE_PACE));
+    lines.push(match p.length.as_str() {
+        "short" => format!("{} {}", prompt::STYLE_SHORT, prompt::STYLE_PACE),
+        "long" => format!("{} {}", prompt::STYLE_LONG, prompt::STYLE_PACE),
+        // Flexible has no usual length to stray from: the moment is the measure.
+        "flexible" => prompt::STYLE_FLEXIBLE.to_string(),
+        _ => format!("{} {}", prompt::STYLE_MEDIUM, prompt::STYLE_PACE),
+    });
     format!("<style>\n{}\n</style>\n", lines.join("\n"))
 }
 

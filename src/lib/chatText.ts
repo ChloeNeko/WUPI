@@ -30,7 +30,29 @@ export interface Segment {
   text: string;
   offset: number;
   speech: boolean;
+  /** Between asterisks, the asterisks included (Settings > Appearance > Asterisks). */
+  act: boolean;
   marks: string;
+}
+
+/**
+ * Which characters of text[from, to) sit between asterisks, the asterisks included. A run of
+ * them ("**") counts as one, and they pair up in order; one left without a partner colors nothing.
+ */
+function asteriskSpans(text: string, from: number, to: number): boolean[] {
+  const runs: [number, number][] = [];
+  for (let i = from; i < to; i++) {
+    if (text[i] !== "*") continue;
+    let j = i;
+    while (j + 1 < to && text[j + 1] === "*") j++;
+    runs.push([i, j + 1]);
+    i = j;
+  }
+  const on = new Array<boolean>(to - from).fill(false);
+  for (let r = 0; r + 1 < runs.length; r += 2) {
+    for (let i = runs[r][0]; i < runs[r + 1][1]; i++) on[i - from] = true;
+  }
+  return on;
 }
 
 /**
@@ -52,15 +74,17 @@ export function toParagraphs(text: string, marks: Mark[] = []): Segment[][] {
   for (const [from, to] of chunks) {
     if (!text.slice(from, to).trim()) continue;
     const segs: Segment[] = [];
+    const acts = asteriskSpans(text, from, to);
     let cur: Segment | null = null;
     let inQuote = false;
     for (let i = from; i < to; i++) {
       const ch = text[i];
       if (ch === OPEN) inQuote = true;
+      const act = acts[i - from];
       let markCls = "";
       for (const mk of marks) if (i >= mk.start && i < mk.end) markCls += ` ${mk.className}`;
-      if (!cur || cur.speech !== inQuote || cur.marks !== markCls) {
-        cur = { text: "", offset: i, speech: inQuote, marks: markCls };
+      if (!cur || cur.speech !== inQuote || cur.act !== act || cur.marks !== markCls) {
+        cur = { text: "", offset: i, speech: inQuote, act, marks: markCls };
         segs.push(cur);
       }
       cur.text += ch;

@@ -1,4 +1,4 @@
-//! The first-run setup and Settings > Local: how WUPI runs its AI (on this PC, on this PC with an
+//! The first-run setup and Settings > AI: how WUPI runs its AI (on this PC, on this PC with an
 //! online model for narration and tracking, or online only) and, for the local model, which
 //! engine build and which model files. Kept in the WUPI folder's `Data\Settings\setup.json` (folder.rs).
 //!

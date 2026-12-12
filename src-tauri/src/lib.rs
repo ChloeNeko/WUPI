@@ -10,6 +10,7 @@ macro_rules! eprintln {
 
 mod logs;
 mod ai;
+mod backup;
 mod folder;
 mod setup;
 mod store;
@@ -39,7 +40,7 @@ pub(crate) async fn stop_ai(app: &AppHandle) {
     }
 }
 
-/// The first-run setup or Settings > Local changed how WUPI runs its AI: the engine stops (its
+/// The first-run setup or Settings > AI changed how WUPI runs its AI: the engine stops (its
 /// story cache saved) and starts again on what's chosen now. Returns why it couldn't, if so.
 #[tauri::command]
 async fn ai_reload(app: AppHandle) -> Result<(), String> {
@@ -97,25 +98,6 @@ fn app_quit(app: AppHandle) {
     app.exit(0);
 }
 
-/// Settings > Storage: writes the library backup the frontend put together (cards, Player Cards,
-/// Codex and stories as JSON) to the WUPI folder's Backups and shows the file. Returns where it went.
-#[tauri::command]
-async fn app_export(app: AppHandle, name: String, json: String) -> Result<String, String> {
-    use tauri_plugin_opener::OpenerExt;
-    let dir = folder::backups();
-    let safe: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(80).collect();
-    let path = dir.join(format!("{}.json", if safe.is_empty() { "wupi-library" } else { safe.as_str() }));
-    // A library with its pictures can be many megabytes: written off the window's thread.
-    let to = path.clone();
-    tauri::async_runtime::spawn_blocking(move || std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&to, json)))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
-    logs::line(&format!("[backup] library written to {}", path.display()));
-    let _ = app.opener().reveal_item_in_dir(&path);
-    Ok(path.display().to_string())
-}
-
 /// The frontend's side of the session log: errors, warnings and what the player does. Kept on
 /// the window's thread so the page's lines land in the order it sent them.
 #[tauri::command]
@@ -137,6 +119,7 @@ fn ai_for(app: &AppHandle) -> Result<std::sync::Arc<ai::Ai>, String> {
     ai::api::set_online_only(s.online_only());
     let _ = std::fs::create_dir_all(&data);
     ai::api::init(&data);
+    ai::local::init(&data);
     let paths = if s.online_only() {
         Ok(ai::engine::Paths::online(data))
     } else {
@@ -218,7 +201,8 @@ pub fn run() {
             app_sleep,
             app_restart,
             app_quit,
-            app_export,
+            backup::app_backup,
+            backup::app_restore,
             app_log,
             ai_reload,
             setup::setup_status,
@@ -248,6 +232,9 @@ pub fn run() {
             ai::ai_api_set,
             ai::ai_api_status,
             ai::ai_api_check,
+            ai::ai_local_get,
+            ai::ai_local_set,
+            ai::ai_memory_reset,
             ai::ai_narrate,
             ai::ai_prewarm,
             ai::ai_untrack,

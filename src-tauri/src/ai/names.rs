@@ -4,6 +4,9 @@
 //! the generation is cut just before it and steered past it (narrate_job), so the player never
 //! sees it. A name the story already uses (in the card, a member, the player, the Codex or any
 //! message) stays allowed, so a character the writer named that way is never touched.
+//!
+//! The player's own banned words (Settings > AI, local.rs) ride the same guard: any word, in any
+//! case, never allowed, however the story uses it.
 
 use super::compose::StoryIn;
 use crate::world::build::OVERUSED;
@@ -48,7 +51,10 @@ pub enum Push {
 /// Holds back the word being written (and the space before it) until it's complete, so a name
 /// can be caught before any of it is shown.
 pub struct NameGuard {
+    /// Overused names, lowercase: caught only written as a name, with a capital.
     banned: Vec<String>,
+    /// Banned words, lowercase: caught however they're written.
+    words: Vec<String>,
     held: String,
 }
 
@@ -57,8 +63,13 @@ fn is_word(c: char) -> bool {
 }
 
 impl NameGuard {
+    #[cfg(test)]
     pub fn new(banned: Vec<String>) -> Self {
-        NameGuard { banned, held: String::new() }
+        Self::with_words(banned, Vec::new())
+    }
+
+    pub fn with_words(banned: Vec<String>, words: Vec<String>) -> Self {
+        NameGuard { banned, words, held: String::new() }
     }
 
     pub fn push(&mut self, chunk: &str) -> Push {
@@ -91,7 +102,11 @@ impl NameGuard {
             let to = chars.get(i).map(|c| c.0).unwrap_or(self.held.len());
             let word = &self.held[from..to];
             let capital = word.chars().next().is_some_and(char::is_uppercase);
-            if capital && self.banned.iter().any(|b| b.eq_ignore_ascii_case(word.trim_end_matches("'s"))) {
+            let bare = word.trim_end_matches("'s");
+            let lower = (!self.words.is_empty()).then(|| (word.to_lowercase(), bare.to_lowercase()));
+            let named = capital && self.banned.iter().any(|b| b.eq_ignore_ascii_case(bare));
+            let banned_word = lower.is_some_and(|(w, b)| self.words.iter().any(|x| *x == w || *x == b));
+            if named || banned_word {
                 let mut cut = from;
                 while cut > 0 && self.held[..cut].ends_with(' ') {
                     cut -= 1;
@@ -137,8 +152,9 @@ impl NameGuard {
 /// Streams a prose completion through a NameGuard, calling `show` with every piece that's safe
 /// to show. When an overused name begins, the stream is dropped just before it, one token is
 /// generated with the name's first token banned (and, if that one leads back to the same name,
-/// that token too), and the stream carries on from there. A name it reaches for six times is
-/// let through rather than mangling the prose. `first` is the request body for `prompt`.
+/// that token too), and the stream carries on from there. Banned words (`words`) go the same
+/// way. After six catches in one reply the rest is let through rather than mangling the prose.
+/// `first` is the request body for `prompt`.
 #[allow(clippy::too_many_arguments)]
 pub async fn guarded_stream(
     http: &reqwest::Client,
@@ -148,6 +164,7 @@ pub async fn guarded_stream(
     budget: u32,
     bans: &[u32],
     mut banned: Vec<String>,
+    mut words: Vec<String>,
     cancel: &mut tokio::sync::oneshot::Receiver<()>,
     mut show: impl FnMut(&str),
 ) -> Result<super::llama::StreamEnd, String> {
@@ -159,7 +176,7 @@ pub async fn guarded_stream(
     let mut hits = 0;
     let mut end = llama::StreamEnd { timings: None };
     loop {
-        let mut guard = NameGuard::new(banned.clone());
+        let mut guard = NameGuard::with_words(banned.clone(), words.clone());
         let mut body = first.clone();
         body["prompt"] = json!(format!("{prompt}{kept}"));
         body["n_predict"] = json!(budget.saturating_sub((kept.chars().count() / 4) as u32).max(32));
@@ -207,7 +224,7 @@ pub async fn guarded_stream(
         let Some((safe, name)) = hit else { break };
         keep(&safe, &mut kept);
         hits += 1;
-        eprintln!("[ai] narrator reached for an overused name ({name}); steering past it");
+        eprintln!("[ai] narrator reached for a banned word or overused name ({name}); steering past it");
         if steer_at != kept.len() {
             steer.clear();
             steer_at = kept.len();
@@ -221,6 +238,7 @@ pub async fn guarded_stream(
         }
         if hits >= 6 {
             banned.clear();
+            words.clear();
             steer.clear();
         }
     }
@@ -251,6 +269,28 @@ mod tests {
         assert_eq!(run(&["A man named", " Ka", "el", "en steps", " forward."]), ("A man named".into(), Some("Kaelen".into())));
         assert_eq!(run(&["\"", "Elara's", " gone,\" he says."]), ("\"".into(), Some("Elara's".into())));
         assert_eq!(run(&["The end, Elara"]), ("The end,".into(), Some("Elara".into())));
+    }
+
+    #[test]
+    fn banned_words_are_caught_in_any_case() {
+        let catch = |chunks: &[&str]| {
+            let mut g = NameGuard::with_words(Vec::new(), vec!["ozone".into(), "tapestry".into()]);
+            let mut out = String::new();
+            for c in chunks {
+                match g.push(c) {
+                    Push::Text(t) => out += &t,
+                    Push::Hit { safe, name } => return (out + &safe, Some(name)),
+                }
+            }
+            match g.finish() {
+                Push::Text(t) => (out + &t, None),
+                Push::Hit { safe, name } => (out + &safe, Some(name)),
+            }
+        };
+        assert_eq!(catch(&["The air smelled of oz", "one and rain."]), ("The air smelled of".into(), Some("ozone".into())));
+        assert_eq!(catch(&["Ozone hung there."]), ("".into(), Some("Ozone".into())));
+        assert_eq!(catch(&["A rich tapestry's threads."]), ("A rich".into(), Some("tapestry's".into())));
+        assert_eq!(catch(&["Ozonelike haze."]), ("Ozonelike haze.".into(), None), "only the whole word");
     }
 
     #[test]

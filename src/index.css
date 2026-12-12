@@ -528,8 +528,9 @@ html[data-backdrop="matte"] .chat-root::before { opacity: 0; }
 
 /*
  * Appearance (Settings > Appearance, lib/prefs.tsx). Background: a shade over the sky and the
- * story's matte for Dim; brighter auroras and a lighter vignette for Vivid. Opacity only, so it
- * stays composited. Dialogue: spoken lines in the card's color (default), the accent, or plain.
+ * story's matte for Dim; brighter auroras and a lighter vignette for Vivid; None is the matte
+ * everywhere (App.tsx hands the Backdrop `matte`). Opacity only, so it stays composited. The
+ * story's colors (--story-text, --speech, --asterisk) are set on the root by prefs.tsx.
  */
 .sky-shade {
   position: absolute;
@@ -543,8 +544,6 @@ html[data-bg="vivid"] .sky-aurora-a { opacity: 0.4; }
 html[data-bg="vivid"] .sky-aurora-b { opacity: 0.31; }
 html[data-bg="vivid"] .sky-aurora-c { opacity: 0.22; }
 html[data-bg="vivid"] .sky-vignette { opacity: 0.55; }
-html[data-dialogue="accent"] { --speech: color-mix(in oklch, var(--primary) 75%, white); }
-html[data-dialogue="plain"] { --speech: currentColor; }
 
 /* Page enter */
 @keyframes page-in {
@@ -1005,6 +1004,7 @@ html.reduce-motion *::after {
 .chat-text p:last-child { margin-bottom: 0; }
 .chat-speech { color: var(--speech, color-mix(in oklch, var(--c) 75%, white)); }
 .chat-speech-p { color: color-mix(in oklch, var(--primary) 55%, white); }
+.chat-act { color: var(--asterisk, oklch(0.74 0.02 290)); }
 .chat-selectable,
 .chat-selectable * {
   user-select: text;
@@ -1894,15 +1894,38 @@ html.reduce-motion *::after {
 .home-engine.is-down:hover,
 .home-engine.is-down:focus-visible { transform: scale(1.05); }
 
-/* Settings > Appearance: the story's text at the size picked. --c is the page's pastel. */
+/* Settings > Appearance: the story's text in the colors and at the size picked. */
 .settings-sample p {
   margin: 0;
   font-size: calc(16.5px * var(--chat-scale, 1));
   line-height: 1.78;
   color: var(--story-text, oklch(0.92 0.01 300));
-  transition: font-size 260ms var(--ease-out);
+  transition: font-size 260ms var(--ease-out), color 260ms ease;
 }
-.settings-sample span { color: var(--speech, color-mix(in oklch, var(--c) 75%, white)); }
+.settings-sample .speech { color: var(--speech); transition: color 260ms ease; }
+.settings-sample .act { color: var(--asterisk); transition: color 260ms ease; }
+/* Splits a section into groups (components/settings/parts.tsx Divider). The row above it lets
+   the divider's own line stand in for its border. */
+.settings-row:has(+ .settings-divider) { border-bottom-color: transparent; }
+.settings-divider {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 14px 0 2px;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+.settings-divider::before,
+.settings-divider::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: linear-gradient(90deg, transparent, var(--border-strong) 30%, var(--border-strong) 70%, transparent);
+}
 
 /* First-run welcome (Welcome.tsx). --c is each tile's own pastel. */
 .welcome {

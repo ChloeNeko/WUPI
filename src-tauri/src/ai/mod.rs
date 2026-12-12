@@ -25,6 +25,7 @@ mod compose;
 mod gguf;
 mod interpret;
 mod llama;
+pub mod local;
 mod names;
 mod profiles;
 mod prompt;
@@ -237,7 +238,7 @@ struct Building {
 }
 
 /// Managed by Tauri. The running engine, or why there isn't one. Replaced whole when the
-/// first-run setup or Settings > Local changes what runs (lib.rs `ai_reload`).
+/// first-run setup or Settings > AI changes what runs (lib.rs `ai_reload`).
 pub struct AiState(std::sync::RwLock<Result<Arc<Ai>, String>>);
 
 impl AiState {
@@ -380,6 +381,7 @@ impl Ai {
     pub fn start(paths: Paths) -> Result<Arc<Ai>, String> {
         let _ = fs::create_dir_all(&paths.data);
         api::init(&paths.data);
+        local::init(&paths.data);
         let engine = if paths.is_online() { Engine::online(&paths)? } else { Engine::start(&paths)? };
         let (narrating, _) = watch::channel(false);
         let ai = Arc::new(Ai {
@@ -2513,17 +2515,22 @@ impl Ai {
                 if e.0 == h { e.1 += 1 } else { *e = (h, 0) }
                 e.1
             };
-            let temperature = 1.0 + 0.05 * rerolls.min(2) as f32;
+            // The narrator's sampler and banned words from Settings > AI, read each turn.
+            let tuned = local::config();
+            let temperature = tuned.temperature as f32 + 0.05 * rerolls.min(2) as f32;
             let budget = if open == Open::Epilogue { EPILOGUE_TOKENS } else { profiles::reply_tokens(&story.profile.length) };
-            let first = profiles::prose(SLOT_NARRATOR, &prompt, budget, temperature, &bans);
+            let first = profiles::narrator(SLOT_NARRATOR, &prompt, budget, temperature, &bans, &tuned);
             let seed = first["seed"].clone();
             let mut filter = sanitize::DashFilter::default();
             // What the player actually saw, for the session log.
             let mut told = String::new();
-            // Overused names never reach the player (names.rs). Steering past one uses the local
-            // model's tokens, so it stands down while the online API narrates (api.rs).
-            let banned = if api::narrating() || self.engine.narrator.is_offline() { Vec::new() } else { names::banned_for(story) };
-            let end = names::guarded_stream(&self.http, &self.engine.narrator, &first, &prompt, budget, &bans, banned, &mut cancel, |safe| {
+            // Overused names and the player's banned words never reach the player (names.rs).
+            // Steering past one uses the local model's tokens, so it stands down while the online
+            // API narrates (api.rs).
+            let local_writes = !(api::narrating() || self.engine.narrator.is_offline());
+            let banned = if local_writes { names::banned_for(story) } else { Vec::new() };
+            let words = if local_writes { tuned.banned_words.clone() } else { Vec::new() };
+            let end = names::guarded_stream(&self.http, &self.engine.narrator, &first, &prompt, budget, &bans, banned, words, &mut cancel, |safe| {
                 let out = filter.push(safe);
                 if !out.is_empty() {
                     told.push_str(&out);
@@ -2590,28 +2597,40 @@ pub fn ai_status(ai: State<'_, AiState>) -> Status {
     }
 }
 
-/// Settings > API: the online model's settings.
+/// Settings > AI: the online model's settings.
 #[tauri::command]
 pub fn ai_api_get() -> api::ApiConfig {
     api::config()
 }
 
-/// Settings > API: saves the settings and checks the connection again.
+/// Settings > AI: saves the settings and checks the connection again.
 #[tauri::command]
 pub fn ai_api_set(config: api::ApiConfig) -> Result<(), String> {
     api::set_config(config)
 }
 
-/// Settings > API: whether the online model is connected.
+/// Settings > AI: whether the online model is connected.
 #[tauri::command]
 pub fn ai_api_status() -> api::ApiStatus {
     api::status()
 }
 
-/// Settings > API: checks the connection again now.
+/// Settings > AI: checks the connection again now.
 #[tauri::command]
 pub fn ai_api_check() {
     api::recheck(true);
+}
+
+/// Settings > AI: the local narrator's sampler and banned words.
+#[tauri::command]
+pub fn ai_local_get() -> local::LocalConfig {
+    local::config()
+}
+
+/// Settings > AI: saves them; the next reply uses them.
+#[tauri::command]
+pub fn ai_local_set(config: local::LocalConfig) -> Result<(), String> {
+    local::set_config(config)
 }
 
 /// Streams the narrator's next message through `on_text`. Resolves with the story's fate (did
@@ -3203,6 +3222,99 @@ pub async fn ai_story_delete(ai: State<'_, AiState>, chat_id: String) -> Result<
         }
     });
     Ok(())
+}
+
+impl Ai {
+    /// Lets go of a story without deleting it, before its files are replaced from a backup
+    /// (backup.rs): its jobs stop, its database closes, and its notes and cache are read afresh
+    /// the next time it's opened. A story deleted earlier this session may be opened again.
+    pub async fn release_story(&self, chat_id: &str) {
+        if let Some(j) = lock(&self.active).get(chat_id).cloned() {
+            self.cancel(&j);
+        }
+        if let Some(j) = lock(&self.directors).remove(chat_id) {
+            self.cancel(&j);
+        }
+        let _ = self.bump(chat_id);
+        lock(&self.queued).retain(|(c, _)| c != chat_id);
+        lock(&self.building).retain(|(c, _), _| c != chat_id);
+        let mut slot = self.slot0.lock().await;
+        if slot.as_deref() == Some(chat_id) {
+            *slot = None;
+        }
+        drop(slot);
+        lock(&self.worlds).remove(chat_id);
+        lock(&self.stories).remove(chat_id);
+        lock(&self.last_prompt).remove(chat_id);
+        lock(&self.dead).remove(chat_id);
+        // The cache was made from the story as it was.
+        let _ = fs::remove_file(self.paths.kv_dir().join(kv_file(chat_id)));
+    }
+
+    /// The story's database if it's open, so Reset Memory works on the same connection.
+    fn open_world(&self, chat_id: &str) -> Option<Arc<StdMutex<World>>> {
+        lock(&self.worlds).get(chat_id).cloned()
+    }
+}
+
+/// Settings > Storage > Reset Memory: every story forgets the memory kept from its turns and
+/// rebuilds it from its messages the next time it's opened, with the memory model there is now
+/// (and its Codex the same way). Facts added through WUPI stay, given new vectors here. Returns
+/// how many stories were reset.
+#[tauri::command]
+pub async fn ai_memory_reset(ai: State<'_, AiState>) -> Result<usize, String> {
+    let running = ai.get().ok();
+    let saves = running.as_ref().map(|a| a.paths.saves_dir()).unwrap_or_else(|| crate::folder::data().join("Saves"));
+    let dirs: Vec<std::path::PathBuf> = fs::read_dir(&saves)
+        .map(|rd| rd.filter_map(Result::ok).map(|e| e.path()).filter(|d| d.join("world.db").is_file()).collect())
+        .unwrap_or_default();
+    let mut reset = 0;
+    for dir in dirs {
+        // The chat's own id (the folder's name is that id made safe for a path).
+        let chat = fs::read_to_string(dir.join("chat.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v["id"].as_str().map(str::to_string))
+            .unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        if running.as_ref().is_some_and(|a| lock(&a.dead).contains(&chat)) {
+            continue;
+        }
+        let world = match running.as_ref().and_then(|a| a.open_world(&chat)) {
+            Some(w) => w,
+            None => match World::open(&dir.join("world.db")) {
+                Ok(w) => Arc::new(StdMutex::new(w)),
+                Err(e) => {
+                    eprintln!("[memory] couldn't open {} to reset its memory: {e}", dir.display());
+                    continue;
+                }
+            },
+        };
+        let facts = match retry_busy(|| lock(&world).reset_memory()).await {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("[memory] couldn't reset {}: {e}", dir.display());
+                continue;
+            }
+        };
+        reset += 1;
+        // Facts can't be rebuilt from the messages, so they get their new vectors now. Without the
+        // memory model (Online Only, or not started) they're found by their words.
+        if let Some(a) = running.as_ref().filter(|a| !a.engine.embedder.is_offline() && !facts.is_empty()) {
+            let texts: Vec<String> = facts.iter().map(|(_, t)| t.clone()).collect();
+            match a.embed(&texts, false).await {
+                Ok(vecs) => {
+                    for ((id, _), v) in facts.iter().zip(vecs) {
+                        if let Err(e) = retry_busy(|| lock(&world).set_memory_vector(*id, &v)).await {
+                            eprintln!("[memory] a fact's new vector couldn't be stored: {e}");
+                        }
+                    }
+                }
+                Err(e) => eprintln!("[memory] facts couldn't be embedded again ({e}); they're found by their words"),
+            }
+        }
+    }
+    eprintln!("[memory] reset {reset} stor{}; each rebuilds its memory when it's next opened", if reset == 1 { "y" } else { "ies" });
+    Ok(reset)
 }
 
 /* Home, Saves and Settings */

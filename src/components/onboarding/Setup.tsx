@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowLeft, ArrowRight, Check, Cloud, Compass, Cpu, Download, ExternalLink, Eye, EyeOff, HardDrive, MemoryStick, Monitor, Sparkles, X, type LucideIcon } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Cloud, Compass, Cpu, Download, ExternalLink, HardDrive, MemoryStick, Monitor, Sparkles, X, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { PawLogo } from "@/components/brand/PawLogo";
 import { Button } from "@/components/common/Button";
@@ -266,7 +266,6 @@ function Line({ label, children }: { label: string; children: ReactNode }) {
 
 function OnlineStep({ mode, config, setConfig }: { mode: Mode; config: ApiConfig | null; setConfig: (c: ApiConfig) => void }) {
   const [status, setStatus] = useState<ApiStatus | null>(null);
-  const [showKey, setShowKey] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -312,16 +311,13 @@ function OnlineStep({ mode, config, setConfig }: { mode: Mode; config: ApiConfig
           <Input
             className="max-w-sm"
             aria-label="API Key"
-            type={showKey ? "text" : "password"}
+            type="password"
             value={config.key}
             placeholder="Paste Your Key"
             spellCheck={false}
             autoComplete="off"
             onChange={(e) => set({ key: e.target.value })}
           />
-          <Button variant="glass" size="icon" aria-label={showKey ? "Hide Key" : "Show Key"} onClick={() => setShowKey((v) => !v)}>
-            {showKey ? <EyeOff /> : <Eye />}
-          </Button>
           {keyPage && (
             <Button variant="glass" size="icon" aria-label="Get a Key" onClick={() => void openUrl(keyPage).catch(() => window.open(keyPage, "_blank"))}>
               <ExternalLink />
