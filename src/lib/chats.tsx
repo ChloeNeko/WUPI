@@ -30,7 +30,12 @@ export interface ChatMessage {
   afterword?: boolean;
   /** The first message of a New Life. */
   opening?: boolean;
+  /** A player message's nudge: what the player asked of this turn from outside the story. */
+  nudge?: string;
 }
+
+/** The most nudges kept at once (the backend reads no more than this). */
+export const MAX_KEPT_NUDGES = 4;
 
 /** The life before this one, for a story started with New Life. */
 export interface Legacy {
@@ -64,6 +69,10 @@ export interface Chat {
   endingSeen?: string;
   /** The choices drawer is open in this story. New stories start with it closed. */
   choicesOpen?: boolean;
+  /** Nudges waiting for the player's next message, which carries them all. */
+  nudges?: string[];
+  /** Nudges the player keeps, sent with every turn until cleared, oldest first. */
+  kept?: string[];
   createdAt: number;
   updatedAt: number;
 }

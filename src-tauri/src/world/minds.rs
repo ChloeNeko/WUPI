@@ -459,6 +459,41 @@ impl World {
             .unwrap_or(false))
     }
 
+    /// What a player's nudge says people now mean to do and feel toward the player character
+    /// (ai/nudge.rs), for those with a mind: their intent, and a shift in their feelings
+    /// (`feeling`, one of nudge::FEELINGS). It's the player's word, so the Performer's caps and
+    /// the day's warming limit don't hold it back; the Performer carries on from it after the
+    /// reply. Call with the turn set, so deleting the message takes it back. Returns how many
+    /// people it reached.
+    pub fn set_aims(&self, aims: &[(i64, String, String)]) -> Result<usize> {
+        let mut n = 0;
+        for (id, intent, feeling) in aims {
+            let Some(m) = self.mind(*id)? else { continue };
+            let (dt, da, df) = match feeling.as_str() {
+                "warmer" => (2, 2, 0),
+                "much warmer" => (5, 5, 0),
+                "colder" => (-2, -2, 0),
+                "much colder" => (-5, -5, 0),
+                "afraid" => (0, 0, 4),
+                "at ease" => (0, 0, -4),
+                _ => (0, 0, 0),
+            };
+            let intent = tidy(intent, 160);
+            let t = (m.trust + dt).clamp(-FEELING_MAX, FEELING_MAX);
+            let a = (m.affection + da).clamp(-FEELING_MAX, FEELING_MAX);
+            let f = (m.fear + df).clamp(0, FEELING_MAX);
+            let hostile: bool = self.db.query_row("SELECT hostile FROM entities WHERE id = ?1", params![id], |x| x.get(0)).map_err(err)?;
+            n += self
+                .db
+                .execute(
+                    "UPDATE npc_minds SET trust = ?2, affection = ?3, fear = ?4, intent = ?5, attitude = ?6 WHERE entity_id = ?1 AND personality <> ''",
+                    params![id, t, a, f, if intent.is_empty() { m.intent } else { intent }, attitude_word(t, a, f, hostile)],
+                )
+                .map_err(err)?;
+        }
+        Ok(n)
+    }
+
     /// The living people with a mind at a place: (id, name).
     pub fn minded_at(&self, loc: i64) -> Result<Vec<(i64, String)>> {
         let mut stmt = self
@@ -838,6 +873,28 @@ mod tests {
         let m = w.mind(oda).unwrap().unwrap();
         assert_eq!((m.trust, m.affection), (-2, 0));
         assert!(w.memories_of(oda, 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_players_word_moves_a_heart_past_the_days_limit_and_is_undone_with_its_turn() {
+        let (mut w, _, _, oda) = town();
+        w.set_turn("nudge", "").unwrap();
+        let aims = [(oda, "Ask Wren to take her along.".to_string(), "much warmer".to_string()), (999, "Leave.".to_string(), "colder".to_string())];
+        assert_eq!(w.set_aims(&aims).unwrap(), 1, "nobody without a mind");
+        w.set_turn("", "").unwrap();
+        let m = w.mind(oda).unwrap().unwrap();
+        assert_eq!((m.trust, m.affection, m.intent.as_str()), (3, 5, "Ask Wren to take her along."));
+        let att: String = w.db.query_row("SELECT attitude FROM npc_minds WHERE entity_id = ?1", params![oda], |r| r.get(0)).unwrap();
+        assert_eq!(att, "warm");
+        // Only a feeling: what she means to do stays as it was.
+        w.set_turn("nudge2", "").unwrap();
+        w.set_aims(&[(oda, String::new(), "afraid".to_string())]).unwrap();
+        w.set_turn("", "").unwrap();
+        let m = w.mind(oda).unwrap().unwrap();
+        assert_eq!((m.fear, m.intent.as_str()), (4, "Ask Wren to take her along."));
+        w.undo(&["nudge2".into(), "nudge".into()]).unwrap();
+        let m = w.mind(oda).unwrap().unwrap();
+        assert_eq!((m.trust, m.affection, m.fear), (-2, 0, 0));
     }
 
     #[test]

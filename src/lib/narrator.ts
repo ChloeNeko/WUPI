@@ -21,7 +21,9 @@ export interface NarratorContext {
   profile: Pick<Profile, "pronouns" | "perspective" | "length">;
   /** Which systems run beyond the narrator (Settings > Systems). */
   systems: Systems;
-  history: { id: string; role: ChatRole; text: string; afterword?: boolean; epilogue?: boolean; finale?: boolean; opening?: boolean }[];
+  history: { id: string; role: ChatRole; text: string; afterword?: boolean; epilogue?: boolean; finale?: boolean; opening?: boolean; nudge?: string }[];
+  /** Nudges the player keeps, sent with every turn until cleared. */
+  kept?: string[];
   /** The life before this one, for a New Life story. */
   legacy?: Legacy;
   /** The narrator message being rerolled (left out of history), so its world changes are kept aside. */
@@ -156,7 +158,17 @@ function story(ctx: NarratorContext) {
     codex: ctx.codex.map((e) => ({ id: e.id, keywords: e.keywords, description: fill(e.description) })),
     profile: ctx.profile,
     systems: ctx.systems,
-    history: ctx.history.map((h) => ({ id: h.id, role: h.role, text: h.text, afterword: !!h.afterword, epilogue: !!h.epilogue, finale: !!h.finale, opening: !!h.opening })),
+    history: ctx.history.map((h) => ({
+      id: h.id,
+      role: h.role,
+      text: h.text,
+      afterword: !!h.afterword,
+      epilogue: !!h.epilogue,
+      finale: !!h.finale,
+      opening: !!h.opening,
+      nudge: fill(h.nudge ?? ""),
+    })),
+    kept: (ctx.kept ?? []).map((k) => fill(k)),
     legacy: ctx.legacy ? { previousName: ctx.legacy.previousName, epilogue: ctx.legacy.epilogue, elapsed: ctx.legacy.elapsed } : null,
     rerollOf: ctx.rerollOf ?? null,
   };
@@ -284,6 +296,13 @@ export async function suggestChoices(ctx: NarratorContext, signal?: AbortSignal)
   } finally {
     unlisten();
   }
+}
+
+/** Reads a nudge the player just wrote: whether they asked for it to last ("from now on"). The
+ *  turn it rides with then finds it already read. Null outside the app. */
+export async function readNudge(ctx: NarratorContext, text: string): Promise<{ keep: boolean } | null> {
+  if (!isTauri()) return null;
+  return invoke<{ keep: boolean }>("ai_nudge_read", { story: story(ctx), text: fillNames(text, ctx.card.name.trim(), ctx.player.name) });
 }
 
 /** Rewrites only the highlighted part of a message, following the optional instructions. */

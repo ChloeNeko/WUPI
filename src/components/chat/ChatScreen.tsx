@@ -35,10 +35,11 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
+import { Nudge } from "@/components/chat/Nudge";
 import { SendIcon } from "@/components/chat/SendIcon";
 import { MenuItem, PopMenu } from "@/components/common/Menu";
 import { KIND_BY_ID, PLAYER_META, type Card, type PlayerCard } from "@/lib/cards";
-import { messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/chats";
+import { MAX_KEPT_NUDGES, messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/chats";
 import { smartQuotes, snapToWords, toParagraphs, type Mark } from "@/lib/chatText";
 import { useLibrary } from "@/lib/library";
 import {
@@ -48,6 +49,7 @@ import {
   newLife,
   opening,
   prewarm,
+  readNudge,
   recap,
   rewritePassage,
   storyClosed,
@@ -297,8 +299,10 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       profile: { pronouns, perspective, length },
       systems,
       history: history
-        .map((m) => ({ id: m.id, role: m.role, text: messageText(m), afterword: m.afterword, epilogue: m.epilogue, finale: m.finale, opening: m.opening }))
+        .map((m) => ({ id: m.id, role: m.role, text: messageText(m), afterword: m.afterword, epilogue: m.epilogue, finale: m.finale, opening: m.opening, nudge: m.nudge }))
         .filter((h) => h.text.trim()),
+      // Read as the story stands when it's sent, without remaking every job that holds ctxFor.
+      kept: latest.current.kept ?? [],
     }),
     [chatId, legacy, card, cards, codex, player.name, player.description, pronouns, perspective, length, systems],
   );
@@ -651,11 +655,14 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     const flags = ended ? { afterword: true } : {};
     let history = messages;
     if (text) {
-      history = [...messages, { id: crypto.randomUUID(), role: "player", versions: [text], current: 0, ...flags }];
-      setChat((c) => ({ ...c, messages: history }));
+      // Nudges waiting for this message go with it, and stay with it through rerolls.
+      const waiting = ended ? [] : (latest.current.nudges ?? []);
+      const nudge = waiting.length ? { nudge: waiting.join("\n") } : {};
+      history = [...messages, { id: crypto.randomUUID(), role: "player", versions: [text], current: 0, ...flags, ...nudge }];
+      setChat((c) => ({ ...c, messages: history, nudges: waiting.length ? undefined : c.nudges }));
       // Saved at once, not after the reply: if the screen reloads mid reply, the message is
       // still there to be answered when the story opens again.
-      saveChat({ ...latest.current, messages: history });
+      saveChat({ ...latest.current, messages: history, nudges: waiting.length ? undefined : latest.current.nudges });
       setDraft("");
     } else if (!last || last.role !== "player") {
       return;
@@ -668,6 +675,35 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     if (syncs.current > 0) setQueued(true);
     void runNarrator(history, { id: crypto.randomUUID(), fresh: true }, { flags, onFail: () => actions.current.send() }).finally(() => setQueued(false));
   };
+
+  /* A nudge waits for the next message. It's read at once, so the turn finds it ready, and one
+     the player asked to last ("from now on") moves to the kept ones, sent every turn. */
+  const addNudge = (raw: string) => {
+    const text = smartQuotes(raw.trim());
+    if (!text) return;
+    setChat((c) => ({ ...c, nudges: [...(c.nudges ?? []).filter((t) => t !== text), text] }));
+    void readNudge(ctxFor(latest.current.messages), text)
+      .then((r) => {
+        if (!r?.keep) return;
+        setChat((c) => {
+          const nudges = (c.nudges ?? []).filter((t) => t !== text);
+          const kept = [...(c.kept ?? []).filter((t) => t !== text), text].slice(-MAX_KEPT_NUDGES);
+          return { ...c, nudges: nudges.length ? nudges : undefined, kept };
+        });
+      })
+      // Not read now: the turn reads it when it goes out.
+      .catch(() => {});
+  };
+  const dropNudge = (i: number) =>
+    setChat((c) => {
+      const nudges = (c.nudges ?? []).filter((_, j) => j !== i);
+      return { ...c, nudges: nudges.length ? nudges : undefined };
+    });
+  const dropKept = (i: number) =>
+    setChat((c) => {
+      const kept = (c.kept ?? []).filter((_, j) => j !== i);
+      return { ...c, kept: kept.length ? kept : undefined };
+    });
 
   const reroll = () => {
     if (busy || !last || last.role !== "narrator" || last.intro) return;
@@ -1296,6 +1332,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       )}
 
       <div className="chat-dock">
+        <span aria-hidden />
         <div className={cn("chat-unit", drawerOpen && "is-open")}>
           <button type="button" className="chat-tab" aria-label="Choices" aria-expanded={drawerOpen} onClick={toggleDrawer}>
             <ChevronUp strokeWidth={2.8} />
@@ -1350,6 +1387,14 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
             </button>
           </div>
         </div>
+        <Nudge
+          pending={chat.nudges ?? []}
+          kept={chat.kept ?? []}
+          disabled={dead || ended || !!ending}
+          onAdd={addNudge}
+          onDropPending={dropNudge}
+          onDropKept={dropKept}
+        />
       </div>
 
       {trashAsk !== null && (

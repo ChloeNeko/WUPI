@@ -167,6 +167,8 @@ pub struct Exchange {
 
 pub struct Referee {
     rng: ChaCha20Rng,
+    /// Nothing happens by chance: for a trip the player's word decided (ai/nudge.rs).
+    untroubled: bool,
 }
 
 impl Default for Referee {
@@ -178,12 +180,18 @@ impl Default for Referee {
 impl Referee {
     /// Seeded from the OS, so nobody (including the AI) can predict it.
     pub fn new() -> Self {
-        Referee { rng: ChaCha20Rng::from_entropy() }
+        Referee { rng: ChaCha20Rng::from_entropy(), untroubled: false }
     }
 
     /// Repeatable rolls for tests.
     pub fn seeded(seed: u64) -> Self {
-        Referee { rng: ChaCha20Rng::seed_from_u64(seed) }
+        Referee { rng: ChaCha20Rng::seed_from_u64(seed), untroubled: false }
+    }
+
+    /// A referee for whom nothing `happens`: the road stays quiet. Rolls of skill aren't its to
+    /// make, so only use it where nothing is rolled but chance (a calm journey).
+    pub fn untroubled() -> Self {
+        Referee { rng: ChaCha20Rng::from_entropy(), untroubled: true }
     }
 
     /// Uniform in [0, 1).
@@ -200,7 +208,7 @@ impl Referee {
 
     /// True with probability `p`.
     pub fn happens(&mut self, p: f64) -> bool {
-        self.unit() < p.clamp(0.0, 1.0)
+        !self.untroubled && self.unit() < p.clamp(0.0, 1.0)
     }
 
     /// A multiplier near 1.0, e.g. spread 0.2 gives 0.8..1.2 (most often near 1.0).
@@ -321,6 +329,13 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_untroubled_road_stays_quiet() {
+        let mut r = Referee::untroubled();
+        assert!((0..100).all(|_| !r.happens(1.0)), "nothing happens by chance");
+        assert!(Referee::seeded(1).happens(1.0));
+    }
 
     #[test]
     fn odds_curve() {

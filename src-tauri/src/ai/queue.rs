@@ -16,10 +16,22 @@
 //!
 //! Nothing here knows what the jobs are; they just wrap their requests in `run` or hold a lane
 //! open with `hold` for a stretch of work.
+//!
+//! **When something else needs the GPU** (a game, another model), every answer comes back slow.
+//! Each local answer's writing speed is noted (`Pause::note`, from llama.rs) against what's usual
+//! for its kind: the narrator, a job alone, or two side by side. Two answers in a row under 40% of
+//! usual pause the background work for ten minutes: it waits, and what's running is dropped to
+//! start over later, so the other program gets the GPU and nothing piles up. The player's own
+//! turns still run. A turn back at 70% of usual ends the pause early; otherwise the background
+//! tries again when it's up, and pauses again if it's still slow. Slow answers never become the
+//! usual, so a long game can't wear the measure down. If WUPI starts while the GPU is already
+//! busy, slow is all it knows and it never pauses: the guard only ever holds work back.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::future::Future;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
 
@@ -52,6 +64,171 @@ fn background(prio: u8) -> bool {
 /// cache. Anything the player waits on still gets the GPU to itself.
 const LANES: usize = 2;
 
+/// Under this share of the usual speed, an answer is slow...
+const SLOW_SHARE: f64 = 0.4;
+/// ...and this many slow ones in a row pause the background...
+const STRIKES: u32 = 2;
+/// ...for this long.
+const PAUSE: Duration = Duration::from_secs(10 * 60);
+/// A turn at this share of the usual speed ends a pause early.
+const RECOVERED_SHARE: f64 = 0.7;
+/// Only answers at this share or better count toward the usual speed.
+const USUAL_SHARE: f64 = 0.6;
+/// Speeds remembered for each kind of answer, and how many make a usual speed.
+const KEEP: usize = 12;
+const MIN_SAMPLES: usize = 4;
+/// A shorter answer's speed says little.
+const MIN_TOKENS: u64 = 24;
+
+/// What kind of answer a speed came from: each has its own usual.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum Kind {
+    Narrator,
+    Alone,
+    Paired,
+}
+
+/// What noting a speed did to the pause.
+#[derive(Debug, PartialEq)]
+enum Change {
+    None,
+    Paused { speed: f64, usual: f64 },
+    Resumed,
+}
+
+#[derive(Default)]
+struct Speeds {
+    usual: HashMap<Kind, VecDeque<f64>>,
+    strikes: u32,
+    until: Option<Instant>,
+}
+
+impl Speeds {
+    fn usual(&self, kind: Kind) -> Option<f64> {
+        let v = self.usual.get(&kind).filter(|v| v.len() >= MIN_SAMPLES)?;
+        let mut s: Vec<f64> = v.iter().copied().collect();
+        s.sort_by(f64::total_cmp);
+        Some(s[s.len() / 2])
+    }
+
+    /// Ends a pause that has run its time.
+    fn expire(&mut self, now: Instant) -> bool {
+        if self.until.is_some_and(|u| now >= u) {
+            self.until = None;
+            self.strikes = 0;
+            return true;
+        }
+        false
+    }
+
+    fn note(&mut self, kind: Kind, speed: f64, now: Instant) -> Change {
+        let expired = self.expire(now);
+        let Some(usual) = self.usual(kind) else {
+            let v = self.usual.entry(kind).or_default();
+            v.push_back(speed);
+            return if expired { Change::Resumed } else { Change::None };
+        };
+        if speed < usual * SLOW_SHARE {
+            self.strikes += 1;
+            if self.strikes >= STRIKES && self.until.is_none() {
+                self.until = Some(now + PAUSE);
+                return Change::Paused { speed, usual };
+            }
+            return if expired { Change::Resumed } else { Change::None };
+        }
+        self.strikes = 0;
+        if speed >= usual * USUAL_SHARE {
+            let v = self.usual.entry(kind).or_default();
+            v.push_back(speed);
+            while v.len() > KEEP {
+                v.pop_front();
+            }
+        }
+        if self.until.is_some() && speed >= usual * RECOVERED_SHARE {
+            self.until = None;
+            return Change::Resumed;
+        }
+        if expired { Change::Resumed } else { Change::None }
+    }
+}
+
+/// Whether background work is paused because the GPU is busy with something else.
+pub struct Pause {
+    speeds: Mutex<Speeds>,
+    /// Background jobs running now, to tell which kind of answer a speed came from.
+    background: AtomicUsize,
+    /// Bumped when a pause starts or ends, so waiting jobs look again.
+    wake: watch::Sender<u64>,
+}
+
+impl Default for Pause {
+    fn default() -> Self {
+        Pause { speeds: Mutex::new(Speeds::default()), background: AtomicUsize::new(0), wake: watch::channel(0).0 }
+    }
+}
+
+static GLOBAL: OnceLock<Arc<Pause>> = OnceLock::new();
+
+/// The one every engine shares.
+pub fn global() -> Arc<Pause> {
+    GLOBAL.get_or_init(|| Arc::new(Pause::default())).clone()
+}
+
+impl Pause {
+    fn bump(&self) {
+        self.wake.send_modify(|t| *t = t.wrapping_add(1));
+    }
+
+    /// When the pause ends, if background work is paused now.
+    fn until(&self) -> Option<Instant> {
+        let mut s = self.speeds.lock().unwrap_or_else(|e| e.into_inner());
+        if s.expire(Instant::now()) {
+            drop(s);
+            crate::logs::line("[gpu] background work picks up again");
+            self.bump();
+            return None;
+        }
+        s.until
+    }
+
+    #[cfg(test)]
+    fn paused(&self) -> bool {
+        self.until().is_some()
+    }
+
+    /// A local answer finished: `slot` it was written in, how many tokens and how fast.
+    pub fn note(&self, slot: u64, tokens: u64, speed: f64) {
+        if tokens < MIN_TOKENS || !speed.is_finite() || speed <= 0.0 {
+            return;
+        }
+        let kind = if slot == super::engine::SLOT_NARRATOR as u64 {
+            Kind::Narrator
+        } else if self.background.load(Ordering::SeqCst) >= 2 {
+            Kind::Paired
+        } else {
+            Kind::Alone
+        };
+        let change = self.speeds.lock().unwrap_or_else(|e| e.into_inner()).note(kind, speed, Instant::now());
+        match change {
+            Change::None => return,
+            Change::Paused { speed, usual } => crate::logs::line(&format!(
+                "[gpu] background work paused for {} minutes: the GPU seems busy with something else ({speed:.1} tokens/s against a usual {usual:.1})",
+                PAUSE.as_secs() / 60
+            )),
+            Change::Resumed => crate::logs::line("[gpu] background work picks up again"),
+        }
+        self.bump();
+    }
+}
+
+/// Waits until `until`, or forever when there's nothing to wait for.
+async fn sleep_until(until: Option<Instant>) {
+    match until {
+        Some(u) => tokio::time::sleep_until(tokio::time::Instant::from_std(u)).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     next: u64,
@@ -65,6 +242,8 @@ pub struct Gpu {
     inner: Mutex<Inner>,
     /// Bumped on every change, so waiters re-check.
     tick: watch::Sender<u64>,
+    /// Background work holds back while the GPU is busy with something else.
+    pause: Arc<Pause>,
 }
 
 /// Keeps a job registered as running until it's dropped, however its future ends.
@@ -89,15 +268,25 @@ impl Default for Gpu {
 
 impl Gpu {
     pub fn new() -> Self {
-        Gpu { inner: Mutex::new(Inner::default()), tick: watch::channel(0).0 }
+        Self::with_pause(global())
+    }
+
+    fn with_pause(pause: Arc<Pause>) -> Self {
+        Gpu { inner: Mutex::new(Inner::default()), tick: watch::channel(0).0, pause }
     }
 
     fn change(&self, f: impl FnOnce(&mut Inner)) {
         {
             let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             f(&mut i);
+            self.pause.background.store(i.active.values().filter(|p| background(**p)).count(), Ordering::SeqCst);
         }
         self.tick.send_modify(|t| *t = t.wrapping_add(1));
+    }
+
+    /// When background work may go again, while the GPU is busy with something else.
+    fn paused_until(&self, prio: u8) -> Option<Instant> {
+        if background(prio) { self.pause.until() } else { None }
     }
 
     fn id(&self) -> u64 {
@@ -110,6 +299,9 @@ impl Gpu {
     fn free_for(&self, prio: u8, id: u64) -> bool {
         if !yields(prio) {
             return true;
+        }
+        if self.paused_until(prio).is_some() {
+            return false;
         }
         let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         // Nothing more urgent (or the same, but earlier) is waiting.
@@ -128,6 +320,10 @@ impl Gpu {
     fn outranked(&self, prio: u8, id: u64) -> bool {
         if !yields(prio) {
             return false;
+        }
+        // The GPU is busy with something else: background work gets out of its way too.
+        if self.paused_until(prio).is_some() {
+            return true;
         }
         let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if background(prio) {
@@ -168,12 +364,15 @@ impl Gpu {
             }
         }
         let mut leave = Leave(self, prio, id, false);
+        let mut wake = self.pause.wake.subscribe();
         loop {
             if self.free_for(prio, id) {
                 break;
             }
-            if rx.changed().await.is_err() {
-                break;
+            tokio::select! {
+                r = rx.changed() => if r.is_err() { break },
+                _ = wake.changed() => {}
+                _ = sleep_until(self.paused_until(prio)) => {}
             }
         }
         leave.3 = true;
@@ -188,12 +387,14 @@ impl Gpu {
     /// Resolves once this running job has been outranked.
     async fn outranked_wait(&self, prio: u8, id: u64) {
         let mut rx = self.tick.subscribe();
+        let mut wake = self.pause.wake.subscribe();
         loop {
             if self.outranked(prio, id) {
                 return;
             }
-            if rx.changed().await.is_err() {
-                std::future::pending::<()>().await;
+            tokio::select! {
+                r = rx.changed() => if r.is_err() { std::future::pending::<()>().await },
+                _ = wake.changed() => {}
             }
         }
     }
@@ -220,6 +421,7 @@ impl Gpu {
             drop(hold);
             match outcome {
                 Some(r) => return r,
+                None if self.paused_until(prio).is_some() => eprintln!("[ai] {label} paused while the GPU is busy with something else, will pick up after"),
                 None => eprintln!("[ai] {label} paused for the player's turn, will pick up after"),
             }
         }
@@ -349,6 +551,56 @@ mod tests {
         assert_eq!(gpu.busy(), (1, 1), "the Director running, the place waiting");
         director.await.unwrap().unwrap();
         waiting.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn slow_answers_pause_the_background_and_a_fast_turn_ends_it() {
+        let t0 = Instant::now();
+        let mut s = Speeds::default();
+        for i in 0..MIN_SAMPLES {
+            assert_eq!(s.note(Kind::Alone, 40.0 + i as f64, t0), Change::None, "learning what's usual");
+        }
+        assert_eq!(s.note(Kind::Alone, 12.0, t0), Change::None, "one slow answer is a blip");
+        assert_eq!(s.note(Kind::Alone, 39.0, t0), Change::None, "and a normal one starts the count over");
+        assert_eq!(s.note(Kind::Alone, 12.0, t0), Change::None);
+        assert!(matches!(s.note(Kind::Alone, 11.0, t0), Change::Paused { .. }), "two in a row");
+        assert_eq!(s.usual(Kind::Alone), Some(41.0), "slow answers never become the usual");
+        assert_eq!(s.note(Kind::Alone, 10.0, t0), Change::None, "already paused");
+        // The narrator has its own usual; without one yet it can't end the pause...
+        assert_eq!(s.note(Kind::Narrator, 30.0, t0), Change::None);
+        assert!(s.until.is_some());
+        // ...but a job back at its usual speed can.
+        assert_eq!(s.note(Kind::Alone, 38.0, t0), Change::Resumed);
+        // A pause also runs out on its own.
+        s.note(Kind::Alone, 10.0, t0);
+        s.note(Kind::Alone, 10.0, t0);
+        assert!(s.until.is_some());
+        assert_eq!(s.note(Kind::Alone, 10.0, t0 + PAUSE), Change::Resumed);
+        assert!(s.until.is_none() && s.strikes == 1, "still slow: a fresh count, and one more pauses it again");
+        assert!(matches!(s.note(Kind::Alone, 10.0, t0 + PAUSE), Change::Paused { .. }));
+    }
+
+    #[tokio::test]
+    async fn background_work_waits_while_the_gpu_is_busy_but_turns_do_not() {
+        let pause = Arc::new(Pause::default());
+        let gpu = Arc::new(Gpu::with_pause(pause.clone()));
+        // Teach it what's usual, then two slow answers.
+        for _ in 0..MIN_SAMPLES {
+            pause.note(4, 100, 40.0);
+        }
+        pause.note(4, 100, 8.0);
+        pause.note(4, 100, 8.0);
+        assert!(pause.paused());
+        let g = gpu.clone();
+        let place = tokio::spawn(async move { g.run(PREFETCH, "place", || async { Ok::<_, String>("built") }).await });
+        // The Director and the player's turn still go.
+        gpu.run(DIRECTOR, "director", || async { Ok::<_, String>(()) }).await.unwrap();
+        gpu.run(TURN, "turn", || async { Ok::<_, String>(()) }).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!place.is_finished(), "the place waits");
+        // A turn back at full speed ends the pause, and the place is built.
+        pause.note(4, 100, 39.0);
+        assert_eq!(tokio::time::timeout(Duration::from_secs(2), place).await.unwrap().unwrap().unwrap(), "built");
     }
 
     #[tokio::test]

@@ -27,9 +27,13 @@ mod interpret;
 mod llama;
 pub mod local;
 mod names;
+mod nudge;
+pub mod phrases;
 mod profiles;
 mod prompt;
 mod queue;
+mod radar;
+mod refusal;
 mod sanitize;
 mod story;
 pub mod systems;
@@ -156,6 +160,10 @@ struct Query {
 struct Resolved {
     note: String,
     recall: Vec<String>,
+    /// What the turn's nudges add to the note (nudge::note), with what the world took left out.
+    nudge: String,
+    /// The player's word decided the turn: nothing was rolled.
+    directed: bool,
 }
 
 /// The Performer's answers: {"cast": [...]}.
@@ -382,6 +390,7 @@ impl Ai {
         let _ = fs::create_dir_all(&paths.data);
         api::init(&paths.data);
         local::init(&paths.data);
+        phrases::init(&paths.data);
         let engine = if paths.is_online() { Engine::online(&paths)? } else { Engine::start(&paths)? };
         let (narrating, _) = watch::channel(false);
         let ai = Arc::new(Ai {
@@ -606,13 +615,25 @@ impl Ai {
         if open == Open::Reply && let Some(last) = h.last().filter(|m| m.role == "player" && !m.afterword) {
             let key = note_key(last);
             if !lock(&self.stories).get(&s.chat_id).notes.contains_key(&key) {
+                // The turn's nudges: as resolving the turn routed them, or, with no world to
+                // route anything into, all as words to the storyteller.
+                let (nudged, directed) = match turn {
+                    Some(t) => (t.nudge.clone(), t.directed),
+                    None => {
+                        let (this, kept) = self.nudges(s, queue::TURN).await;
+                        (nudge::note(this.as_ref(), &kept, false, false), nudge::directed(this.as_ref(), &kept))
+                    }
+                };
                 let found = self.recall_for(s, start, turn.map(|t| t.recall.as_slice()).unwrap_or(&[]), query);
                 let mut st = lock(&self.stories);
                 let state = st.get(&s.chat_id);
                 let mut note = story::make_note(s, state, start, h.len() - 1, &found);
-                if let Some(o) = turn.map(|t| t.note.trim()).filter(|o| !o.is_empty()) {
-                    note.text = if note.text.is_empty() { o.to_string() } else { format!("{o}\n{}", note.text) };
+                let head: Vec<&str> = [turn.map(|t| t.note.trim()).unwrap_or(""), nudged.trim()].into_iter().filter(|t| !t.is_empty()).collect();
+                if !head.is_empty() {
+                    let head = head.join("\n");
+                    note.text = if note.text.is_empty() { head } else { format!("{head}\n{}", note.text) };
                 }
+                note.directed = directed;
                 state.notes.insert(key, note);
             }
         }
@@ -1422,7 +1443,8 @@ impl Ai {
     /// Returns the outcome lines and whether they got there.
     /// `place` is the destination's real id when the interpreter picked a known place (or a road
     /// out) by id; otherwise it's found by `to_name`.
-    async fn journey(&self, s: &StoryIn, turn: &str, to_name: &str, method: &str, place: Option<i64>) -> Result<(Vec<String>, bool), String> {
+    /// `calm`: the trip is the player's word (nudge.rs), so nothing finds them on the road.
+    async fn journey(&self, s: &StoryIn, turn: &str, to_name: &str, method: &str, place: Option<i64>, calm: bool) -> Result<(Vec<String>, bool), String> {
         let world = self.world(&s.chat_id)?;
         let (player, loc, area, from, known, dest) = {
             let w = lock(&world);
@@ -1465,7 +1487,7 @@ impl Ai {
         let out = {
             let mut w = lock(&world);
             w.set_turn(turn, "")?;
-            let r = w.journey(&mut Referee::new(), player, dest, method);
+            let r = w.journey(&mut if calm { Referee::untroubled() } else { Referee::new() }, player, dest, method);
             w.set_turn("", "")?;
             r?
         };
@@ -1642,9 +1664,30 @@ impl Ai {
         if !sys.economy {
             scene.trades = false;
         }
+        // The player's nudges (nudge.rs). One that overrules makes the turn theirs: nothing is
+        // read or rolled, nothing comes to them by chance, and what they asked for happens.
+        let (nudged, kept) = self.nudges(s, queue::TURN).await;
+        let directed = nudge::directed(nudged.as_ref(), &kept);
         let (mut intent, source) = if !sys.referee {
             // No Referee: nothing is read or rolled, and the player stays where the world has them.
             (Intent { ooc: speech::is_ooc(&last.text), ..Default::default() }, "referee off")
+        } else if directed {
+            // Nothing is rolled, but a trip the turn makes is still the engine's to take (the
+            // tracker only follows short walks): where the nudge says they end up, or else a trip
+            // the player's own words make, read by the interpreter and nothing else kept of it.
+            let goes = nudged.as_ref().map(|r| r.goes.clone()).filter(|g| !g.is_empty());
+            let travel = match goes {
+                Some(to_name) => Some(crate::world::resolve::Travel { to: None, to_name, method: "walk".into(), place: None }),
+                None if !scene.speech_only => match self.interpret(s, &scene, &last.text, &[]).await {
+                    Ok(i) => i.travel,
+                    Err(e) => {
+                        eprintln!("[ai] couldn't read a trip from the player's words: {e}");
+                        None
+                    }
+                },
+                None => None,
+            };
+            (Intent { travel, ..Default::default() }, "the player's word")
         } else if let Some(p) = choice {
             (scene.unpin(&p), "director choice")
         } else if speech::is_ooc(&last.text) {
@@ -1735,7 +1778,7 @@ impl Ai {
         let leaving = intent.travel.is_some();
         let here_first = Intent { actions: intent.actions.iter().filter(|a| !leaving || crate::world::resolve::stays_here(a)).cloned().collect(), ..intent.clone() };
         let there: Vec<crate::world::resolve::Action> = if leaving { intent.actions.iter().filter(|a| !crate::world::resolve::stays_here(a)).cloned().collect() } else { Vec::new() };
-        let mut resolution = if !sys.referee {
+        let mut resolution = if !sys.referee || directed {
             crate::world::resolve::Resolution::default()
         } else {
             let mut w = lock(&world);
@@ -1745,7 +1788,7 @@ impl Ai {
             r?
         };
         if let Some(t) = intent.travel.as_ref().filter(|_| !resolution.player_died) {
-            match self.journey(s, &last.id, &t.to_name, &t.method, t.place).await {
+            match self.journey(s, &last.id, &t.to_name, &t.method, t.place, directed).await {
                 Ok((lines, arrived)) => {
                     resolution.lines.extend(lines);
                     if arrived && !there.is_empty() {
@@ -1802,7 +1845,10 @@ impl Ai {
         };
         // News moves on; then how the people here who matter feel, what they're after and what
         // they know, and what this town is saying, each only when it changed since the narrator
-        // was last told.
+        // was last told. What the nudge says people now mean to do goes into their minds first,
+        // so <people> carries it and the Performer plays on from it.
+        let aims: Vec<(i64, String, String)> = nudged.as_ref().map(|r| r.people.iter().map(|a| (a.id, a.intent.clone(), a.feeling.clone())).collect()).unwrap_or_default();
+        let mut people_routed = aims.is_empty();
         let people_note = {
             let mut w = lock(&world);
             let pid = w.player()?;
@@ -1816,6 +1862,9 @@ impl Ai {
                     let r = (|| {
                         if sys.rumors {
                             w.spread_news()?;
+                        }
+                        if sys.performer && !aims.is_empty() {
+                            people_routed = w.set_aims(&aims)? == aims.len();
                         }
                         let people = if sys.performer { w.people_note(l, p, &player_name)? } else { None };
                         let rumor = if sys.rumors { w.rumor_note(l, p, &player_name)? } else { None };
@@ -1846,7 +1895,7 @@ impl Ai {
         };
         // The scenario moves on: milestones reached (each a checkpoint), an ending reached (told
         // by ending_note below), timeline entries come due. Its own switch, Events or not.
-        let scenario_lines = if !sys.scenario {
+        let mut scenario_lines = if !sys.scenario {
             Vec::new()
         } else {
             let mut w = lock(&world);
@@ -1855,9 +1904,15 @@ impl Ai {
             w.set_turn("", "")?;
             r?
         };
+        // Something the nudge asks to happen comes as one of the turn's events, first. On a turn
+        // the player's word decides, it's part of what they decreed instead (nudge::note).
+        if !directed && let Some(e) = nudged.as_ref().map(|r| r.event.clone()).filter(|e| !e.is_empty()) {
+            scenario_lines.insert(0, e);
+        }
         // What comes to the player this turn: the law, grudges, wanderers, thieves, weather,
-        // people back from errands (events.rs). Journaled under the turn like the rest.
-        let event_note = if !sys.events {
+        // people back from errands (events.rs). Journaled under the turn like the rest. Nothing
+        // comes by chance on a turn the player's word decides.
+        let event_note = if !sys.events || directed {
             None
         } else {
             let mut w = lock(&world);
@@ -1893,6 +1948,23 @@ impl Ai {
             w.set_turn("", "")?;
             r?
         };
+        // A Scenario whose story has stalled: something its card set in motion presses in
+        // (world/pressure.rs). A word to the storyteller isn't a turn in the story, so it doesn't
+        // count either way. Without the Referee no outcome is ever written, so nothing can tell a
+        // quiet turn from a busy one. A turn the player decided isn't stalling.
+        let mut event_note = event_note;
+        if sys.scenario && sys.referee && s.card.kind == "scenario" && !intent.ooc {
+            let arrived = scene_note.as_deref().is_some_and(|n| n.starts_with("<scene"));
+            let quiet = !directed && resolution.lines.is_empty() && !arrived && event_note.is_none() && people_note.is_none() && threads_note.is_none() && ending_note.is_none();
+            let mut w = lock(&world);
+            w.set_turn(&last.id, "")?;
+            let r = w.stall_step(quiet);
+            w.set_turn("", "")?;
+            if let Some(line) = r? {
+                eprintln!("[ai] the story stalled; the scenario presses in: {line}");
+                event_note = crate::world::events::with_event_lines(vec![line], event_note);
+            }
+        }
         let mut note = resolution.note(&player_name);
         // A question to the storyteller about the game gets the rules it might ask about that
         // only the engine knows, such as what the coins are worth.
@@ -1900,7 +1972,8 @@ impl Ai {
         for extra in [scene_note, people_note, event_note, threads_note, time_note, ooc_note, ending_note].into_iter().flatten() {
             note = if note.is_empty() { extra } else { format!("{note}\n{extra}") };
         }
-        Ok(Some(Resolved { note, recall: intent.recall.clone() }))
+        let nudge = nudge::note(nudged.as_ref(), &kept, !directed, people_routed);
+        Ok(Some(Resolved { note, recall: intent.recall.clone(), nudge, directed }))
     }
 
     /* Tracking */
@@ -1916,6 +1989,10 @@ impl Ai {
         let Some(reply) = s.history.last().filter(|m| m.role == "narrator" && !m.epilogue && !m.afterword && !m.opening) else { return Ok(None) };
         let variant = story::variant(&reply.text);
         let marker = format!("tracked:{}", reply.id);
+        // The turn it answers was the player's word (nudge.rs): everything it shows happened.
+        let directed = s.history.len().checked_sub(2).and_then(|i| s.history.get(i)).filter(|m| m.role == "player" && !m.afterword).is_some_and(|m| {
+            lock(&self.stories).get(&s.chat_id).notes.get(&note_key(m)).is_some_and(|n| n.directed)
+        });
         let world = self.world(&s.chat_id)?;
         let (seen, view, schema) = {
             let w = lock(&world);
@@ -1929,7 +2006,7 @@ impl Ai {
             }
             // Ids in the answer are limited to the ones in this view.
             let json = serde_json::to_string(&view).map_err(|e| e.to_string())?;
-            let schema = crate::world::delta::schema_for(&view);
+            let schema = crate::world::delta::schema_for(&view, directed);
             (view, json, schema)
         };
         // What an applied batch did, for the change notice, and where it sits in the journal, so
@@ -1946,7 +2023,7 @@ impl Ai {
         let mut last: Option<(Vec<crate::world::delta::Delta>, Vec<usize>)> = None;
         let mut told = String::new();
         for attempt in 1..=3 {
-            let prompt = compose::tracker_prompt(s, &view, &reply.text, retry.as_ref().map(|(a, b)| (a.as_str(), b.as_str())));
+            let prompt = compose::tracker_prompt(s, &view, &reply.text, retry.as_ref().map(|(a, b)| (a.as_str(), b.as_str())), directed);
             let body = profiles::data(engine::SLOT_TRACKER, &prompt, 700, 0.1, schema.clone());
             let text = match llama::complete(&self.http, &self.engine.narrator, body).await {
                 Ok(t) => t,
@@ -1974,7 +2051,7 @@ impl Ai {
                     w.set_turn(&reply.id, &variant)?;
                     // Quotes are checked against the narration without its dialogue: a change
                     // quoting what someone said is refused.
-                    let result = w.apply_deltas(&deltas, &crate::world::speech::without(&reply.text)).and_then(|r| {
+                    let result = w.apply_deltas_as(&deltas, &crate::world::speech::without(&reply.text), directed).and_then(|r| {
                         if r.is_ok() {
                             w.set_meta(&marker, &variant)?;
                         }
@@ -2019,7 +2096,7 @@ impl Ai {
                 let rested = w.meta("rested")?.as_deref() == Some("1");
                 let from = w.journal_end()?;
                 w.set_turn(&reply.id, &variant)?;
-                let result = w.apply_deltas(&keep, &crate::world::speech::without(&reply.text)).and_then(|r| {
+                let result = w.apply_deltas_as(&keep, &crate::world::speech::without(&reply.text), directed).and_then(|r| {
                     w.set_meta(&marker, &variant)?;
                     Ok(r)
                 });
@@ -2127,6 +2204,123 @@ impl Ai {
         w.set_turn("", "")?;
         eprintln!("[ai] scenario: {} milestone(s), {} ending(s), {} timeline entr(ies)", out.milestones.len(), out.endings.len(), out.timeline.len());
         w.set_scenario(&sections, out)
+    }
+
+    /// What a Scenario card sets in motion, read once per version of the card and its opening,
+    /// in the background (world/pressure.rs). It's only needed once the story stalls.
+    async fn find_pressures(self: Arc<Self>, s: StoryIn) {
+        // One read per story at a time: a sync while it's under way doesn't start another.
+        static READING: StdMutex<Option<std::collections::HashSet<String>>> = StdMutex::new(None);
+        if !lock(&READING).get_or_insert_with(Default::default).insert(s.chat_id.clone()) {
+            return;
+        }
+        if let Err(e) = self.find_pressures_now(&s).await {
+            eprintln!("[ai] pressures failed: {e}");
+        }
+        if let Some(r) = lock(&READING).as_mut() {
+            r.remove(&s.chat_id);
+        }
+    }
+
+    async fn find_pressures_now(&self, s: &StoryIn) -> Result<(), String> {
+        let Some(opening) = s.history.first().filter(|m| m.role == "narrator" && !m.text.trim().is_empty()) else { return Ok(()) };
+        let source = format!("{}\n{}\n{}", s.card.name, crate::world::scenario::split(&s.card.description).0, opening.text);
+        let world = self.world(&s.chat_id)?;
+        if !lock(&world).pressures_stale(&source)? {
+            return Ok(());
+        }
+        let prompt = compose::pressures_prompt(s, &opening.text);
+        let schema = crate::world::pressure::schema();
+        let out: crate::world::pressure::PressuresIn = self.ask(queue::LIVES, "pressures", || profiles::data(SLOT_MISC, &prompt, 900, 0.4, schema.clone())).await?;
+        // Kept unless the same card and opening were read meanwhile.
+        let n = retry_busy(|| {
+            let mut w = lock(&world);
+            if !w.pressures_stale(&source)? {
+                return Ok(None);
+            }
+            w.set_turn("", "")?;
+            w.set_pressures(&source, out.pressures.clone()).map(Some)
+        })
+        .await?;
+        if let Some(n) = n {
+            eprintln!("[ai] pressures: {n} in motion: {}", out.pressures.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(" | "));
+        }
+        Ok(())
+    }
+
+    /* Nudges */
+
+    /// Who a nudge may set an aim for: the people with a mind where the player is, when the
+    /// Performer plays them.
+    fn nudge_people(&self, s: &StoryIn) -> Vec<(i64, String)> {
+        if !(s.systems.world && s.systems.performer) {
+            return Vec::new();
+        }
+        let Ok(world) = self.world(&s.chat_id) else { return Vec::new() };
+        let w = lock(&world);
+        let here = (|| match w.player()? {
+            Some(p) => w.entity_location(p),
+            None => Ok(None),
+        })();
+        match here {
+            Ok(Some(l)) => w.minded_at(l).unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What the Prompter makes of a nudge (nudge.rs), kept per story by its words.
+    /// `as_words_on_failure`: a nudge it couldn't read goes to the storyteller as the player
+    /// wrote it, and that's kept too, so a reroll of the turn reads it the same way.
+    async fn read_nudge(&self, s: &StoryIn, text: &str, prio: u8, as_words_on_failure: bool) -> Result<nudge::Reading, String> {
+        let key = nudge::key(text);
+        if let Some(r) = lock(&self.stories).get(&s.chat_id).reading(&key) {
+            return Ok(r);
+        }
+        let people = self.nudge_people(s);
+        let ids: Vec<i64> = people.iter().map(|(id, _)| *id).collect();
+        let prompt = compose::prompter_prompt(s, &people, text);
+        let schema = nudge::schema(&ids);
+        let reading = match self.ask::<nudge::Reading>(prio, "prompter", || profiles::data(SLOT_MISC, &prompt, 400, 0.2, schema.clone())).await {
+            Ok(r) => r.checked(&people),
+            Err(e) if as_words_on_failure => {
+                eprintln!("[ai] couldn't read the nudge, it goes to the storyteller as written: {e}");
+                nudge::Reading::plain(text)
+            }
+            Err(e) => return Err(e),
+        };
+        crate::logs::line(&format!(
+            "[ai] nudge read: keep {}, heat {}, overrides {}, {} aim(s), event {:?}, direction {:?}",
+            reading.keep,
+            reading.heat,
+            reading.overrides,
+            reading.people.len(),
+            reading.event,
+            reading.direction
+        ));
+        let mut st = lock(&self.stories);
+        st.get(&s.chat_id).keep_reading(&key, reading.clone());
+        st.save(&s.chat_id);
+        Ok(reading)
+    }
+
+    /// The newest player turn's nudge and the ones the player keeps, read. Kept ones were
+    /// usually read when they were sent, so this is mostly the cache.
+    async fn nudges(&self, s: &StoryIn, prio: u8) -> (Option<nudge::Reading>, Vec<nudge::Reading>) {
+        let own = s.history.last().filter(|m| m.role == "player" && !m.afterword).map(|m| m.nudge.trim().to_string()).filter(|t| !t.is_empty());
+        let own_key = own.as_deref().map(nudge::key);
+        let this = match own {
+            Some(t) => self.read_nudge(s, &t, prio, true).await.ok(),
+            None => None,
+        };
+        let mut kept = Vec::new();
+        // A nudge kept after it already went out with this turn is only said once.
+        let texts: Vec<&str> = s.kept.iter().map(|k| k.trim()).filter(|k| !k.is_empty() && own_key.as_deref() != Some(nudge::key(k).as_str())).take(nudge::MAX_KEPT).collect();
+        for k in texts {
+            if let Ok(r) = self.read_nudge(s, k, prio, true).await {
+                kept.push(r);
+            }
+        }
+        (this, kept)
     }
 
     /// When a fight is on and people with a mind are in it without a plan: the Performer's
@@ -2493,6 +2687,9 @@ impl Ai {
             ));
             if let Some(m) = story.history.last().filter(|m| open == Open::Reply && m.role == "player") {
                 crate::logs::block(&format!("[chat] PLAYER {} ({})", story.player.name, m.id), &m.text);
+                if !m.nudge.trim().is_empty() {
+                    crate::logs::block("[chat] NUDGE", &m.nudge);
+                }
             }
             let (outcome, query) = if open == Open::Reply {
                 let (resolved, query) = tokio::join!(self.resolve_turn(story), self.turn_query(story));
@@ -2502,6 +2699,9 @@ impl Ai {
             };
             if let Some(o) = outcome.as_ref().filter(|o| !o.note.trim().is_empty()) {
                 crate::logs::block("[gm] engine note for this turn", &o.note);
+            }
+            if let Some(o) = outcome.as_ref().filter(|o| !o.nudge.is_empty()) {
+                crate::logs::block(if o.directed { "[gm] the player's word decides this turn" } else { "[gm] the player's nudge" }, &o.nudge);
             }
             let fate = if outcome.is_some() { self.fate(&chat)? } else { fate };
             let built = std::time::Instant::now();
@@ -2530,7 +2730,9 @@ impl Ai {
             let local_writes = !(api::narrating() || self.engine.narrator.is_offline());
             let banned = if local_writes { names::banned_for(story) } else { Vec::new() };
             let words = if local_writes { tuned.banned_words.clone() } else { Vec::new() };
-            let end = names::guarded_stream(&self.http, &self.engine.narrator, &first, &prompt, budget, &bans, banned, words, &mut cancel, |safe| {
+            // Phrases learned from the player's own rerolls and edits ride the same guard.
+            let learned = if local_writes { phrases::for_story(story) } else { Vec::new() };
+            let end = names::guarded_stream(&self.http, &self.engine.narrator, &first, &prompt, budget, &bans, banned, words, learned, &mut cancel, |safe| {
                 let out = filter.push(safe);
                 if !out.is_empty() {
                     told.push_str(&out);
@@ -2544,6 +2746,11 @@ impl Ai {
                 let _ = on_text.send(rest);
             }
             crate::logs::block(&format!("[chat] NARRATOR {what} (prompt built in {build_ms} ms, temperature {temperature:.2})"), &told);
+            // Kept under the turn it answers, so once the story moves on, what the player rerolled
+            // away or edited can be told from what they kept (phrases.rs).
+            if open == Open::Reply && let Some(before) = story.history.last() {
+                phrases::remember(&mut lock(&self.stories).get(&chat).generated, &note_key(before), &told);
+            }
             if let Some(t) = end.timings {
                 eprintln!(
                     "[ai] narrator seed={seed} build={build_ms}ms cached={} new={} ({:.0}ms) gen={} ({:.1} t/s)",
@@ -2625,6 +2832,40 @@ pub fn ai_api_check() {
 #[tauri::command]
 pub fn ai_local_get() -> local::LocalConfig {
     local::config()
+}
+
+/// The phrases learned from the player's rerolls and edits (phrases.rs), for Settings > AI.
+#[tauri::command]
+pub fn ai_phrases_get() -> Vec<String> {
+    phrases::learned()
+}
+
+/// Takes a learned phrase off the list for good.
+#[tauri::command]
+pub fn ai_phrases_forget(phrase: String) -> Result<Vec<String>, String> {
+    phrases::forget(&phrase)?;
+    Ok(phrases::learned())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NudgeOut {
+    /// The player asked for it to last ("from now on"): the play screen keeps sending it. Among
+    /// kept ones the newest word on heat wins (nudge::note), so none needs replacing.
+    keep: bool,
+}
+
+/// A nudge the player just wrote (the button beside the message box), read now so the play
+/// screen knows whether to keep it, and so the turn finds it already read (nudge.rs).
+#[tauri::command]
+pub async fn ai_nudge_read(ai: State<'_, AiState>, story: StoryIn, text: String) -> Result<NudgeOut, String> {
+    let ai = ai.get()?;
+    if text.trim().is_empty() {
+        return Err("the nudge is empty".into());
+    }
+    ai.engine.narrator.ready().await?;
+    let r = ai.read_nudge(&story, text.trim(), queue::TURN, false).await?;
+    Ok(NudgeOut { keep: r.keep })
 }
 
 /// Settings > AI: saves them; the next reply uses them.
@@ -2745,6 +2986,9 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
         eprintln!("[ai] couldn't start the world over for the new opening: {e}");
     }
     let fate = ai.sync_world(&story)?;
+    // What the player kept and threw away so far, counted again (phrases.rs). Milliseconds.
+    let generated = lock(&ai.stories).get(&chat).generated.clone();
+    phrases::relearn(&chat, &story.history, &generated);
     ai.claim_slot(&mut slot, &chat).await;
     let prompt = ai.narrator_prompt(&story, Open::None, None, &Query::default()).await;
     // Online Only: nothing local to warm.
@@ -2854,6 +3098,10 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
     // Every few story days the wider world moves on.
     if world_on && sys.developer {
         tauri::async_runtime::spawn(ai.clone().develop(story.clone(), seq));
+    }
+    // A Scenario's card is read once for what it sets in motion, pressed in when the story stalls.
+    if world_on && sys.scenario && story.card.kind == "scenario" {
+        tauri::async_runtime::spawn(ai.clone().find_pressures(story.clone()));
     }
     // Memory and Codex indexing run on the CPU embedder, off the narrator's path.
     let a = ai.clone();
@@ -3185,6 +3433,7 @@ pub async fn ai_story_delete(ai: State<'_, AiState>, chat_id: String) -> Result<
     lock(&ai.worlds).remove(&chat_id);
     lock(&ai.stories).remove(&chat_id);
     lock(&ai.last_prompt).remove(&chat_id);
+    phrases::forget_story(&chat_id);
     // Background tasks let go of the database within moments of the bump above; Windows won't
     // delete a file a moment sooner, so keep trying briefly instead of leaving it behind.
     let kv = ai.paths.kv_dir().join(kv_file(&chat_id));

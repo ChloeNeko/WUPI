@@ -70,10 +70,22 @@ async fn completion(http: &reqwest::Client, s: &Server, body: &Value) -> Result<
     let r = post(http, s.url("/completion"), body, WHOLE).await;
     let ms = started.elapsed().as_millis();
     match &r {
-        Ok(v) => crate::logs::call(body, v.get("content").and_then(Value::as_str).unwrap_or(""), v.get("timings"), ms, false, None, None),
+        Ok(v) => {
+            crate::logs::call(body, v.get("content").and_then(Value::as_str).unwrap_or(""), v.get("timings"), ms, false, None, None);
+            note_speed(body, v.get("timings"));
+        }
         Err(e) => crate::logs::call(body, "", None, ms, false, Some(e), None),
     }
     r
+}
+
+/// How fast the local model wrote an answer, for the queue's busy GPU guard (queue.rs).
+fn note_speed(body: &Value, timings: Option<&Value>) {
+    let Some(t) = timings else { return };
+    let slot = body.get("id_slot").and_then(Value::as_u64).unwrap_or(u64::MAX);
+    let tokens = t.get("predicted_n").and_then(Value::as_u64).unwrap_or(0);
+    let speed = t.get("predicted_per_second").and_then(Value::as_f64).unwrap_or(0.0);
+    super::queue::global().note(slot, tokens, speed);
 }
 
 /// One whole completion. Returns the generated text.
@@ -162,38 +174,86 @@ pub async fn stream(
     body["stream"] = json!(true);
     // The online API first, when it takes this job. If it fails before writing anything, the
     // local model answers instead; if it fails partway, the local model carries on from the
-    // words already shown (the prompt ends inside the model's turn, so they continue it).
+    // words already shown (the prompt ends inside the model's turn, so they continue it). The
+    // opening is held back until it's clear it isn't a refusal (refusal.rs): a reply that is one
+    // is dropped unseen and the local model writes the turn.
     if let Some(c) = super::api::route(&body) {
+        use super::refusal::{Gate, Step};
         let started = std::time::Instant::now();
+        // Everything the API wrote, for the log, and what of it reached the player.
         let mut text = String::new();
+        let mut shown = String::new();
+        let mut gate = Gate::default();
+        let mut refused = false;
+        let mut stopped = false;
         let r = super::api::stream(&c, &body, cancel, |t| {
             text.push_str(t);
-            piece(t)
+            match gate.push(t) {
+                Step::Hold => true,
+                Step::Pass(p) => {
+                    if p.is_empty() {
+                        return true;
+                    }
+                    shown.push_str(&p);
+                    let go = piece(&p);
+                    stopped |= !go;
+                    go
+                }
+                Step::Refused => {
+                    refused = true;
+                    false
+                }
+            }
         })
         .await;
         let ms = started.elapsed().as_millis();
-        match r {
-            Ok(end) => {
+        // Whatever is still held back once the API is done (or broke off) is shown now, unless
+        // it's a refusal. Not after a cancel: the player stopped the reply.
+        let ended = match &r {
+            Ok(end) => end.timings.is_some(),
+            Err(_) => true,
+        };
+        if ended && !refused && !stopped {
+            match gate.finish() {
+                Step::Refused => refused = true,
+                Step::Pass(p) if !p.is_empty() => {
+                    shown.push_str(&p);
+                    let _ = piece(&p);
+                }
+                _ => {}
+            }
+        }
+        let partial = match r {
+            Ok(end) if !refused => {
                 let note = if end.timings.is_none() { "\n[stopped early or cancelled]" } else { "" };
                 crate::logs::call(&body, &format!("{text}{note}"), end.timings.as_ref(), ms, true, None, Some(&c.model));
                 return Ok(end);
             }
-            Err((partial, e)) => {
-                crate::logs::call(&body, &partial, None, ms, true, Some(&e), Some(&c.model));
+            Ok(_) => {
+                crate::logs::call(&body, &format!("{text}\n[refused in its reply, dropped unseen]"), None, ms, true, None, Some(&c.model));
+                if s.is_offline() {
+                    return Err("the online model refused to write this turn".into());
+                }
+                crate::logs::line("[api] the online model refused this turn in its reply; the local model writes it");
+                String::new()
+            }
+            Err((_, e)) => {
+                crate::logs::call(&body, &text, None, ms, true, Some(&e), Some(&c.model));
                 // Online Only: there is no local model to carry on, so the API's reason stands.
                 if s.is_offline() {
-                    return Err(e);
+                    return Err(if refused { "the online model refused to write this turn".into() } else { e });
                 }
-                if !partial.is_empty() {
-                    crate::logs::line("[api] the local model carries on from where the API stopped");
-                    let prompt = body["prompt"].as_str().unwrap_or("").to_string();
-                    body["prompt"] = json!(format!("{prompt}{partial}"));
-                    let left = body["n_predict"].as_u64().unwrap_or(512).saturating_sub((partial.chars().count() / 4) as u64).max(32);
-                    body["n_predict"] = json!(left);
-                } else {
-                    crate::logs::line("[api] the local model takes this call");
-                }
+                if refused { String::new() } else { shown }
             }
+        };
+        if !partial.is_empty() {
+            crate::logs::line("[api] the local model carries on from where the API stopped");
+            let prompt = body["prompt"].as_str().unwrap_or("").to_string();
+            body["prompt"] = json!(format!("{prompt}{partial}"));
+            let left = body["n_predict"].as_u64().unwrap_or(512).saturating_sub((partial.chars().count() / 4) as u64).max(32);
+            body["n_predict"] = json!(left);
+        } else if !refused {
+            crate::logs::line("[api] the local model takes this call");
         }
     }
     if s.is_offline() {
@@ -216,6 +276,7 @@ pub async fn stream(
         Ok(end) => {
             let note = if end.timings.is_none() && how.is_empty() { "\n[cancelled]" } else { how };
             crate::logs::call(&body, &format!("{text}{note}"), end.timings.as_ref(), ms, true, None, None);
+            note_speed(&body, end.timings.as_ref());
         }
         Err(e) => crate::logs::call(&body, &text, None, ms, true, Some(e), None),
     }

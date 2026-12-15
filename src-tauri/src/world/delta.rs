@@ -58,8 +58,12 @@ pub enum Delta {
     Learn { subject: String, id: i64, quote: String },
     /// Someone died.
     Death { who: Who, quote: String },
-    /// Someone came back from death, through an item that can do that.
-    Revive { who: Who, cause_item: i64, quote: String },
+    /// Someone came back from death, through an item that can do that. In a passage the player
+    /// decided, `cause_item` may be left out (0).
+    Revive { who: Who, #[serde(default)] cause_item: i64, quote: String },
+    /// Someone's wounds are healed and they're whole again. Only in a passage the player decided;
+    /// otherwise healing is rest's and treatment's.
+    Heal { who: Who, quote: String },
     /// Coins changed hands between two people here (a reward paid, a bribe taken, a debt
     /// settled). Moves through the ledger, so nobody pays what they don't have.
     Money { #[serde(default)] from: Option<Who>, #[serde(default)] to: Option<Who>, #[serde(default)] amount: i64, #[serde(default)] coin: String, quote: String },
@@ -106,6 +110,7 @@ impl Delta {
             Delta::Learn { subject, id, .. } => format!("learn {subject} #{id}"),
             Delta::Death { who: w, .. } => format!("death {}", who(w)),
             Delta::Revive { who: w, .. } => format!("revive {}", who(w)),
+            Delta::Heal { who: w, .. } => format!("heal {}", who(w)),
             Delta::Money { .. } => "money".into(),
             Delta::Effect { who: w, name, .. } => format!("effect {} {name}", who(w)),
             Delta::Cure { who: w, name, .. } => format!("cure {} {name}", who(w)),
@@ -129,6 +134,7 @@ impl Delta {
             | Delta::Learn { quote, .. }
             | Delta::Death { quote, .. }
             | Delta::Revive { quote, .. }
+            | Delta::Heal { quote, .. }
             | Delta::Money { quote, .. }
             | Delta::Effect { quote, .. }
             | Delta::Cure { quote, .. }
@@ -148,8 +154,10 @@ pub struct Rejection {
 /// The JSON schema the tracker's output is held to for this exact state: every id field is
 /// limited to the ids the tracker was shown, so it can't name a thing that isn't there (the
 /// grammar makes any other id impossible to write). Kinds of change that have nothing to point
-/// at (no exits, nothing carried) are left out entirely.
-pub fn schema_for(view: &TrackerView) -> Value {
+/// at (no exits, nothing carried) are left out entirely. `directed`: the passage was the
+/// player's word (validate_as), so the player character can pay, anyone dead can come back
+/// with or without an item, and someone can be healed.
+pub fn schema_for(view: &TrackerView, directed: bool) -> Value {
     let ids = |v: Vec<i64>| -> Option<Value> { if v.is_empty() { None } else { Some(json!({ "enum": v })) } };
     let people = ids(view.people.iter().map(|p| p.0).collect());
     let exits = ids(view.exits.iter().map(|e| e.0).collect());
@@ -219,9 +227,17 @@ pub fn schema_for(view: &TrackerView) -> Value {
         }
     }
     ops.push(op("death", json!({ "who": who }), &["who"]));
-    if let Some(items) = &carried {
-        // The dead aren't in view, so who comes back is any id; Rust checks it's someone dead.
-        ops.push(op("revive", json!({ "who": { "anyOf": [{ "type": "integer" }, { "const": "player" }] }, "cause_item": items }), &["who", "cause_item"]));
+    // The dead aren't in view, so who comes back is any id; Rust checks it's someone dead.
+    let dead = json!({ "anyOf": [{ "type": "integer" }, { "const": "player" }] });
+    if directed {
+        let mut revive = json!({ "who": dead });
+        if let Some(items) = &carried {
+            revive["cause_item"] = items.clone();
+        }
+        ops.push(op("revive", revive, &["who"]));
+        ops.push(op("heal", json!({ "who": who }), &["who"]));
+    } else if let Some(items) = &carried {
+        ops.push(op("revive", json!({ "who": dead, "cause_item": items }), &["who", "cause_item"]));
     }
     ops.push(op(
         "effect",
@@ -231,11 +247,12 @@ pub fn schema_for(view: &TrackerView) -> Value {
     ops.push(op("cure", json!({ "who": who, "name": { "type": "string", "minLength": 2, "maxLength": 40 } }), &["who", "name"]));
     ops.push(op("eat", json!({ "food": { "type": "boolean" }, "drink": { "type": "boolean" } }), &["food", "drink"]));
     ops.push(op("sleep", json!({}), &[]));
-    // Never from the player character: what they pay goes through their own actions.
+    // Never from the player character: what they pay goes through their own actions, unless the
+    // passage was their word.
     if let Some(p) = &people {
         ops.push(op(
             "money",
-            json!({ "from": p, "to": who, "amount": { "type": "integer", "minimum": 1, "maximum": 100000 }, "coin": { "enum": view.coins } }),
+            json!({ "from": if directed { who.clone() } else { p.clone() }, "to": who, "amount": { "type": "integer", "minimum": 1, "maximum": 100000 }, "coin": { "enum": view.coins } }),
             &["from", "to", "amount", "coin"],
         ));
     }
@@ -446,7 +463,13 @@ impl World {
     }
 
     /// Checks every delta against the current state. Empty means all of them are fine.
-    pub fn validate(&self, deltas: &[Delta], narration: &str) -> Result<Vec<Rejection>> {
+    /// `directed`: a passage the player's own word decided (ai/nudge.rs), with nothing rolled.
+    /// The world follows it, so the limits that guard the referee's calls are lifted for it:
+    /// getting away or someone new arriving while cornered, deaths in a fight, the player's own
+    /// death, coming back to life, the player paying, being cured, wounded or blessed. What keeps
+    /// the world consistent still holds: the quote is in the passage, time goes forward, things
+    /// exist and are where they're said to be, nobody gives or pays what they don't have.
+    pub fn validate_as(&self, deltas: &[Delta], narration: &str, directed: bool) -> Result<Vec<Rejection>> {
         // Padded so a quote only matches whole words ("he left" isn't found in "she left").
         let text = format!(" {} ", normalize(narration));
         let now = self.now()?;
@@ -455,9 +478,11 @@ impl World {
             Some(p) => self.entity_location(p)?,
             None => None,
         };
+        // Cornered by enemies, nothing gets away or arrives by narration alone; the player's word
+        // gets them out.
         let locked = match player_loc {
-            Some(l) => self.danger_lock(l)?,
-            None => false,
+            Some(l) if !directed => self.danger_lock(l)?,
+            _ => false,
         };
         let mut out = Vec::new();
         let mut no = |i: usize, reason: String| out.push(Rejection { index: i, reason });
@@ -605,6 +630,10 @@ impl World {
                 Delta::Death { who, .. } => {
                     let Some(id) = self.resolve(who)? else { no(i, "no such person".into()); continue };
                     // Already dead (the referee settled it this turn) is simply already recorded.
+                    // The player's word settles who dies with no referee to ask.
+                    if directed {
+                        continue;
+                    }
                     if self.alive(id)? && Some(id) == player {
                         let health: i64 = self.db.query_row("SELECT health FROM entities WHERE id = ?1", params![id], |r| r.get(0)).map_err(err)?;
                         let lethal = self.meta("lethal")?.is_some();
@@ -638,10 +667,20 @@ impl World {
                         .map_err(err)?;
                     let magic = |c: &str| c == "magic" || c == "resurrection";
                     match cause {
+                        // The player's word brings them back, whatever the passage credits.
+                        _ if directed => {}
                         // Carried by the player, or lying right there in the scene.
                         Some((cat, owner, loc)) if magic(&cat) && (owner == player || loc == player_loc) => {}
                         Some((cat, ..)) if magic(&cat) => no(i, "it has to be carried by the player, or be right there".into()),
                         _ => no(i, "the dead stay dead unless something in the world can bring them back".into()),
+                    }
+                }
+                Delta::Heal { who, .. } => {
+                    let Some(id) = self.resolve(who)? else { no(i, "no such person".into()); continue };
+                    if !directed {
+                        no(i, "wounds heal through rest and treatment, which the engine settles".into());
+                    } else if !self.alive(id)? {
+                        no(i, "the dead aren't healed; they come back with revive".into());
                     }
                 }
                 Delta::Money { from, to, amount, coin, .. } => {
@@ -659,7 +698,7 @@ impl World {
                         None => no(i, format!("unknown coin: {coin}")),
                         Some(v) if v <= 0 => no(i, "nothing was paid".into()),
                         Some(_) if a == b => no(i, "nobody pays themselves".into()),
-                        Some(_) if Some(a) == player => no(i, "what the player character pays goes through their own actions (give, buy, hire)".into()),
+                        Some(_) if Some(a) == player && !directed => no(i, "what the player character pays goes through their own actions (give, buy, hire)".into()),
                         Some(v) if stated != Some(v) => no(i, "the quote must say how much was paid, as the amount and the coin".into()),
                         Some(_) if Some(b) == player && self.player_paid_this_turn()? => {
                             no(i, "the engine already settled the player character's money this turn (a purchase, a wage, a gift); that is the only payment".into())
@@ -678,10 +717,16 @@ impl World {
                         no(i, "an effect needs a name".into());
                     } else if *hours < 0 || *hours > 720 {
                         no(i, "hours must be 0 to 720".into());
-                    } else if Some(id) == player && super::effects::GRANTED.contains(&kind.as_str()) {
+                    } else if Some(id) == player && super::effects::GRANTED.contains(&kind.as_str()) && !directed {
                         no(i, "blessings and wards on the player come from abilities and items, not narration".into());
-                    } else if kind == "injury" {
+                    } else if kind == "injury" && !directed {
                         no(i, "lasting injuries come from the referee's blows, not narration".into());
+                    } else if kind == "injury" && Some(id) == player {
+                        // Even in the player's own passage, an injury pinned on the player
+                        // character is far likelier the tracker mistaking whose wound it is than
+                        // what the player asked for (lab, 2026-12-15: the foe's wound landed on
+                        // the hero who won without a scratch).
+                        no(i, "the player character's wounds are the engine's; put the injury on the one who was hit, or drop it".into());
                     }
                 }
                 Delta::Cure { who, name, .. } => {
@@ -695,7 +740,7 @@ impl World {
                     let hit = found.iter().find(|f| super::build::simplify(f).contains(&want) || want.split(' ').any(|w| w.len() >= 4 && f.contains(w)));
                     match hit {
                         None => no(i, format!("nothing called {name} affects them")),
-                        Some(f) if Some(id) == player && !f.starts_with("drunk") && self.meta("cured_ok")?.as_deref() != Some("1") => {
+                        Some(f) if Some(id) == player && !directed && !f.starts_with("drunk") && self.meta("cured_ok")?.as_deref() != Some("1") => {
                             no(i, "the player is only cured through treatment or a remedy the referee resolved".into())
                         }
                         _ => {}
@@ -728,10 +773,17 @@ impl World {
         Ok(out)
     }
 
-    /// Validates and, if everything passes, applies the whole batch in one transaction under the
-    /// current turn. Refusals come back with nothing applied.
+    /// An ordinary passage's changes (apply_deltas_as).
+    #[cfg(test)]
     pub fn apply_deltas(&self, deltas: &[Delta], narration: &str) -> Result<std::result::Result<usize, Vec<Rejection>>> {
-        let bad = self.validate(deltas, narration)?;
+        self.apply_deltas_as(deltas, narration, false)
+    }
+
+    /// Validates and, if everything passes, applies the whole batch in one transaction under the
+    /// current turn. Refusals come back with nothing applied. `directed`: the passage was the
+    /// player's word (see validate_as).
+    pub fn apply_deltas_as(&self, deltas: &[Delta], narration: &str, directed: bool) -> Result<std::result::Result<usize, Vec<Rejection>>> {
+        let bad = self.validate_as(deltas, narration, directed)?;
         if !bad.is_empty() {
             return Ok(Err(bad));
         }
@@ -854,10 +906,32 @@ impl World {
                 Delta::Revive { who, cause_item, .. } => {
                     if let Some(id) = self.resolve(who)? {
                         self.db.execute("UPDATE entities SET alive = 1, health = 10 WHERE id = ?1", params![id]).map_err(err)?;
-                        self.db.execute("DELETE FROM items WHERE id = ?1", params![cause_item]).map_err(err)?;
+                        // The magic that did it is spent. Brought back by the player's word, the
+                        // item the passage credits may be anything or nothing, and only magic
+                        // carried by the player or lying right there is used up.
+                        let cause: Option<(String, Option<i64>, Option<i64>)> = self
+                            .db
+                            .query_row(
+                                "SELECT COALESCE(t.category, i.category, ''), i.owner_id, i.location_id FROM items i LEFT JOIN item_types t ON t.id = i.type_id WHERE i.id = ?1",
+                                params![cause_item],
+                                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                            )
+                            .optional()
+                            .map_err(err)?;
+                        if let Some((cat, owner, loc)) = cause
+                            && (cat == "magic" || cat == "resurrection")
+                            && (owner == player || (loc.is_some() && loc == player_loc))
+                        {
+                            self.db.execute("DELETE FROM items WHERE id = ?1", params![cause_item]).map_err(err)?;
+                        }
                         if Some(id) == player {
                             self.db.execute("DELETE FROM meta WHERE key = 'death_turn'", []).map_err(err)?;
                         }
+                    }
+                }
+                Delta::Heal { who, .. } => {
+                    if let Some(id) = self.resolve(who)? {
+                        self.db.execute("UPDATE entities SET health = 100 WHERE id = ?1 AND alive = 1", params![id]).map_err(err)?;
                     }
                 }
                 Delta::Money { from, to, amount, coin, .. } => {
@@ -1088,6 +1162,9 @@ pub fn notice_lines(view: &TrackerView, deltas: &[Delta]) -> Vec<String> {
                 },
                 Delta::Death { who: w, .. } => format!("{} Died", who(w)),
                 Delta::Revive { who: w, .. } => format!("{} Came Back", who(w)),
+                Delta::Heal { who: w, .. } => {
+                    if you(w) { "Wounds Healed".to_string() } else { format!("{} Healed", who(w)) }
+                }
                 Delta::Money { from, to, amount, coin, .. } => {
                     let coins = format!("{amount} {}", title(coin));
                     match (from, to) {
@@ -1479,6 +1556,49 @@ mod tests {
     }
 
     #[test]
+    fn the_players_word_lifts_the_referees_limits_but_not_the_worlds() {
+        let (w, p, mara, ..) = setup();
+        let story = "The blade finds your heart and you die on the cold stone. Mara weeps.";
+        let die = parse(r#"{"changes":[{"op":"death","who":"player","quote":"you die on the cold stone"}]}"#).unwrap();
+        assert!(w.apply_deltas(&die, story).unwrap().is_err(), "healthy and no lethal ruling");
+        assert_eq!(w.apply_deltas_as(&die, story, true).unwrap().unwrap(), 1, "the player said so");
+        assert!(w.fate().unwrap().dead);
+        // Brought back by the player's word, with whatever the passage credits; only magic is spent.
+        let bread: i64 = w
+            .db
+            .query_row("INSERT INTO items (name, category, owner_id, quantity) VALUES ('Bread', 'food', ?1, 1) RETURNING id", params![mara], |r| r.get(0))
+            .unwrap();
+        let back = "You gasp and rise again.";
+        let up = parse(&format!(r#"{{"changes":[{{"op":"revive","who":"player","cause_item":{bread},"quote":"You gasp and rise again"}}]}}"#)).unwrap();
+        assert!(w.apply_deltas(&up, back).unwrap().is_err(), "bread brings nobody back");
+        assert_eq!(w.apply_deltas_as(&up, back, true).unwrap().unwrap(), 1);
+        assert!(!w.fate().unwrap().dead);
+        let kept: i64 = w.db.query_row("SELECT COUNT(*) FROM items WHERE id = ?1", params![bread], |r| r.get(0)).unwrap();
+        assert_eq!(kept, 1, "the bread isn't used up");
+        // Back from the dead with nothing credited at all, and healed whole.
+        w.db.execute("UPDATE entities SET alive = 0, health = 0 WHERE id = ?1", params![p]).unwrap();
+        let up = parse(r#"{"changes":[{"op":"revive","who":"player","quote":"You gasp and rise again"}]}"#).unwrap();
+        assert!(w.apply_deltas(&up, back).unwrap().is_err());
+        assert_eq!(w.apply_deltas_as(&up, back, true).unwrap().unwrap(), 1);
+        let whole = parse(r#"{"changes":[{"op":"heal","who":"player","quote":"You gasp and rise again"}]}"#).unwrap();
+        assert!(w.apply_deltas(&whole, back).unwrap().is_err(), "healing is rest's and treatment's");
+        assert_eq!(w.apply_deltas_as(&whole, back, true).unwrap().unwrap(), 1);
+        let health: i64 = w.db.query_row("SELECT health FROM entities WHERE id = ?1", params![p], |r| r.get(0)).unwrap();
+        assert_eq!(health, 100);
+        // The player can pay in their own passage, but only what they have, and the quote must be there.
+        let story = "You press two silver into Mara's hand.";
+        let pay = parse(&format!(r#"{{"changes":[{{"op":"money","from":"player","to":{mara},"amount":2,"coin":"silver","quote":"You press two silver into Mara's hand"}}]}}"#)).unwrap();
+        assert!(w.apply_deltas(&pay, story).unwrap().is_err());
+        let bad = w.apply_deltas_as(&pay, story, true).unwrap().unwrap_err();
+        assert!(bad[0].reason.contains("only has"), "{bad:?}");
+        w.transfer(crate::world::economy::WORLD_ACCOUNT, w.purse(p).unwrap(), 300, "test").unwrap();
+        assert_eq!(w.apply_deltas_as(&pay, story, true).unwrap().unwrap(), 1);
+        assert_eq!(w.balance(w.purse(mara).unwrap()).unwrap(), 200);
+        let made_up = parse(r#"{"changes":[{"op":"time","minutes":20,"quote":"a dragon appears"}]}"#).unwrap();
+        assert!(w.apply_deltas_as(&made_up, story, true).unwrap().is_err(), "the quote still has to be real");
+    }
+
+    #[test]
     fn sleep_in_the_story_is_a_nights_sleep_and_scenes_take_time() {
         let (w, _, mara, ..) = setup();
         // A scene of talk after a turn the engine moved no clock on: a few minutes pass.
@@ -1555,7 +1675,7 @@ mod tests {
         assert_eq!(v.here.as_ref().unwrap().1, "Hall");
         assert_eq!(v.exits.len(), 1);
         assert_eq!(v.people.len(), 0, "Mara hasn't been noticed yet");
-        assert!(!schema_for(&v)["properties"]["changes"]["items"]["anyOf"].as_array().unwrap().is_empty());
+        assert!(!schema_for(&v, false)["properties"]["changes"]["items"]["anyOf"].as_array().unwrap().is_empty());
     }
 
     #[test]
@@ -1571,9 +1691,17 @@ mod tests {
             items_here: vec![],
             coins: vec!["silver".into()],
         };
-        let s = schema_for(&view);
+        let s = schema_for(&view, false);
         let ops = s["properties"]["changes"]["items"]["anyOf"].as_array().unwrap();
         let find = |name: &str| ops.iter().find(|o| o["properties"]["op"]["const"] == name).cloned();
+        assert!(find("heal").is_none(), "healing is rest's and treatment's");
+        // A passage the player decided: they can pay, anyone can come back, wounds can heal.
+        let d = schema_for(&view, true);
+        let dops = d["properties"]["changes"]["items"]["anyOf"].as_array().unwrap();
+        let dfind = |name: &str| dops.iter().find(|o| o["properties"]["op"]["const"] == name).cloned();
+        assert_eq!(dfind("money").unwrap()["properties"]["from"]["anyOf"][0], json!({ "const": "player" }));
+        assert_eq!(dfind("revive").unwrap()["required"], json!(["op", "quote", "who"]));
+        assert!(dfind("heal").is_some());
         assert_eq!(find("move").unwrap()["properties"]["to"]["enum"], json!([4]));
         assert_eq!(find("move").unwrap()["properties"]["who"]["enum"], json!([11]), "only other people move by the prose");
         assert_eq!(find("lose").unwrap()["properties"]["item_id"]["enum"], json!([40]));
@@ -1589,7 +1717,7 @@ mod tests {
         assert!(find("gain").unwrap()["properties"].get("item_id").is_none(), "nothing lies here to pick up");
         // Nothing carried and nobody here: those kinds of change aren't offered at all.
         let empty = TrackerView { carrying: vec![], people: vec![], exits: vec![], ..view };
-        let s = schema_for(&empty);
+        let s = schema_for(&empty, false);
         let ops = s["properties"]["changes"]["items"]["anyOf"].as_array().unwrap();
         for gone in ["move", "lose", "give", "attitude", "revive"] {
             assert!(!ops.iter().any(|o| o["properties"]["op"]["const"] == gone), "{gone} offered with nothing to point at");

@@ -1,4 +1,4 @@
-import { Download, FolderOpen, LoaderCircle, RefreshCw, RotateCcw } from "lucide-react";
+import { Download, FolderOpen, LoaderCircle, RefreshCw, RotateCcw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/common/Button";
 import { Input, Toggle } from "@/components/common/Field";
@@ -15,8 +15,10 @@ import {
   SAMPLER_DEFAULTS,
   apiStatus,
   checkApi,
+  forgetPhrase,
   getApi,
   getLocal,
+  getPhrases,
   resolveThinking,
   setApi,
   setLocal,
@@ -244,6 +246,7 @@ function LocalTuning({ color }: { color: string }) {
           <TagInput value={config.bannedWords} color={color} onChange={(bannedWords) => set({ bannedWords: bannedWords.map((w) => w.toLowerCase()) })} />
         </div>
       </Row>
+      <LearnedPhrases color={color} />
       <Reveal label="Sampler">
         {LOCAL_SAMPLERS.map((p) => (
           <SliderRow key={p.key} label={p.label} value={config[p.key]} min={p.min} max={p.max} step={p.step} color={color} onChange={(v) => set({ [p.key]: v })} />
@@ -255,6 +258,49 @@ function LocalTuning({ color }: { color: string }) {
         </Row>
       </Reveal>
     </>
+  );
+}
+
+/** Phrases learned from rerolls and edits. They can only be taken off: one taken off is never
+ *  learned again. */
+function LearnedPhrases({ color }: { color: string }) {
+  const [phrases, setPhrases] = useState<string[] | null>(null);
+  useEffect(() => {
+    void getPhrases().then(setPhrases);
+  }, []);
+  if (!phrases) return null;
+  const forget = (p: string) => {
+    setPhrases(phrases.filter((x) => x !== p));
+    void forgetPhrase(p)
+      .then(setPhrases)
+      .catch(() => void getPhrases().then(setPhrases));
+  };
+  return (
+    <Row label="Learned Phrases">
+      {phrases.length === 0 ? (
+        <Value>None Yet</Value>
+      ) : (
+        <div className="flex w-full max-w-md flex-wrap justify-end gap-1.5">
+          {phrases.map((p) => (
+            <span
+              key={p}
+              className="flex h-7 items-center gap-1 rounded-xl pr-1 pl-2.5 font-display text-[13px] font-medium"
+              style={{ color, background: `color-mix(in oklch, ${color} 14%, transparent)` }}
+            >
+              {p}
+              <button
+                type="button"
+                aria-label={`Forget ${p}`}
+                onClick={() => forget(p)}
+                className="grid size-5 place-items-center rounded-lg opacity-70 outline-none transition-opacity hover:opacity-100"
+              >
+                <X className="size-3.5" strokeWidth={2.4} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+    </Row>
   );
 }
 

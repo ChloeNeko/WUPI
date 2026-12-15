@@ -20,6 +20,10 @@ pub struct Note {
     /// Memory passages this note brought back, as "turn/kind".
     #[serde(default)]
     pub memories: Vec<String>,
+    /// The turn was the player's word (a nudge that overrules, nudge.rs): nothing was rolled, and
+    /// the tracker records its reply with the referee's limits lifted.
+    #[serde(default)]
+    pub directed: bool,
 }
 
 /// What the hybrid searches found for a turn, already judged relevant (see ai::recall_for).
@@ -68,9 +72,29 @@ pub struct StoryState {
     pub recap_key: String,
     #[serde(default)]
     pub recap_text: String,
+    /// The narrator's recent replies, rerolled away or not, for learning which phrases the
+    /// player keeps rejecting (phrases.rs).
+    #[serde(default)]
+    pub generated: Vec<super::phrases::Generated>,
+    /// What the Prompter made of the player's nudges, by their words (nudge::key), newest last.
+    #[serde(default)]
+    pub nudges: Vec<(String, super::nudge::Reading)>,
 }
 
 impl StoryState {
+    /// A nudge already read.
+    pub fn reading(&self, key: &str) -> Option<super::nudge::Reading> {
+        self.nudges.iter().find(|(k, _)| k == key).map(|(_, r)| r.clone())
+    }
+
+    /// Keeps a nudge's reading, and only the most recent few dozen.
+    pub fn keep_reading(&mut self, key: &str, r: super::nudge::Reading) {
+        self.nudges.retain(|(k, _)| k != key);
+        self.nudges.push((key.to_string(), r));
+        let over = self.nudges.len().saturating_sub(super::nudge::CACHED);
+        self.nudges.drain(..over);
+    }
+
     /// Keeps a choice, and only the most recent few dozen.
     pub fn keep_choice(&mut self, text: &str, pinned: crate::world::resolve::PinnedIntent) {
         self.choice_seq += 1;
@@ -267,9 +291,18 @@ pub fn make_note(s: &StoryIn, state: &StoryState, start: usize, last: usize, fou
         note.text += &format!("<memory when=\"{}\"{place}>\n{}\n</memory>\n", compose::attr(&m.when), compose::clean(&m.text));
         note.memories.push(m.key.clone());
     }
+    // A habit showing across the narrator's last replies: one line of craft (radar.rs), and none
+    // for a few turns after one went out.
+    let given_lately = s.history[..last].iter().rev().filter(|m| m.role == "player").take(CRAFT_EVERY).any(|m| note_text(m, state).contains("<craft>"));
+    if let Some(line) = super::radar::line(s, &s.history[..last], given_lately) {
+        note.text += &format!("<craft>{line}</craft>\n");
+    }
     note.text = note.text.trim_end().to_string();
     note
 }
+
+/// Turns between two craft lines.
+const CRAFT_EVERY: usize = 3;
 
 /// The GM note that rides with a player turn. A turn whose words were edited after it was
 /// resolved keeps the note it was resolved with: the world still stands as that note says, and
@@ -315,7 +348,7 @@ mod tests {
     #[test]
     fn an_edited_older_turn_keeps_the_note_it_was_resolved_with() {
         use super::{note_key, render, MessageIn, Note, StoryState};
-        let msg = |text: &str| MessageIn { id: "p1".into(), role: "player".into(), text: text.into(), afterword: false, epilogue: false, finale: false, opening: false };
+        let msg = |text: &str| MessageIn { id: "p1".into(), role: "player".into(), text: text.into(), afterword: false, epilogue: false, finale: false, opening: false, nudge: String::new() };
         let mut state = StoryState::default();
         let said = msg("I buy the bread.");
         state.notes.insert(note_key(&said), Note { text: "<outcome>Wren buys the bread.</outcome>".into(), ..Default::default() });

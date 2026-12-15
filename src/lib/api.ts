@@ -171,3 +171,16 @@ export async function getLocal(): Promise<LocalConfig | null> {
 export async function setLocal(config: LocalConfig): Promise<void> {
   if (isTauri()) await invoke("ai_local_set", { config });
 }
+
+/* Phrases learned from the player's rerolls and edits (src-tauri/src/ai/phrases.rs). The local
+   narrator is steered past them like banned words. */
+
+export async function getPhrases(): Promise<string[] | null> {
+  if (!isTauri()) return null;
+  return invoke<string[]>("ai_phrases_get").catch(() => null);
+}
+
+/** Takes a phrase off the list for good. Returns the list as it is now. */
+export async function forgetPhrase(phrase: string): Promise<string[]> {
+  return invoke<string[]>("ai_phrases_forget", { phrase });
+}

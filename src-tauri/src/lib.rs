@@ -120,6 +120,7 @@ fn ai_for(app: &AppHandle) -> Result<std::sync::Arc<ai::Ai>, String> {
     let _ = std::fs::create_dir_all(&data);
     ai::api::init(&data);
     ai::local::init(&data);
+    ai::phrases::init(&data);
     let paths = if s.online_only() {
         Ok(ai::engine::Paths::online(data))
     } else {
@@ -234,6 +235,9 @@ pub fn run() {
             ai::ai_api_check,
             ai::ai_local_get,
             ai::ai_local_set,
+            ai::ai_phrases_get,
+            ai::ai_phrases_forget,
+            ai::ai_nudge_read,
             ai::ai_memory_reset,
             ai::ai_narrate,
             ai::ai_prewarm,
