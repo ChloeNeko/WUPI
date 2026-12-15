@@ -8,8 +8,9 @@
  *   bun release --notes "Faster stories and a new sky."
  *
  * It sets the version everywhere, builds the signed 64 bit installer, publishes WupiSetup.exe and
- * latest.json as a GitHub release on ChloeNeko/WUPI, and commits and tags the version locally.
- * Every installed WUPI finds the update the next time it starts. The source is never pushed.
+ * latest.json as a GitHub release on ChloeNeko/WUPI, commits and tags the version, and pushes main
+ * and the tag, so the source on GitHub always matches the release. Every installed WUPI finds the
+ * update the next time it starts.
  *
  * Needs the GitHub CLI signed in once (winget install GitHub.cli, then gh auth login) and the
  * signing key at %USERPROFILE%\.tauri\wupi.key.
@@ -134,12 +135,20 @@ if (publish) {
   }
 }
 
-// The version change, kept in the local history only. Its message is one invisible character
-// (a zero width space), so GitHub shows nothing at all beside the files; an empty one shows
-// "No commit message".
+// The version change. Its message is one invisible character (a zero width space), so GitHub
+// shows nothing at all beside the files; an empty one shows "No commit message".
 run("git", ["add", "src-tauri/tauri.conf.json", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock", "package.json"], { quiet: true });
 run("git", ["commit", "-m", "​"], { quiet: true });
-run("git", ["tag", tag], { quiet: true });
+run("git", ["tag", "-f", tag], { quiet: true });
+
+// The source goes up with it, so GitHub always has what was released. Publishing made the tag on
+// GitHub at whatever main was there, so it's moved to this commit.
+if (publish) {
+  step("Pushing the source to GitHub");
+  const pushed = run("git", ["push", "origin", "main"], { quiet: true });
+  const tagged = run("git", ["push", "--force", "origin", tag], { quiet: true });
+  if (!pushed.ok || !tagged.ok) console.error(`\n  ${red("The release is out, but the source didn't push:")}\n${pushed.out}${tagged.out}`);
+}
 
 console.log(
   publish
