@@ -1484,6 +1484,9 @@ impl Ai {
         let Some(dest) = dest else {
             return Ok((vec![format!("{player_name} wants to go to {}, but there's no such place they know of.", to_name.trim())], false));
         };
+        if calm {
+            eprintln!("[ai] a calm journey to {} (the player's word): nothing is met on the road", to_name.trim());
+        }
         let out = {
             let mut w = lock(&world);
             w.set_turn(turn, "")?;
@@ -1864,7 +1867,13 @@ impl Ai {
                             w.spread_news()?;
                         }
                         if sys.performer && !aims.is_empty() {
-                            people_routed = w.set_aims(&aims)? == aims.len();
+                            let n = w.set_aims(&aims)?;
+                            people_routed = n == aims.len();
+                            eprintln!(
+                                "[ai] the nudge set {n} of {} mind(s): {}",
+                                aims.len(),
+                                aims.iter().map(|(id, intent, feeling)| format!("#{id} {feeling}, {intent:?}")).collect::<Vec<_>>().join("; ")
+                            );
                         }
                         let people = if sys.performer { w.people_note(l, p, &player_name)? } else { None };
                         let rumor = if sys.rumors { w.rumor_note(l, p, &player_name)? } else { None };
@@ -1993,6 +2002,9 @@ impl Ai {
         let directed = s.history.len().checked_sub(2).and_then(|i| s.history.get(i)).filter(|m| m.role == "player" && !m.afterword).is_some_and(|m| {
             lock(&self.stories).get(&s.chat_id).notes.get(&note_key(m)).is_some_and(|n| n.directed)
         });
+        if directed {
+            eprintln!("[ai] tracker: this reply answers the player's word, so the referee's limits are lifted");
+        }
         let world = self.world(&s.chat_id)?;
         let (seen, view, schema) = {
             let w = lock(&world);
@@ -2690,6 +2702,9 @@ impl Ai {
                 if !m.nudge.trim().is_empty() {
                     crate::logs::block("[chat] NUDGE", &m.nudge);
                 }
+                if !story.kept.is_empty() {
+                    crate::logs::block("[chat] KEPT NUDGES", &story.kept.join("\n"));
+                }
             }
             let (outcome, query) = if open == Open::Reply {
                 let (resolved, query) = tokio::join!(self.resolve_turn(story), self.turn_query(story));
@@ -2813,6 +2828,12 @@ pub fn ai_api_get() -> api::ApiConfig {
 /// Settings > AI: saves the settings and checks the connection again.
 #[tauri::command]
 pub fn ai_api_set(config: api::ApiConfig) -> Result<(), String> {
+    // Everything but the key.
+    let mut shown = serde_json::to_value(&config).unwrap_or_default();
+    if let Some(k) = shown.get_mut("key") {
+        *k = json!(if config.key.is_empty() { "(none)" } else { "(set)" });
+    }
+    crate::logs::line(&format!("[settings] online model: {shown}"));
     api::set_config(config)
 }
 
@@ -2871,6 +2892,7 @@ pub async fn ai_nudge_read(ai: State<'_, AiState>, story: StoryIn, text: String)
 /// Settings > AI: saves them; the next reply uses them.
 #[tauri::command]
 pub fn ai_local_set(config: local::LocalConfig) -> Result<(), String> {
+    crate::logs::line(&format!("[settings] local narrator: {}", serde_json::to_string(&config).unwrap_or_default()));
     local::set_config(config)
 }
 

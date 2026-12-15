@@ -42,6 +42,7 @@ import { KIND_BY_ID, PLAYER_META, type Card, type PlayerCard } from "@/lib/cards
 import { MAX_KEPT_NUDGES, messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/chats";
 import { smartQuotes, snapToWords, toParagraphs, type Mark } from "@/lib/chatText";
 import { useLibrary } from "@/lib/library";
+import { log } from "@/lib/log";
 import {
   devKill,
   epilogue,
@@ -96,6 +97,14 @@ function smallEdit(a: string, b: string) {
   const d = row[b.length];
   return d <= Math.min(20, Math.max(3, Math.round(Math.max(a.length, b.length) / 12)));
 }
+
+/* What the player does on the play screen, in the session log beside what the engine did
+   about it, so a session can be read back step by step. */
+const quote = (t: string, max = 200) => {
+  const one = t.replace(/\s+/g, " ").trim();
+  return `"${one.length > max ? `${one.slice(0, max)}...` : one}"`;
+};
+const act = (what: string) => log("info", `[player] ${what}`);
 
 function lastIndexWhere<T>(list: T[], test: (x: T) => boolean) {
   for (let i = list.length - 1; i >= 0; i--) if (test(list[i])) return i;
@@ -206,6 +215,10 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const [fate, setFate] = useState<Fate | null>(null);
   /* Something failed three times in a row: an error card with a retry. */
   const [failure, setFailure] = useState<{ title: string; retry: () => void } | null>(null);
+  const failed = failure?.title;
+  useEffect(() => {
+    if (failed) log("warn", `[screen] error card shown: ${failed}`);
+  }, [failed]);
   const [choicesNonce, setChoicesNonce] = useState(0);
   const [lifeMenu, setLifeMenu] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -504,12 +517,14 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const undoChanges = async () => {
     if (!notice || notice.state !== "shown" || busy) return;
     const n = notice;
+    act(`undid what the engine read from reply ${n.reply}: ${n.lines.join("; ")}`);
     setNotice({ ...n, state: "undoing" });
     try {
       const f = await untrack(chatId, n.reply);
       if (f) setFate(f);
       setNotice((x) => (x?.reply === n.reply ? { ...n, state: "undone" } : x));
-    } catch {
+    } catch (e) {
+      log("warn", `[player] the undo came too late: ${String(e)}`);
       setNotice((x) => (x?.reply === n.reply ? { ...n, state: "late" } : x));
     }
   };
@@ -653,6 +668,8 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     // typed so far (a half-typed "I'll take the deal. I" once went out on its own).
     const text = smartQuotes((mimicRef.current !== null && mimicFull.current ? mimicFull.current : draft).trim());
     const flags = ended ? { afterword: true } : {};
+    const chosen = picked >= 0 && choices.list[picked] !== undefined ? (smartQuotes(choices.list[picked].trim()) === text ? ", a choice sent as it was" : ", a choice edited first") : "";
+    act(text ? `sent ${quote(text, 400)}${chosen}${ended ? ", after the epilogue" : ""}` : "sent with an empty box: the moment carries on");
     let history = messages;
     if (text) {
       // Nudges waiting for this message go with it, and stay with it through rerolls.
@@ -681,10 +698,12 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const addNudge = (raw: string) => {
     const text = smartQuotes(raw.trim());
     if (!text) return;
+    act(`nudged ${quote(text, 400)}`);
     setChat((c) => ({ ...c, nudges: [...(c.nudges ?? []).filter((t) => t !== text), text] }));
     void readNudge(ctxFor(latest.current.messages), text)
       .then((r) => {
         if (!r?.keep) return;
+        act(`that nudge is kept from now on: ${quote(text)}`);
         setChat((c) => {
           const nudges = (c.nudges ?? []).filter((t) => t !== text);
           const kept = [...(c.kept ?? []).filter((t) => t !== text), text].slice(-MAX_KEPT_NUDGES);
@@ -692,21 +711,26 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
         });
       })
       // Not read now: the turn reads it when it goes out.
-      .catch(() => {});
+      .catch((e) => log("warn", `[player] the nudge wasn't read yet, the turn will read it: ${String(e)}`));
   };
-  const dropNudge = (i: number) =>
+  const dropNudge = (i: number) => {
+    act(`removed a waiting nudge: ${quote(latest.current.nudges?.[i] ?? "")}`);
     setChat((c) => {
       const nudges = (c.nudges ?? []).filter((_, j) => j !== i);
       return { ...c, nudges: nudges.length ? nudges : undefined };
     });
-  const dropKept = (i: number) =>
+  };
+  const dropKept = (i: number) => {
+    act(`cleared a kept nudge: ${quote(latest.current.kept?.[i] ?? "")}`);
     setChat((c) => {
       const kept = (c.kept ?? []).filter((_, j) => j !== i);
       return { ...c, kept: kept.length ? kept : undefined };
     });
+  };
 
   const reroll = () => {
     if (busy || !last || last.role !== "narrator" || last.intro) return;
+    act(`rerolled the newest reply (${last.id}), now version ${last.versions.length + 1}`);
     const history = messages.slice(0, -1);
     setChat((c) => ({
       ...c,
@@ -722,6 +746,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   /* Cycling versions of the newest message swaps the world to that version's state too. */
   const setVersion = (id: string, j: number) => {
     if (busy) return;
+    act(`showed version ${j + 1} of ${messages.find((m) => m.id === id)?.versions.length ?? "?"} of message ${id}`);
     const next = messages.map((m) => (m.id === id ? { ...m, current: j } : m));
     setChat((c) => ({ ...c, messages: next }));
     clearTransient();
@@ -742,6 +767,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     while (i > 0 && messages[i].role !== "player") i--;
     if (i < 0 || messages[i].intro || messages[i].role !== "player") return;
     const text = messageText(messages[i]);
+    act(`Try Again: rewound to before ${messages[i].id}, ${quote(text)} back in the box`);
     setFate(null);
     cutFrom(i);
     // The move goes back in the box to change, after the cut has rendered, with the box ready.
@@ -755,6 +781,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   /* Give Up: the narrator writes what happens after the player's death. */
   const giveUp = () => {
     if (busy || running.current) return;
+    act("Give Up: the epilogue is written");
     stopMimic();
     clearTransient();
     void runNarrator(messages, { id: crypto.randomUUID(), fresh: true }, { job: "epilogue", flags: { epilogue: true }, onFail: giveUp });
@@ -763,10 +790,12 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const keepPlaying = () => {
     if (!ending) return;
     const name = ending.name;
+    act(`kept playing past the ending "${name}"`);
     setChat((c) => ({ ...c, endingSeen: name }));
   };
   const closeStory = () => {
     if (busy || running.current) return;
+    act(`closed the story at its ending${ending ? ` "${ending.name}"` : ""}: the finale is written`);
     stopMimic();
     clearTransient();
     void runNarrator(messages, { id: crypto.randomUUID(), fresh: true }, { job: "epilogue", flags: { epilogue: true, finale: true }, onFail: closeStory });
@@ -777,6 +806,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const newLifeName = (p: PlayerCard | null) => p?.name.trim() || prefs.callName.trim() || "Traveler";
   const startNewLife = async (p: PlayerCard | null) => {
     if (busy || running.current) return;
+    act(`New Life as ${newLifeName(p)}`);
     setLifeMenu(false);
     stopMimic();
     clearTransient();
@@ -848,6 +878,8 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   };
   /* The words change and what happened stays: the turn keeps the outcome it was resolved with. */
   const keepWording = (id: string, text: string) => {
+    const was = messages.find((m) => m.id === id);
+    act(`edited message ${id} (${was?.role ?? "?"}), keeping what happened: ${quote(was ? messageText(was) : "")} became ${quote(text)}`);
     const next = messages.map((m) => (m.id === id ? withText(m, text) : m));
     setChat((c) => ({ ...c, messages: next }));
     // The story changed without the narrator writing, so the backend hears about it now:
@@ -866,6 +898,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     if (busy || running.current) return;
     const m = messages[i];
     if (!m) return;
+    act(`Replay From Here on ${m.id}: ${messages.length - i - 1} later message(s) removed, ${quote(messageText(m))} became ${quote(text)}`);
     const next = [...messages.slice(0, i), withText(m, text)];
     setChat((c) => ({ ...c, messages: next }));
     saveChat({ ...latest.current, messages: next });
@@ -893,6 +926,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   /* Deleting the newest message takes a second click. Anything older asks first, then takes everything below too. */
   const cutFrom = (i: number) => {
     stopMimic();
+    act(`deleted ${messages.length - i} message(s) from ${messages[i]?.id ?? "?"} on`);
     const next = messages.slice(0, i);
     setChat((c) => ({ ...c, messages: next }));
     resync(next);
@@ -952,6 +986,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     setSel({ ...s, busy: true });
     const full = messageText(messages[idx]);
     const selected = full.slice(s.start, s.end);
+    act(`highlighted ${quote(selected)} in ${s.id} to rewrite${s.note.trim() ? `, asking ${quote(s.note)}` : ""}`);
     let rep = selected;
     try {
       rep = smartQuotes(
@@ -969,6 +1004,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     // of words that aren't there anymore, so it's dropped rather than pasted over them.
     const now = latest.current.messages.find((x) => x.id === s.id);
     if (!now || messageText(now) !== full) return setSel(null);
+    log("info", `[player] the rewrite came back: ${quote(rep, 400)}`);
     const out = full.slice(0, s.start) + rep + full.slice(s.end);
     const next = latest.current.messages.map((x) => (x.id === s.id ? withText(x, out) : x));
     setChat((c) => ({ ...c, messages: next }));
@@ -983,6 +1019,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   /* Choices drawer: opened and closed per story, and remembered with it. */
   const setDrawer = (open: boolean) => {
     if (open === !!latest.current.choicesOpen) return;
+    act(`${open ? "opened" : "closed"} the choices drawer`);
     if (!open) {
       stopMimic();
       setPicked(-1);
@@ -1004,6 +1041,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   }, []);
   const pick = (i: number) => {
     if (busy || choices.status !== "ready") return;
+    act(`picked choice ${i + 1} of ${choices.list.length}: ${quote(choices.list[i] ?? "")}`);
     setPicked(i);
     mimic(choices.list[i]);
   };

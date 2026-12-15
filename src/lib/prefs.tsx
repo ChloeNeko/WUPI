@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { log } from "@/lib/log";
 
 export const PRONOUNS = ["He/Him", "She/Her", "They/Them"] as const;
 
@@ -326,6 +327,28 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
     root.style.setProperty("--speech", colorOf(DIALOGUES, prefs.dialogue));
     root.style.setProperty("--asterisk", colorOf(ASTERISKS, prefs.asterisk));
     root.dataset.bg = prefs.background;
+  }, [prefs, read]);
+
+  // Every Settings change in the session log, once typing settles, as what changed from what.
+  const logged = useRef<Prefs | null>(null);
+  useEffect(() => {
+    if (!read) return;
+    if (!logged.current) {
+      logged.current = prefs;
+      return;
+    }
+    const t = window.setTimeout(() => {
+      const was = logged.current;
+      if (!was) return;
+      const show = (v: unknown) => {
+        const s = typeof v === "string" ? v : JSON.stringify(v);
+        return s.length > 160 ? `${s.slice(0, 160)}...` : s;
+      };
+      const changed = (Object.keys(prefs) as (keyof Prefs)[]).filter((k) => JSON.stringify(prefs[k]) !== JSON.stringify(was[k]));
+      if (changed.length) log("info", `[settings] ${changed.map((k) => `${String(k)}: ${show(was[k])} -> ${show(prefs[k])}`).join("; ")}`);
+      logged.current = prefs;
+    }, 1200);
+    return () => window.clearTimeout(t);
   }, [prefs, read]);
 
   const setPrefs = (patch: Partial<Prefs>) => setState((p) => ({ ...p, ...patch }));
