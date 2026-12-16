@@ -5,7 +5,7 @@
  *   bun release --minor         0.1.0 -> 0.2.0
  *   bun release --major         0.1.0 -> 1.0.0
  *   bun release --no-release    bump and build, but don't publish (the files stay in the bundle folder)
- *   bun release --notes "Faster stories and a new sky."
+ *   bun release --notes "Faster stories and a new sky."   (left out, the release has no description)
  *
  * It sets the version everywhere, builds the signed 64 bit installer, publishes WupiSetup.exe and
  * latest.json as a GitHub release on ChloeNeko/WUPI, commits and tags the version, and pushes main
@@ -73,7 +73,8 @@ else if (flag("--minor")) [minor, patch] = [minor + 1, 0];
 else patch += 1;
 const version = `${major}.${minor}.${patch}`;
 const tag = `v${version}`;
-const notes = notesAt >= 0 && args[notesAt + 1] ? args[notesAt + 1] : `WUPI ${version}`;
+// Releases go out with no description unless one is given.
+const notes = notesAt >= 0 && args[notesAt + 1] ? args[notesAt + 1] : "";
 
 // Checks, before anything changes.
 if (!existsSync(KEY)) fail(`The signing key isn't at ${KEY}`);
