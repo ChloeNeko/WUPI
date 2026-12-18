@@ -224,7 +224,47 @@ fn threads() -> u32 {
     (n / 2).clamp(4, 8)
 }
 
-fn narrator_args(p: &Paths, port: u16) -> Vec<String> {
+/// The first llama.cpp build with `--moe-cache-fit` (and Qwen 4).
+pub const MOE_FIT_BUILD: u32 = 13435;
+
+/// The build number of a llama-server.exe (`--version` prints "build 13435"), when it says.
+fn build_of(exe: &Path) -> Option<u32> {
+    let mut cmd = Command::new(exe);
+    cmd.arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().ok()?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let at = text.find("build ")? + "build ".len();
+    text[at..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
+}
+
+/// How the narrator server runs on this model and engine.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Plan {
+    /// A mixture of experts on an engine with the MoE cache: every expert starts in RAM (-cmoe)
+    /// and llama.cpp keeps the busiest ones on the GPU, picking the cache size, threads and load
+    /// mode for this PC by itself (--moe-cache-fit).
+    pub moe_fit: bool,
+    /// Multi-token prediction from the model's own MTP head: a few tokens drafted per step and
+    /// checked at once. A model without one fails to load with it, and is started again without.
+    pub mtp: bool,
+}
+
+impl Plan {
+    pub fn for_model(meta: &super::gguf::Meta, build: Option<u32>) -> Plan {
+        let new_engine = build.is_some_and(|b| b >= MOE_FIT_BUILD);
+        Plan { moe_fit: new_engine && meta.moe(), mtp: new_engine && meta.family() == super::gguf::Family::Qwen }
+    }
+}
+
+fn narrator_args(p: &Paths, port: u16, plan: Plan) -> Vec<String> {
     let mut a: Vec<String> = vec![
         "-m".into(),
         p.narrator_model.display().to_string(),
@@ -274,6 +314,19 @@ fn narrator_args(p: &Paths, port: u16) -> Vec<String> {
         a.extend(["--lora".into(), l.display().to_string(), "--lora-init-without-apply".into()]);
     }
     // Layers and MoE experts are placed by llama.cpp's --fit (on by default), so this adapts to any GPU.
+    if plan.moe_fit {
+        // The MoE cache picks the threads and load mode itself; the big batches stay, since
+        // every job reads a long prompt (they halve prompt reading for the cost of ~0.6 GB).
+        // A wider margin than fit's default 1 GB leaves more for the cache.
+        let i = a.iter().position(|x| x == "--load-mode").expect("load mode is always set");
+        a.drain(i..i + 2);
+        let i = a.iter().position(|x| x == "-t").expect("threads are always set");
+        a.drain(i..i + 2);
+        a.extend(["-cmoe".into(), "--moe-cache-fit".into(), "-fitt".into(), "512".into()]);
+    }
+    if plan.mtp {
+        a.extend(["--spec-type".into(), "draft-mtp".into(), "--spec-draft-n-max".into(), "3".into()]);
+    }
     if std::env::var("WUPI_LLAMA_VERBOSE").is_ok() {
         a.extend(["-lv".into(), "4".into()]);
     }
@@ -416,6 +469,18 @@ fn drop_lora(args: &mut Vec<String>) -> bool {
     true
 }
 
+/// Takes multi-token prediction out of a server's arguments. True when it was there.
+fn drop_spec(args: &mut Vec<String>) -> bool {
+    let mut found = false;
+    for flag in ["--spec-type", "--spec-draft-n-max"] {
+        if let Some(i) = args.iter().position(|a| a == flag) {
+            args.drain(i..(i + 2).min(args.len()));
+            found = true;
+        }
+    }
+    found
+}
+
 /// Starts a server and watches it. If it crashes (a GPU hiccup, a driver reset), it's restarted
 /// automatically, a few times, with requests waiting until it's back.
 fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result<Server, String> {
@@ -470,7 +535,11 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result
                     // Backs off: crashes like this tend to come in bursts while the GPU is busy.
                     tokio::time::sleep(Duration::from_secs([3, 10, 25][(restarts - 1) as usize])).await;
                 }
-                if never_up && drop_lora(&mut args) {
+                // Died before it ever answered: multi-token prediction goes first (a model with
+                // no MTP head can't load with it), then the adapter.
+                if never_up && drop_spec(&mut args) {
+                    eprintln!("[ai] {name} crashed with multi-token prediction on; starting it without");
+                } else if never_up && drop_lora(&mut args) {
                     INTERPRETER_LORA.store(false, Ordering::SeqCst);
                     eprintln!("[ai] {name} crashed with the interpreter's adapter loaded; starting it without the adapter");
                 }
@@ -504,17 +573,61 @@ pub struct Engine {
     pub embedder: Server,
 }
 
+/// The stories' saved caches (`<story>.bin`) belong to the model that made them. Cache\model.txt
+/// says which that was; started on another, they go, so none is ever read by the wrong model.
+/// With no note yet (an older WUPI), the caches are kept and the note written.
+fn forget_other_models_caches(p: &Paths) {
+    let dir = p.kv_dir();
+    let meta = fs::metadata(&p.narrator_model).ok();
+    let mtime = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    let this = format!("{}\n{}\n{mtime}", p.narrator_model.display(), meta.map(|m| m.len()).unwrap_or(0));
+    let note = dir.join("model.txt");
+    if let Ok(before) = fs::read_to_string(&note) && before != this {
+        let mut gone = 0;
+        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let f = e.path();
+            if f.is_file() && f.extension().is_some_and(|x| x.eq_ignore_ascii_case("bin")) && fs::remove_file(&f).is_ok() {
+                gone += 1;
+            }
+        }
+        crate::logs::line(&format!("[ai] another local model: {gone} story cache{} from the one before cleared", if gone == 1 { "" } else { "s" }));
+    }
+    let _ = fs::write(&note, this);
+}
+
 impl Engine {
     pub fn start(p: &Paths) -> Result<Engine, String> {
         for d in [p.kv_dir(), p.saves_dir()] {
             fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
+        forget_other_models_caches(p);
         let np = free_port()?;
+        // Which format the model reads and whether it's a mixture of experts, from its file.
+        let meta = super::gguf::read_meta(&p.narrator_model).unwrap_or_default();
+        let family = meta.family();
+        super::format::set(family);
+        let build = build_of(&p.server_exe);
+        let plan = Plan::for_model(&meta, build);
+        crate::logs::line(&format!(
+            "[ai] local model: {} ({}), {} experts; engine build {}; MoE cache {}, multi-token prediction {}",
+            meta.arch,
+            if family == super::gguf::Family::Qwen { "ChatML" } else { "Gemma format" },
+            meta.experts,
+            build.map(|b| b.to_string()).unwrap_or_else(|| "unknown".into()),
+            if plan.moe_fit { "on" } else { "off" },
+            if plan.mtp { "on" } else { "off" },
+        ));
+        // The interpreter's adapter was trained on Gemma: another model can't load it.
+        let mut p = p.clone();
+        if family != super::gguf::Family::Gemma {
+            p.interpreter_lora = None;
+        }
+        let p = &p;
         INTERPRETER_LORA.store(p.interpreter_lora.is_some(), Ordering::SeqCst);
         if let Some(l) = &p.interpreter_lora {
             eprintln!("[ai] the interpreter's adapter is loaded: {}", l.display());
         }
-        let narrator = spawn("narrator", &p.server_exe, narrator_args(p, np), np)?;
+        let narrator = spawn("narrator", &p.server_exe, narrator_args(p, np, plan), np)?;
         let ep = free_port()?;
         let embedder = spawn("embedder", &p.server_exe, embed_args(p, ep), ep)?;
         Ok(Engine { narrator, embedder })
@@ -547,5 +660,31 @@ mod lora_tests {
         assert!(drop_lora(&mut a));
         assert_eq!(a, ["-m", "model.gguf", "-t", "8"]);
         assert!(!drop_lora(&mut a), "nothing left to take out");
+    }
+
+    #[test]
+    fn multi_token_prediction_comes_out_of_the_arguments_cleanly() {
+        let mut a: Vec<String> = ["-m", "m.gguf", "--spec-type", "draft-mtp", "--spec-draft-n-max", "3", "-fa", "on"].iter().map(|s| s.to_string()).collect();
+        assert!(drop_spec(&mut a));
+        assert_eq!(a, ["-m", "m.gguf", "-fa", "on"]);
+        assert!(!drop_spec(&mut a));
+    }
+
+    #[test]
+    fn the_moe_cache_needs_a_new_engine_and_experts() {
+        use super::super::gguf::Meta;
+        let qwen = Meta { arch: "qwen4exp".into(), experts: 256 };
+        let dense = Meta { arch: "gemma4".into(), experts: 0 };
+        let p = Plan::for_model(&qwen, Some(13435));
+        assert!(p.moe_fit && p.mtp);
+        let old = Plan::for_model(&qwen, Some(12024));
+        assert!(!old.moe_fit && !old.mtp, "an older engine doesn't know the flags");
+        let d = Plan::for_model(&dense, Some(13435));
+        assert!(!d.moe_fit && !d.mtp);
+        let paths = Paths { server_exe: "s.exe".into(), narrator_model: "m.gguf".into(), embed_model: "e.gguf".into(), interpreter_lora: None, data: "D".into() };
+        let args = narrator_args(&paths, 1, p);
+        assert!(args.iter().any(|x| x == "--moe-cache-fit") && args.iter().any(|x| x == "-cmoe"));
+        assert!(!args.iter().any(|x| x == "-t" || x == "--load-mode"), "the MoE cache picks those");
+        assert!(args.windows(2).any(|w| w[0] == "-ub" && w[1] == "2048"), "big batches stay");
     }
 }

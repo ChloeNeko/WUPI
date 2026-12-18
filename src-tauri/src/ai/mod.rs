@@ -22,7 +22,8 @@
 pub mod engine;
 pub mod api;
 mod compose;
-mod gguf;
+pub mod format;
+pub mod gguf;
 mod interpret;
 mod llama;
 pub mod local;

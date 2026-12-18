@@ -59,6 +59,11 @@ async fn adds_bos(http: &reqwest::Client, s: &Server) -> bool {
 /// specified by the model but the prompt also starts with a BOS token").
 async fn for_local(http: &reqwest::Client, s: &Server, body: &Value) -> Value {
     let mut body = body.clone();
+    // A Qwen model reads ChatML (format.rs): its prompt has no literal <bos> to take off.
+    if super::format::qwen() {
+        super::format::local_body(&mut body);
+        return body;
+    }
     let starts = body.get("prompt").and_then(Value::as_str).is_some_and(|p| p.starts_with(super::compose::BOS));
     if starts && adds_bos(http, s).await {
         let p = body["prompt"].as_str().unwrap_or("")[super::compose::BOS.len()..].to_string();
@@ -417,6 +422,7 @@ pub async fn count_tokens(http: &reqwest::Client, s: &Server, text: &str) -> Res
     if s.is_offline() {
         return Err(super::engine::OFFLINE.into());
     }
+    let text = super::format::local_text(text);
     let v = post(http, s.url("/tokenize"), &json!({ "content": text, "add_special": false, "parse_special": true }), QUICK).await?;
     Ok(v.get("tokens").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0))
 }

@@ -136,6 +136,88 @@ pub fn read_name(path: &Path) -> io::Result<String> {
     Err(bad("general.name not found"))
 }
 
+/// Which prompt format a model reads. WUPI writes every prompt in Gemma 4's (compose.rs); a Qwen
+/// model gets it turned into ChatML on the way to the server (format.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Gemma,
+    Qwen,
+}
+
+/// What WUPI needs to know about a model before running it: its architecture (which prompt
+/// format it reads) and how many experts it has (a mixture of experts gets llama.cpp's MoE cache).
+#[derive(Clone, Debug, Default)]
+pub struct Meta {
+    pub arch: String,
+    pub experts: u64,
+}
+
+impl Meta {
+    pub fn family(&self) -> Family {
+        if self.arch.to_lowercase().starts_with("qwen") { Family::Qwen } else { Family::Gemma }
+    }
+
+    pub fn moe(&self) -> bool {
+        self.experts > 1
+    }
+}
+
+/// An unsigned or signed integer value, of any width.
+fn read_int(r: &mut impl Read, ty: u32) -> io::Result<Option<u64>> {
+    Ok(match ty {
+        0 | 1 => {
+            let mut b = [0u8; 1];
+            r.read_exact(&mut b)?;
+            Some(b[0] as u64)
+        }
+        2 | 3 => {
+            let mut b = [0u8; 2];
+            r.read_exact(&mut b)?;
+            Some(u16::from_le_bytes(b) as u64)
+        }
+        4 | 5 => Some(u32le(r)? as u64),
+        10 | 11 => Some(u64le(r)?),
+        _ => None,
+    })
+}
+
+/// The architecture and expert count. Both sit among the first keys, long before the vocab, so
+/// this reads a few kilobytes even of a split model's first file.
+pub fn read_meta(path: &Path) -> io::Result<Meta> {
+    let mut r = BufReader::with_capacity(1 << 16, File::open(path)?);
+    let mut magic = [0u8; 4];
+    r.read_exact(&mut magic)?;
+    if &magic != b"GGUF" {
+        return Err(bad("not a gguf file"));
+    }
+    if u32le(&mut r)? < 2 {
+        return Err(bad("gguf version too old"));
+    }
+    let _tensors = u64le(&mut r)?;
+    let kv_count = u64le(&mut r)?;
+    let mut meta = Meta::default();
+    for _ in 0..kv_count.min(512) {
+        let key = string(&mut r)?;
+        let ty = u32le(&mut r)?;
+        if key.starts_with("tokenizer.") {
+            break;
+        }
+        if key == "general.architecture" && ty == 8 {
+            meta.arch = string(&mut r)?;
+            continue;
+        }
+        if key.ends_with(".expert_count") && scalar_size(ty).is_some() && let Some(n) = read_int(&mut r, ty)? {
+            meta.experts = n;
+            continue;
+        }
+        skip_value(&mut r, ty)?;
+    }
+    if meta.arch.is_empty() {
+        return Err(bad("general.architecture not found"));
+    }
+    Ok(meta)
+}
+
 /// Ids of every token prose must never contain: a banned dash or a double hyphen, and any "<",
 /// so the narrator can't write tags (it sometimes imitates the <gm> notes it reads). Whole
 /// special tokens like <turn|> and <eos> are left alone: the model needs them to end its turn.
@@ -147,4 +229,21 @@ pub fn banned_token_ids(tokens: &[String]) -> Vec<u32> {
         .filter(|(_, t)| t.contains(&BANNED_CHARS[..]) || t.contains("--") || (t.contains('<') && !special(t)))
         .map(|(i, _)| i as u32)
         .collect()
+}
+
+#[cfg(test)]
+mod meta_tests {
+    use super::*;
+
+    /// A dev checkout's own model, when there is one (models/model.gguf beside src-tauri).
+    #[test]
+    fn a_real_model_says_what_it_is() {
+        let p = Path::new("../models/model.gguf");
+        if !p.is_file() {
+            return;
+        }
+        let m = read_meta(p).expect("the model's keys");
+        eprintln!("{m:?} family {:?} moe {}", m.family(), m.moe());
+        assert!(!m.arch.is_empty());
+    }
 }

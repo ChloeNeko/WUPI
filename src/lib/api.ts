@@ -178,6 +178,7 @@ export interface LocalConfig {
   minP: number;
   repeatPenalty: number;
   dry: number;
+  presencePenalty: number;
   bannedWords: string[];
 }
 
@@ -187,11 +188,21 @@ export const LOCAL_SAMPLERS: { key: keyof Omit<LocalConfig, "bannedWords">; labe
   { key: "topP", label: "Top P", min: 0, max: 1, step: 0.01 },
   { key: "minP", label: "Min P", min: 0, max: 1, step: 0.01 },
   { key: "repeatPenalty", label: "Repetition Penalty", min: 1, max: 2, step: 0.01 },
+  { key: "presencePenalty", label: "Presence Penalty", min: 0, max: 2, step: 0.05 },
   { key: "dry", label: "DRY", min: 0, max: 2, step: 0.05 },
 ];
 
-/** What the narrator was tuned with. */
-export const LOCAL_DEFAULTS: Omit<LocalConfig, "bannedWords"> = { temperature: 1, topK: 64, topP: 1, minP: 0.1, repeatPenalty: 1, dry: 0.8 };
+/** What the Gemma narrator was tuned with: the fallback when the backend can't say. */
+export const LOCAL_DEFAULTS: Omit<LocalConfig, "bannedWords"> = { temperature: 1, topK: 64, topP: 1, minP: 0.1, repeatPenalty: 1, dry: 0.8, presencePenalty: 0 };
+
+/** The sampler the local model chosen now was made to write with (Gemma's or Qwen's). */
+export async function getLocalDefaults(): Promise<Omit<LocalConfig, "bannedWords">> {
+  if (!isTauri()) return LOCAL_DEFAULTS;
+  const d = await invoke<LocalConfig>("setup_sampler_defaults").catch(() => null);
+  if (!d) return LOCAL_DEFAULTS;
+  const { bannedWords: _, ...sampler } = d;
+  return sampler;
+}
 
 export async function getLocal(): Promise<LocalConfig | null> {
   if (!isTauri()) return null;

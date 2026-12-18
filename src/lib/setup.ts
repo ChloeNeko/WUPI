@@ -8,8 +8,9 @@ import { useSyncExternalStore } from "react";
  * Since 0.2.1 the local model is a must: it keeps track of everything behind the scenes, and it
  * tells the story too unless an online storyteller (Settings > Online) does. The engines (llama.cpp
  * for text, stable-diffusion.cpp for images) and the memory (EmbeddingGemma 2) come by themselves,
- * picked for the graphics card WUPI found, so the only choice left is the local model: Gemma E4B,
- * or one of the player's own.
+ * picked for the graphics card WUPI found, so the only choice left is the local model: Gemma 4
+ * (E4B), which keeps track while an online storyteller narrates, Qwen 4 (35B), which does both, or
+ * one of the player's own. Its sampler follows the model chosen (setup.rs, local.rs).
  */
 
 /** The local model does everything, or an online storyteller narrates while it does the rest.
@@ -66,16 +67,30 @@ export interface Progress {
 
 /* What WUPI downloads. Sizes are the files' own. */
 
-/** The local model WUPI suggests: Gemma 4 E4B (the family WUPI's prompts are written for). */
+/** The small local model: Gemma 4 E4B. It keeps track of everything while an online storyteller
+    tells the story. */
 export const LOCAL_MODEL = {
-  name: "Gemma E4B",
+  name: "Gemma 4 (E4B)",
   file: "Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf",
   url: "https://huggingface.co/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive/resolve/main/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf",
   bytes: 6249794528,
 };
 
-/** The local model to use: Gemma E4B, or a .gguf already on this PC. */
-export type Pick = "gemma" | "own";
+/** The big local model: Qwen 4 35B A3B (uncensored, Heretic v3, UD-Q4_K_XL). It keeps track and
+    tells the story. Two files: the model, then its n-gram table, which llama.cpp finds beside it. */
+const QWEN_REPO = "https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main";
+export const QWEN_MODEL = {
+  name: "Qwen 4 (35B)",
+  file: "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf",
+  urls: [
+    `${QWEN_REPO}/Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf`,
+    `${QWEN_REPO}/Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00002-of-00002.gguf`,
+  ],
+  bytes: 24719106144 + 11520258240,
+};
+
+/** The local model to use: Gemma 4 (E4B), Qwen 4 (35B), or a .gguf already on this PC. */
+export type Pick = "gemma" | "qwen" | "own";
 
 export const MEMORY_MODEL = {
   name: "EmbeddingGemma 2",
@@ -83,8 +98,8 @@ export const MEMORY_MODEL = {
   bytes: 309855520,
 };
 
-/** llama.cpp b12024's own downloads for each build (CUDA also takes its runtime). */
-export const ENGINE_BYTES: Record<Backend, number> = { cuda: 588692523, vulkan: 37516123, cpu: 24574821 };
+/** llama.cpp b13435's own downloads for each build (CUDA also takes its runtime). */
+export const ENGINE_BYTES: Record<Backend, number> = { cuda: 230106910 + 426314199, vulkan: 30929806, cpu: 27614131 };
 
 /** stable-diffusion.cpp master-1248-c48ce01's own downloads for each build (CUDA also takes its runtime). */
 export const STABLE_BYTES: Record<Backend, number> = { cuda: 443914317 + 563452046, vulkan: 32690988, cpu: 20657513 };
@@ -113,13 +128,31 @@ export function isModelLink(link: string) {
 /** The file's own name, without the folders. */
 export const fileName = (p: string | null) => (p ? (p.split(/[\\/]/).pop() ?? p) : "");
 
-/** Whether the local model set up now is Gemma E4B. */
+/** Whether the local model set up now is Gemma 4 (E4B). */
 export const isGemma = (s: SetupStatus) => s.narrator.ok && fileName(s.narrator.path).toLowerCase() === LOCAL_MODEL.file.toLowerCase();
 
-/** The choice to start from: the player's own model when one is already set up, else Gemma E4B. */
-export const startingPick = (s: SetupStatus): Pick => (s.narrator.ok && !isGemma(s) ? "own" : "gemma");
+/** Whether the local model set up now is Qwen 4 (35B). */
+export const isQwen = (s: SetupStatus) => s.narrator.ok && fileName(s.narrator.path).toLowerCase() === QWEN_MODEL.file.toLowerCase();
 
 const GB = 1024 ** 3;
+
+/** The model this PC can run best: Qwen 4 (35B) with a graphics card of about 12 GB, 32 GB of
+    memory and room for it on the drive (a 12 GB card reports 11.9, 32 GB of memory 31.4), else
+    Gemma 4 (E4B). */
+export function recommendedPick(sys: SystemInfo | null): Exclude<Pick, "own"> {
+  if (!sys) return "gemma";
+  const vram = sys.gpu?.vram ?? 0;
+  const room = sys.free === 0 || sys.free > QWEN_MODEL.bytes + 4 * GB;
+  return vram >= 10 * GB && sys.ram >= 30 * GB && room ? "qwen" : "gemma";
+}
+
+/** The choice to start from: the model set up now, else what this PC runs best. */
+export function startingPick(s: SetupStatus, sys: SystemInfo | null = null): Pick {
+  if (isQwen(s)) return "qwen";
+  if (isGemma(s)) return "gemma";
+  if (s.narrator.ok) return "own";
+  return recommendedPick(sys);
+}
 
 /** The graphics card's name without the maker's marks: "GeForce RTX 5070 Ti Laptop GPU". */
 export function gpuName(sys: SystemInfo) {
@@ -232,6 +265,13 @@ export async function downloadStable(backend: Backend, on: (p: Progress) => void
 export async function downloadModel(kind: ModelKind, url: string, on: (p: Progress) => void): Promise<string> {
   if (PREVIEW) return pretend(kind === "embed" ? MEMORY_MODEL.bytes : LOCAL_MODEL.bytes, on);
   return invoke<string>("setup_model_link", { kind, url, on: channel(on) });
+}
+
+/** Fetches a model that comes as several files, one after another; the first is the model.
+    Rejects with the reason. */
+export async function downloadModels(kind: ModelKind, urls: string[], on: (p: Progress) => void): Promise<string> {
+  if (PREVIEW) return pretend(QWEN_MODEL.bytes, on);
+  return invoke<string>("setup_model_links", { kind, urls, on: channel(on) });
 }
 
 /** Picks a .gguf already on this PC. Null when the picker was closed. */
@@ -374,8 +414,8 @@ export function planShare(p: PlanState) {
 
 /**
  * The downloads a choice needs, leaving out what's already on this PC: the engine, the memory,
- * Gemma E4B (unless `pick` is a model of the player's own, chosen from this PC, or Gemma E4B is
- * already the local model), then the image engine last, since nothing waits on it yet.
+ * the local model picked (unless it's a model of the player's own, chosen from this PC, or the
+ * one picked is already the local model), then the image engine last, since nothing waits on it.
  */
 export function jobsFor(status: SetupStatus, backend: Backend, pick: Pick): Job[] {
   const out: Job[] = [];
@@ -383,12 +423,17 @@ export function jobsFor(status: SetupStatus, backend: Backend, pick: Pick): Job[
   if (!status.embed.ok) out.push({ id: "embed", label: "The Memory", bytes: MEMORY_MODEL.bytes, run: (on) => downloadModel("embed", MEMORY_MODEL.url, on) });
   if (pick === "gemma" && !isGemma(status))
     out.push({ id: "narrator", label: LOCAL_MODEL.name, bytes: LOCAL_MODEL.bytes, run: (on) => downloadModel("narrator", LOCAL_MODEL.url, on) });
+  if (pick === "qwen" && !isQwen(status))
+    out.push({ id: "narrator", label: QWEN_MODEL.name, bytes: QWEN_MODEL.bytes, run: (on) => downloadModels("narrator", QWEN_MODEL.urls, on) });
   if (!status.stable.ok) out.push({ id: "stable", label: "The Image Engine", bytes: STABLE_BYTES[backend], run: (on) => downloadStable(backend, on) });
   return out;
 }
 
 /** Whether a choice is ready to go: a model of the player's own has to be chosen first. */
-export const pickReady = (status: SetupStatus, pick: Pick) => pick === "gemma" || status.narrator.ok;
+export const pickReady = (status: SetupStatus, pick: Pick) => pick !== "own" || status.narrator.ok;
+
+/** Gemma 4 (E4B) only keeps track: the story needs an online storyteller. */
+export const needsStoryteller = (pick: Pick) => pick === "gemma";
 
 /** Bumped when the queue is thrown away, so a run still winding down leaves the state alone. */
 let generation = 0;
@@ -402,8 +447,10 @@ export async function startPlan(list: Job[]): Promise<void> {
   const gen = ++generation;
   jobs = list;
   const kept = new Map(plan.parts.map((p) => [p.id, p]));
+  // A part counts as in only when it's the same download: the local model picked may have changed.
+  const had = (j: Job) => kept.get(j.id)?.state === "done" && kept.get(j.id)?.label === j.label;
   setPlan({
-    parts: list.map((j) => ({ id: j.id, label: j.label, bytes: j.bytes, done: kept.get(j.id)?.state === "done" ? j.bytes : 0, state: kept.get(j.id)?.state === "done" ? "done" : "waiting" })),
+    parts: list.map((j) => ({ id: j.id, label: j.label, bytes: j.bytes, done: had(j) ? j.bytes : 0, state: had(j) ? "done" : "waiting" })),
     running: list.length > 0,
     error: null,
     finished: false,

@@ -4,6 +4,7 @@ import { Button } from "@/components/common/Button";
 import { LocalStep, StorytellerStep, useStoryteller } from "@/components/onboarding/Setup";
 import {
   jobsFor,
+  needsStoryteller,
   pickReady,
   reloadAi,
   saveSetup,
@@ -56,6 +57,8 @@ export function NewsPrompt() {
       void systemInfo().then((sys) => {
         setLooking(false);
         if (sys) setSystem(sys);
+        // Now this PC is known: the model it runs best, unless one is set up already.
+        setPick(startingPick(s, sys));
       });
     });
   }, []);
@@ -115,7 +118,7 @@ export function NewsPrompt() {
                 refresh={refresh}
               />
             )}
-            {step === "storyteller" && <StorytellerStep config={storyteller.config} setConfig={storyteller.edit} />}
+            {step === "storyteller" && <StorytellerStep config={storyteller.config} setConfig={storyteller.edit} required={needsStoryteller(pick)} />}
           </div>
         </div>
 
@@ -133,7 +136,7 @@ export function NewsPrompt() {
               {needsDownload ? <Download /> : <ArrowRight />}
             </Button>
           ) : (
-            <Button variant="primary" size="icon-lg" aria-label="Done" disabled={finishing} onClick={() => void finish()}>
+            <Button variant="primary" size="icon-lg" aria-label="Done" disabled={finishing || (needsStoryteller(pick) && !storyteller.ready)} onClick={() => void finish()}>
               <Check />
             </Button>
           )}

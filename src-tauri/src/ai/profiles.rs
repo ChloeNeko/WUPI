@@ -29,6 +29,7 @@ fn bans_json(bans: &[u32]) -> Value {
 }
 
 /// Shared base: caching on, the job pinned to its own slot, stop at the end of the model turn.
+/// The stops are Gemma's; a Qwen model gets its own on the way out (format.rs).
 fn base(slot: u32, prompt: &str, n_predict: u32) -> Value {
     json!({
         "prompt": prompt,
@@ -48,13 +49,19 @@ pub const DRY_WINDOW: u32 = 2048;
 /// Narrator and other prose: min_p does the trimming (top_p off), temperature runs last in
 /// llama.cpp's chain, DRY catches looping phrases, every dash token is banned.
 pub fn prose(slot: u32, prompt: &str, n_predict: u32, temperature: f32, bans: &[u32]) -> Value {
+    // Every prose job writes with the running model's own sampler (local::defaults_for). Each
+    // job's temperature was set for Gemma's 1.0; Qwen's 0.7 scales them all alike.
+    let own = super::local::defaults_for(super::format::family());
+    let gemma = super::local::defaults_for(super::gguf::Family::Gemma);
+    let temperature = temperature as f64 * own.temperature / gemma.temperature;
     let mut b = base(slot, prompt, n_predict);
     let o = b.as_object_mut().unwrap();
     o.insert("seed".into(), json!(seed()));
     o.insert("temperature".into(), json!(temperature));
-    o.insert("top_k".into(), json!(64));
-    o.insert("top_p".into(), json!(1.0));
-    o.insert("min_p".into(), json!(0.1));
+    o.insert("top_k".into(), json!(own.top_k));
+    o.insert("top_p".into(), json!(own.top_p));
+    o.insert("min_p".into(), json!(own.min_p));
+    o.insert("presence_penalty".into(), json!(own.presence_penalty));
     // Default sequence breakers (\n : " *) stay as they are.
     o.insert("dry_multiplier".into(), json!(0.8));
     o.insert("dry_base".into(), json!(1.75));
@@ -71,6 +78,9 @@ pub fn prose(slot: u32, prompt: &str, n_predict: u32, temperature: f32, bans: &[
 /// `prose` uses.
 pub fn narrator(slot: u32, prompt: &str, n_predict: u32, temperature: f32, bans: &[u32], tuned: &super::local::LocalConfig) -> Value {
     let mut b = prose(slot, prompt, n_predict, temperature, bans);
+    // Settings' temperature is already the model's own (local::reset_for): not scaled again.
+    b["temperature"] = json!(temperature);
+    b["presence_penalty"] = json!(tuned.presence_penalty);
     b["top_k"] = json!(tuned.top_k);
     b["top_p"] = json!(tuned.top_p);
     b["min_p"] = json!(tuned.min_p);

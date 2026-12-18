@@ -13,6 +13,7 @@ import {
   gb,
   gpuName,
   jobsFor,
+  needsStoryteller,
   pickReady,
   reloadAi,
   saveSetup,
@@ -174,8 +175,9 @@ function Line({ label, children }: { label: string; children: ReactNode }) {
 /** The address, key and model are all in: the storyteller can narrate. */
 export const apiReady = (c: ApiConfig | null) => !!c && !!c.key.trim() && !!c.model.trim() && !!c.baseUrl.trim();
 
-/** The storyteller's step, shared with the 0.2.1 popup: a provider, its key and the model. */
-export function StorytellerStep({ config, setConfig }: { config: ApiConfig | null; setConfig: (c: ApiConfig) => void }) {
+/** The storyteller's step, shared with the 0.2.1 popup: a provider, its key and the model.
+    `required` with a local model that only keeps track (Gemma 4 (E4B)). */
+export function StorytellerStep({ config, setConfig, required = false }: { config: ApiConfig | null; setConfig: (c: ApiConfig) => void; required?: boolean }) {
   const [status, setStatus] = useState<ApiStatus | null>(null);
 
   useEffect(() => {
@@ -192,7 +194,11 @@ export function StorytellerStep({ config, setConfig }: { config: ApiConfig | nul
   const heading = (
     <Heading
       title="Connect a Storyteller"
-      sub="Recommended for the best stories: an online model writes them while your PC keeps track of everything. You can skip this and connect one later in Settings, under Online."
+      sub={
+        required
+          ? "Gemma 4 (E4B) keeps track of everything on your PC, so an online model tells the story."
+          : "Recommended for the best stories: an online model writes them while your PC keeps track of everything. You can skip this and connect one later in Settings, under Online."
+      }
     />
   );
   if (!config) return heading;
@@ -359,14 +365,14 @@ export function Setup({ onDone }: { onDone: (tour: boolean) => void }) {
   const refresh = useCallback(() => void setupStatus().then((s) => s && setStatus(s)), []);
 
   useEffect(() => {
-    void setupStatus().then((s) => {
-      if (!s) return;
-      setStatus(s);
-      setPick(startingPick(s));
-    });
-    void systemInfo().then((sys) => {
+    const loading = setupStatus();
+    void loading.then((s) => s && setStatus(s));
+    // The model to start from needs this PC: the one it runs best, unless one is set up already.
+    void systemInfo().then(async (sys) => {
       setLooking(false);
       if (sys) setSystem(sys);
+      const s = await loading;
+      if (s) setPick(startingPick(s, sys));
     });
   }, []);
 
@@ -382,7 +388,8 @@ export function Setup({ onDone }: { onDone: (tour: boolean) => void }) {
   const jobs = jobsFor(status, backend, pick);
   const needsDownload = step === "local" && jobs.length > 0 && !plan.running && !plan.finished;
   // The engine build comes from what WUPI found on this PC: wait for it before downloading.
-  const canNext = !finishing && (step !== "local" || (!looking && pickReady(status, pick)));
+  const canNext =
+    !finishing && (step !== "local" || (!looking && pickReady(status, pick))) && (step !== "storyteller" || !needsStoryteller(pick) || storyteller.ready);
 
   const go = (by: number) => {
     const next = STEPS[at + by];
@@ -433,7 +440,7 @@ export function Setup({ onDone }: { onDone: (tour: boolean) => void }) {
                 refresh={refresh}
               />
             )}
-            {step === "storyteller" && <StorytellerStep config={storyteller.config} setConfig={storyteller.edit} />}
+            {step === "storyteller" && <StorytellerStep config={storyteller.config} setConfig={storyteller.edit} required={needsStoryteller(pick)} />}
             {step === "ready" && <Ready name={prefs.callName} downloading={plan.running} busy={finishing} onTour={() => void finish(true)} onSkip={() => void finish(false)} />}
           </div>
         </div>

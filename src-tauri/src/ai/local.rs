@@ -11,6 +11,8 @@ use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
+use super::gguf::Family;
+
 /// How many banned words are kept.
 const MAX_WORDS: usize = 300;
 
@@ -24,13 +26,50 @@ pub struct LocalConfig {
     pub repeat_penalty: f64,
     /// DRY's multiplier: how hard repeated runs of words are pushed away. 0 is off.
     pub dry: f64,
+    /// How much a token already written is pushed away, once, however often it came. Qwen asks
+    /// for it with thinking off; Gemma doesn't use it.
+    pub presence_penalty: f64,
     /// Single words, lowercase.
     pub banned_words: Vec<String>,
 }
 
 impl Default for LocalConfig {
     fn default() -> Self {
-        LocalConfig { temperature: 1.0, top_k: 64, top_p: 1.0, min_p: 0.1, repeat_penalty: 1.0, dry: 0.8, banned_words: Vec::new() }
+        defaults_for(Family::Gemma)
+    }
+}
+
+/// The sampler each model family was made to write with. Gemma's is the one the narrator was
+/// tuned with; Qwen's is Qwen's own for replies without thinking (top_p and top_k trim, no min_p,
+/// a presence penalty against loops), with WUPI's DRY kept on top.
+pub fn defaults_for(f: Family) -> LocalConfig {
+    match f {
+        Family::Gemma => LocalConfig { temperature: 1.0, top_k: 64, top_p: 1.0, min_p: 0.1, repeat_penalty: 1.0, dry: 0.8, presence_penalty: 0.0, banned_words: Vec::new() },
+        Family::Qwen => LocalConfig { temperature: 0.7, top_k: 20, top_p: 0.8, min_p: 0.0, repeat_penalty: 1.0, dry: 0.8, presence_penalty: 1.5, banned_words: Vec::new() },
+    }
+}
+
+/// The local model changed (setup.rs): its sampler goes back to that model's own, and the banned
+/// words stay. Works before the engine has loaded these settings too.
+pub fn reset_for(f: Family, data: &Path) -> Result<(), String> {
+    let mut fresh = defaults_for(f);
+    match LOCAL.get() {
+        Some(_) => {
+            fresh.banned_words = config().banned_words;
+            set_config(fresh)
+        }
+        None => {
+            let file = data.join("Settings").join("local.json");
+            let saved: LocalConfig = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            fresh.banned_words = saved.banned_words;
+            if let Some(d) = file.parent() {
+                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            }
+            let text = serde_json::to_string_pretty(&fresh.checked()).map_err(|e| e.to_string())?;
+            super::story::write_atomic(&file, &text).map_err(|e| e.to_string())?;
+            crate::logs::line("[local] sampler set to the new local model's own");
+            Ok(())
+        }
     }
 }
 
@@ -51,6 +90,7 @@ impl LocalConfig {
         self.min_p = fix(self.min_p, 0.0, 1.0, d.min_p);
         self.repeat_penalty = fix(self.repeat_penalty, 1.0, 2.0, d.repeat_penalty);
         self.dry = fix(self.dry, 0.0, 2.0, d.dry);
+        self.presence_penalty = fix(self.presence_penalty, 0.0, 2.0, d.presence_penalty);
         let mut words: Vec<String> = Vec::new();
         for w in self.banned_words.iter().filter_map(|w| word(w)) {
             if !words.contains(&w) {
@@ -85,13 +125,14 @@ pub fn set_config(c: LocalConfig) -> Result<(), String> {
     let l = LOCAL.get().ok_or("the local settings aren't loaded")?;
     let c = c.checked();
     crate::logs::line(&format!(
-        "[local] narrator sampler t {} top_k {} top_p {} min_p {} rep {} dry {}; {} banned word{}",
+        "[local] narrator sampler t {} top_k {} top_p {} min_p {} rep {} dry {} presence {}; {} banned word{}",
         c.temperature,
         c.top_k,
         c.top_p,
         c.min_p,
         c.repeat_penalty,
         c.dry,
+        c.presence_penalty,
         c.banned_words.len(),
         if c.banned_words.len() == 1 { "" } else { "s" }
     ));

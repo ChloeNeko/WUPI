@@ -5,15 +5,18 @@ import {
   ENGINE_BYTES,
   LOCAL_MODEL,
   MEMORY_MODEL,
+  QWEN_MODEL,
   STABLE_BYTES,
   VENDOR_LABEL,
   bytes,
   cancelPlan,
   fileName,
   isGemma,
+  isQwen,
   pickModel,
   planNow,
   rate,
+  recommendedPick,
   retryPlan,
   timeLeft,
   usePlan,
@@ -66,7 +69,7 @@ function Part({ ids, icon: Icon, color, title, text, size, ready, children }: { 
   );
 }
 
-/** One of the two local models to pick from. */
+/** One of the local models to pick from. */
 function Choice({ on, disabled, onClick, title, sub, badge }: { on: boolean; disabled: boolean; onClick: () => void; title: string; sub: string; badge?: string }) {
   return (
     <button
@@ -87,8 +90,9 @@ function Choice({ on, disabled, onClick, title, sub, badge }: { on: boolean; dis
 
 /**
  * What WUPI needs to run on this PC, said simply: the engines and the memory, which come by
- * themselves for the graphics card WUPI found, and the local model, the one choice: Gemma E4B,
- * or a .gguf already on this PC. Shared by the setup, the 0.2.1 popup and Settings > Local; the
+ * themselves for the graphics card WUPI found, and the local model, the one choice: Gemma 4
+ * (E4B), which only keeps track, Qwen 4 (35B), which also tells the story, or a .gguf already on
+ * this PC. The one this PC runs best is marked. Shared by the setup, the 0.2.1 popup and Settings > Local; the
  * download itself is started by whoever shows it (lib/setup startPlan). `onChanged` runs when a
  * model file on this PC was chosen.
  */
@@ -112,9 +116,13 @@ export function LocalPlan({
   const [error, setError] = useState<string | null>(null);
   const vendor = vendorOf(system, backend);
   const gemma = isGemma(status);
+  const qwen = isQwen(status);
   const own = pick === "own";
+  const best = recommendedPick(system);
+  // The local model picked, still to download.
+  const model = pick === "gemma" && !gemma ? LOCAL_MODEL.bytes : pick === "qwen" && !qwen ? QWEN_MODEL.bytes : 0;
   const engines = (status.engine.ok ? 0 : ENGINE_BYTES[backend]) + (status.stable.ok ? 0 : STABLE_BYTES[backend]);
-  const need = engines + (status.embed.ok ? 0 : MEMORY_MODEL.bytes) + (!own && !gemma ? LOCAL_MODEL.bytes : 0);
+  const need = engines + (status.embed.ok ? 0 : MEMORY_MODEL.bytes) + model;
   const tight = !!system && system.free > 0 && need + 2 * 1024 ** 3 > system.free;
   const locked = plan.running;
 
@@ -160,12 +168,31 @@ export function LocalPlan({
         icon={Sparkles}
         color="var(--pastel-pink)"
         title="Your Local Model"
-        text="Keeps track of everything in your stories behind the scenes. It tells the story too, unless you connect a storyteller."
-        size={own ? 0 : LOCAL_MODEL.bytes}
-        ready={own ? status.narrator.ok : gemma}
+        text={
+          pick === "gemma"
+            ? "Keeps track of everything in your stories behind the scenes, while an online storyteller tells the story."
+            : "Keeps track of everything in your stories behind the scenes. It tells the story too, unless you connect a storyteller."
+        }
+        size={pick === "gemma" ? LOCAL_MODEL.bytes : pick === "qwen" ? QWEN_MODEL.bytes : 0}
+        ready={own ? status.narrator.ok : pick === "qwen" ? qwen : gemma}
       >
-        <div className="mt-4 grid grid-cols-2 gap-2" role="radiogroup" aria-label="Your Local Model">
-          <Choice on={!own} disabled={locked} onClick={() => onPick("gemma")} title={LOCAL_MODEL.name} sub={gemma ? "On Your PC" : `${bytes(LOCAL_MODEL.bytes)} Download`} badge="Recommended" />
+        <div className="mt-4 grid grid-cols-3 gap-2" role="radiogroup" aria-label="Your Local Model">
+          <Choice
+            on={pick === "gemma"}
+            disabled={locked}
+            onClick={() => onPick("gemma")}
+            title={LOCAL_MODEL.name}
+            sub={`Tracker Only · ${gemma ? "On Your PC" : bytes(LOCAL_MODEL.bytes)}`}
+            badge={best === "gemma" ? "Recommended" : undefined}
+          />
+          <Choice
+            on={pick === "qwen"}
+            disabled={locked}
+            onClick={() => onPick("qwen")}
+            title={QWEN_MODEL.name}
+            sub={`Tracker and Storyteller · ${qwen ? "On Your PC" : bytes(QWEN_MODEL.bytes)}`}
+            badge={best === "qwen" ? "Recommended" : undefined}
+          />
           <Choice on={own} disabled={locked} onClick={() => onPick("own")} title="My Own Model" sub="A .gguf File on Your PC" />
         </div>
         {own && (

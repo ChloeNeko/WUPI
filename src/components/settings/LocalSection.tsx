@@ -4,13 +4,14 @@ import { Button } from "@/components/common/Button";
 import { TagInput } from "@/components/common/TagInput";
 import { LocalPlan } from "@/components/onboarding/LocalPlan";
 import { Divider, Note, Nothing, Reveal, Row, SliderRow, Status, Value, size, useSaved, type Loaded } from "@/components/settings/parts";
-import { LOCAL_DEFAULTS, LOCAL_SAMPLERS, getLocal, getPhrases, forgetPhrase, setLocal, type LocalConfig } from "@/lib/api";
+import { LOCAL_SAMPLERS, getLocal, getLocalDefaults, getPhrases, forgetPhrase, setLocal, type LocalConfig } from "@/lib/api";
 import { openFolder } from "@/lib/narrator";
 import {
   applySetup,
   gb,
   gpuName,
   jobsFor,
+  needsStoryteller,
   pickReady,
   setupStatus,
   startPlan,
@@ -67,14 +68,18 @@ export function LocalSection({ color, loaded }: { color: string; loaded: Loaded 
   );
 
   useEffect(() => {
-    void refresh().then((s) => {
-      if (!s) return;
-      setPick(startingPick(s));
+    const loading = refresh();
+    void loading.then((s) => {
       // Still online only (set up before 0.2.1) with all of the local model already here: WUPI
       // moves onto it.
-      if (s.mode === "online" && complete(s)) void apply(s);
+      if (s && s.mode === "online" && complete(s)) void apply(s);
     });
-    void systemInfo().then((sys) => sys && setSystem(sys));
+    // The model to start from needs this PC: the one set up now, else the one it runs best.
+    void systemInfo().then(async (sys) => {
+      if (sys) setSystem(sys);
+      const s = await loading;
+      if (s) setPick(startingPick(s, sys));
+    });
     // Once, on opening.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -137,6 +142,7 @@ export function LocalSection({ color, loaded }: { color: string; loaded: Loaded 
           </div>
         )}
       </div>
+      {needsStoryteller(pick) && status.mode !== "both" && <Note>Gemma 4 (E4B) only keeps track. Connect a storyteller in Settings, under Online.</Note>}
       {status.folder && <Note>Without a choice here, WUPI uses the engine and models in {status.folder}</Note>}
       {info && (
         <Row label="Models">
@@ -146,7 +152,8 @@ export function LocalSection({ color, loaded }: { color: string; loaded: Loaded 
           </Button>
         </Row>
       )}
-      <LocalTuning color={color} />
+      {/* A new local model gets its own sampler (setup.rs): read again when the model changes. */}
+      <LocalTuning key={status.narrator.path ?? ""} color={color} />
     </>
   );
 }
@@ -169,7 +176,7 @@ function LocalTuning({ color }: { color: string }) {
           <SliderRow key={p.key} label={p.label} value={config[p.key]} min={p.min} max={p.max} step={p.step} color={color} onChange={(v) => set({ [p.key]: v })} />
         ))}
         <Row label="Reset Sampler">
-          <Button variant="glass" size="icon" aria-label="Reset Sampler" onClick={() => set(LOCAL_DEFAULTS)}>
+          <Button variant="glass" size="icon" aria-label="Reset Sampler" onClick={() => void getLocalDefaults().then((d) => set(d))}>
             <RotateCcw />
           </Button>
         </Row>

@@ -23,8 +23,9 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tauri::{ipc::Channel, AppHandle, Manager};
 
-/// The llama.cpp release WUPI is built against.
-pub const ENGINE_BUILD: &str = "b12024";
+/// The llama.cpp release WUPI is built against: the first with Qwen 4 and the MoE cache's
+/// `--moe-cache-fit` (engine.rs). An engine fetched for an older release is fetched again.
+pub const ENGINE_BUILD: &str = "b13435";
 const RELEASES: &str = "https://github.com/ggml-org/llama.cpp/releases/download";
 
 /// The stable-diffusion.cpp release WUPI fetches for images, and what its files are named after.
@@ -53,6 +54,8 @@ pub struct Setup {
     pub mode: String,
     /// llama-server.exe.
     pub engine: Option<PathBuf>,
+    /// The llama.cpp release that engine was fetched for. Empty when an older WUPI fetched it.
+    pub engine_build: String,
     pub narrator: Option<PathBuf>,
     pub embed: Option<PathBuf>,
     /// stable-diffusion.cpp's sd-server.exe (or sd-cli.exe), for images.
@@ -133,7 +136,7 @@ pub fn detect_gpu() -> &'static str {
 /// The release files each engine build needs, unpacked into one folder.
 fn engine_assets(backend: &str) -> Result<Vec<String>, String> {
     Ok(match backend {
-        "cuda" => vec![format!("llama-{ENGINE_BUILD}-bin-win-cuda-13.4-x64.zip"), "cudart-llama-bin-win-cuda-13.4-x64.zip".into()],
+        "cuda" => vec![format!("llama-{ENGINE_BUILD}-bin-win-cuda-13.5-x64.zip"), "cudart-llama-bin-win-cuda-13.5-x64.zip".into()],
         "vulkan" => vec![format!("llama-{ENGINE_BUILD}-bin-win-vulkan-x64.zip")],
         "cpu" => vec![format!("llama-{ENGINE_BUILD}-bin-win-cpu-x64.zip")],
         other => return Err(format!("there's no {other} build of the engine")),
@@ -390,12 +393,15 @@ pub async fn setup_status(app: AppHandle) -> Status {
         Some(Err(e)) => (false, Some(e)),
         None => (false, None),
     };
+    // An engine the setup fetched for an older llama.cpp release counts as missing, so it's fetched
+    // again (it can't run Qwen 4 or the MoE cache). A WUPI folder's own engine is left as it is.
+    let current = s.engine.is_none() || s.engine_build == ENGINE_BUILD;
     Status {
         done: s.done,
         tour: s.tour,
         mode: if s.mode.is_empty() { "local".into() } else { s.mode.clone() },
         gpu: detect_gpu().into(),
-        engine: item(engine.as_deref(), |_| true),
+        engine: item(engine.as_deref(), |_| current),
         narrator: item(narrator.as_deref(), is_gguf),
         embed: item(embed.as_deref(), is_gguf),
         stable: item(s.stable.as_deref(), |_| true),
@@ -416,6 +422,7 @@ pub async fn setup_engine(app: AppHandle, backend: String, on: Channel<Progress>
     let server = install(&app, &format!("{RELEASES}/{ENGINE_BUILD}"), &assets, dir, &on, Unpack::Llama).await?;
     let mut s = Setup::load(&app);
     s.engine = Some(server.clone());
+    s.engine_build = ENGINE_BUILD.into();
     s.save(&app)?;
     Ok(server.display().to_string())
 }
@@ -536,6 +543,51 @@ pub async fn setup_model_link(app: AppHandle, kind: String, url: String, on: Cha
     choose(&app, &kind, to)
 }
 
+/// Fetches a model that comes as several files (a split GGUF, like Qwen 4 with its n-gram table)
+/// and makes the first the narrator's or the embedder's (`kind`): llama.cpp finds the rest beside
+/// it by their names. Each file is one part of the progress.
+#[tauri::command]
+pub async fn setup_model_links(app: AppHandle, kind: String, urls: Vec<String>, on: Channel<Progress>) -> Result<String, String> {
+    if !matches!(kind.as_str(), "narrator" | "embed") {
+        return Err("no such model".into());
+    }
+    if urls.is_empty() {
+        return Err("no model links".into());
+    }
+    let links = urls.iter().map(|u| direct_link(u)).collect::<Result<Vec<_>, _>>()?;
+    let _slot = Slot::take()?;
+    let dir = crate::folder::models();
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let http = client()?;
+    let parts = links.len();
+    let mut first = None;
+    for (i, (url, name)) in links.iter().enumerate() {
+        let to = dir.join(name);
+        if !(to.is_file() && is_gguf(&to)) {
+            fetch(&http, url, &to, i + 1, parts, &on).await?;
+        }
+        if !is_gguf(&to) {
+            let _ = fs::remove_file(&to);
+            return Err("that download isn't a GGUF model".into());
+        }
+        first.get_or_insert(to);
+    }
+    choose(&app, &kind, first.expect("at least one link"))
+}
+
+/// The sampler the local model chosen now was made to write with, for Settings' Reset.
+#[tauri::command]
+pub fn setup_sampler_defaults(app: AppHandle) -> crate::ai::local::LocalConfig {
+    crate::ai::local::defaults_for(narrator_family(&app))
+}
+
+/// Which prompt format the local model chosen now reads: the setup's choice, else a WUPI folder's.
+fn narrator_family(app: &AppHandle) -> crate::ai::gguf::Family {
+    let s = Setup::load(app);
+    let path = s.narrator.or_else(|| crate::ai::engine::Paths::find_root(app.path().resource_dir().ok()).map(|r| r.join("models").join("model.gguf")));
+    path.and_then(|p| crate::ai::gguf::read_meta(&p).ok()).map(|m| m.family()).unwrap_or(crate::ai::gguf::Family::Gemma)
+}
+
 /// Picks a model file already on this PC for the narrator or the embedder (`kind`). None when
 /// the picker was closed.
 #[tauri::command]
@@ -557,13 +609,27 @@ pub async fn setup_model_pick(app: AppHandle, kind: String) -> Result<Option<Str
 
 fn choose(app: &AppHandle, kind: &str, path: PathBuf) -> Result<String, String> {
     let mut s = Setup::load(app);
+    let changed = kind == "narrator" && s.narrator.as_deref() != Some(path.as_path());
     if kind == "narrator" {
         s.narrator = Some(path.clone());
     } else {
         s.embed = Some(path.clone());
     }
     s.save(app)?;
+    if changed {
+        new_narrator(&path);
+    }
     Ok(path.display().to_string())
+}
+
+/// A new local model: its sampler becomes that model's own (Settings > Local shows it). The
+/// stories' saved caches it can't use are cleared when the engine starts on it (engine.rs).
+fn new_narrator(path: &Path) {
+    let family = crate::ai::gguf::read_meta(path).map(|m| m.family()).unwrap_or(crate::ai::gguf::Family::Gemma);
+    if let Err(e) = crate::ai::local::reset_for(family, &crate::folder::data()) {
+        crate::logs::line(&format!("[setup] couldn't set the new model's sampler: {e}"));
+    }
+    crate::logs::line(&format!("[setup] new local model {} ({family:?}): sampler set to its own", path.display()));
 }
 
 /// Stops the download in progress (its `.part` stays, so trying again picks up from there).
