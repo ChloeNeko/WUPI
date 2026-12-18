@@ -1,51 +1,39 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowLeft, ArrowRight, Check, Cloud, Compass, Cpu, Download, ExternalLink, HardDrive, MemoryStick, Monitor, Sparkles, X, type LucideIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { ArrowLeft, ArrowRight, Check, Compass, Cpu, Download, ExternalLink, HardDrive, MemoryStick, Monitor, X, type LucideIcon } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { PawLogo } from "@/components/brand/PawLogo";
 import { Button } from "@/components/common/Button";
-import { Input, Toggle } from "@/components/common/Field";
+import { Input } from "@/components/common/Field";
 import { Segmented } from "@/components/common/Segmented";
 import { LocalPlan } from "@/components/onboarding/LocalPlan";
-import { LocalSetup } from "@/components/settings/LocalSetup";
 import { PROVIDERS, apiStatus, getApi, setApi, type ApiConfig, type ApiStatus, type Provider } from "@/lib/api";
 import { usePrefs } from "@/lib/prefs";
 import {
-  TIERS,
-  advise,
   bytes,
-  fitOf,
   gb,
   gpuName,
-  isModelLink,
   jobsFor,
+  pickReady,
   reloadAi,
   saveSetup,
   setupStatus,
   startPlan,
+  startingPick,
   systemInfo,
   tourDone,
   usePlan,
-  type Advice,
   type Backend,
-  type Mode,
   type Pick,
   type SetupStatus,
   type SystemInfo,
 } from "@/lib/setup";
 import { cn } from "@/lib/utils";
 
-type Step = "hello" | "mode" | "local" | "online" | "ready";
+type Step = "hello" | "local" | "storyteller" | "ready";
 
-/** The steps a choice of mode walks through. */
-function stepsFor(mode: Mode): Step[] {
-  if (mode === "local") return ["hello", "mode", "local", "ready"];
-  if (mode === "both") return ["hello", "mode", "local", "online", "ready"];
-  return ["hello", "mode", "online", "ready"];
-}
+const STEPS: Step[] = ["hello", "local", "storyteller", "ready"];
 
-const PINK = "var(--pastel-pink)";
-
-function Heading({ title, sub }: { title: string; sub?: ReactNode }) {
+export function Heading({ title, sub }: { title: string; sub?: ReactNode }) {
   return (
     <div className="mb-6 text-center">
       <h2 className="font-display text-[30px] font-semibold tracking-wide">{title}</h2>
@@ -84,7 +72,7 @@ function Hello() {
   );
 }
 
-/* This PC, and where the AI runs */
+/* This PC, and what WUPI needs on it */
 
 /** "Intel(R) Core(TM) Ultra 9 275HX" is "Intel Core Ultra 9 275HX". */
 const cpuName = (s: string) => s.replace(/\((R|TM)\)/gi, "").replace(/\s+CPU\s+@.*$/i, "").replace(/\s+/g, " ").trim();
@@ -122,124 +110,41 @@ function PcStrip({ system, looking }: { system: SystemInfo | null; looking: bool
   );
 }
 
-const MODE_CARDS: { id: Mode; icon: LucideIcon; color: string; title: string; text: string; tags: string[] }[] = [
-  { id: "local", icon: Monitor, color: "var(--pastel-lavender)", title: "On This PC", text: "Everything runs on your graphics card. Private, free, and it works offline.", tags: ["Private", "Free", "Works Offline"] },
-  { id: "both", icon: Sparkles, color: "var(--pastel-pink)", title: "PC + Online", text: "Your PC keeps the memory and the world. An online model you choose writes the story.", tags: ["Top Writing", "World Building", "API Key"] },
-  { id: "online", icon: Cloud, color: "var(--pastel-sky)", title: "Online Only", text: "Nothing big to download. An online model does it all, while World Building rests for now.", tags: ["Any PC", "No Downloads", "API Key"] },
-];
-
-function ModeStep({ mode, setMode, system, looking, advice }: { mode: Mode; setMode: (m: Mode) => void; system: SystemInfo | null; looking: boolean; advice: Advice | null }) {
-  return (
-    <>
-      <Heading
-        title="Where Should the AI Run?"
-        sub={
-          <>
-            WUPI looked at your PC to suggest the best fit.
-            <span className="block">You can change this anytime in Settings.</span>
-          </>
-        }
-      />
-      <PcStrip system={system} looking={looking} />
-      <div className="grid grid-cols-3 gap-3" role="radiogroup" aria-label="Where the AI Runs">
-        {MODE_CARDS.map((m, i) => {
-          const on = m.id === mode;
-          return (
-            <button
-              key={m.id}
-              type="button"
-              role="radio"
-              aria-checked={on}
-              onClick={() => setMode(m.id)}
-              className="welcome-mode welcome-tile glass relative flex flex-col items-start rounded-3xl p-5 text-left outline-none"
-              data-on={on}
-              style={{ "--c": m.color, animationDelay: `${120 + i * 70}ms` } as CSSProperties}
-            >
-              {advice?.mode === m.id && <span className="plan-badge">For Your PC</span>}
-              <span className="flex w-full items-start justify-between">
-                <span className="welcome-chip">
-                  <m.icon strokeWidth={1.9} />
-                </span>
-                <span className="welcome-tick" aria-hidden>
-                  <Check strokeWidth={3} />
-                </span>
-              </span>
-              <span className="mt-4 font-display text-[17px] font-semibold tracking-wide">{m.title}</span>
-              <span className="mt-1.5 text-[14px] leading-relaxed text-muted-foreground">{m.text}</span>
-              <span className="mt-auto flex flex-wrap gap-1.5 pt-4">
-                {m.tags.map((t) => (
-                  <span key={t} className="welcome-tag">
-                    {t}
-                  </span>
-                ))}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-      <p className="mx-auto mt-5 min-h-10 max-w-xl text-center text-[13.5px] leading-relaxed text-muted-foreground">
-        {advice && mode === advice.mode ? advice.why : mode === "online" ? "Stories you play are sent to the online provider you pick." : advice?.mode === "online" ? "Heads up: this PC may struggle to run the storyteller itself." : ""}
-      </p>
-    </>
-  );
-}
-
-/* What gets downloaded */
-
-function LocalStep({
+/**
+ * The local model's step, shared with the 0.2.1 popup: this PC, then what WUPI needs on it
+ * (the engines and memory by themselves, and the local model to pick).
+ */
+export function LocalStep({
+  title,
+  sub,
   status,
   system,
+  looking,
   backend,
   pick,
   setPick,
-  link,
-  setLink,
-  advice,
   refresh,
-  onBusy,
 }: {
+  title: string;
+  sub: ReactNode;
   status: SetupStatus;
   system: SystemInfo | null;
+  looking: boolean;
   backend: Backend;
   pick: Pick;
   setPick: (p: Pick) => void;
-  link: string;
-  setLink: (l: string) => void;
-  advice: Advice | null;
   refresh: () => void;
-  onBusy: (b: boolean) => void;
 }) {
-  const [own, setOwn] = useState(false);
   return (
     <>
-      <Heading title="Here's What WUPI Needs" sub="Picked for your PC. It all downloads in the background, so you can finish setting up and take the tour while it does." />
-      {own ? (
-        <div className="glass rounded-3xl px-6 py-1">
-          <LocalSetup color={PINK} status={status} onChanged={refresh} onBusy={onBusy} />
-        </div>
-      ) : (
-        <LocalPlan
-          status={status}
-          system={system}
-          backend={backend}
-          pick={pick}
-          onPick={setPick}
-          link={link}
-          onLink={setLink}
-          recommended={advice?.mode === "local" ? advice.tier : null}
-          onChanged={refresh}
-        />
-      )}
-      <div className="mt-3 flex justify-center">
-        <button type="button" className="setup-link" onClick={() => setOwn((v) => !v)}>
-          {own ? "Back to the Easy Way" : "I Have My Own Model Files"}
-        </button>
-      </div>
+      <Heading title={title} sub={sub} />
+      <PcStrip system={system} looking={looking} />
+      <LocalPlan status={status} system={system} backend={backend} pick={pick} onPick={setPick} onChanged={refresh} />
     </>
   );
 }
 
-/* The online model */
+/* The online storyteller */
 
 const CONN: Record<ApiStatus["state"], { label: string; color: string }> = {
   off: { label: "Waiting for a Key", color: "var(--muted-foreground)" },
@@ -249,11 +154,13 @@ const CONN: Record<ApiStatus["state"], { label: string; color: string }> = {
 };
 
 /** Where each provider hands out keys. */
-const KEY_PAGES: Partial<Record<Provider, string>> = {
+export const KEY_PAGES: Partial<Record<Provider, string>> = {
   openrouter: "https://openrouter.ai/keys",
   openai: "https://platform.openai.com/api-keys",
   deepseek: "https://platform.deepseek.com/api_keys",
 };
+
+const PINK = "var(--pastel-pink)";
 
 function Line({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -264,7 +171,11 @@ function Line({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function OnlineStep({ mode, config, setConfig }: { mode: Mode; config: ApiConfig | null; setConfig: (c: ApiConfig) => void }) {
+/** The address, key and model are all in: the storyteller can narrate. */
+export const apiReady = (c: ApiConfig | null) => !!c && !!c.key.trim() && !!c.model.trim() && !!c.baseUrl.trim();
+
+/** The storyteller's step, shared with the 0.2.1 popup: a provider, its key and the model. */
+export function StorytellerStep({ config, setConfig }: { config: ApiConfig | null; setConfig: (c: ApiConfig) => void }) {
   const [status, setStatus] = useState<ApiStatus | null>(null);
 
   useEffect(() => {
@@ -278,21 +189,20 @@ function OnlineStep({ mode, config, setConfig }: { mode: Mode; config: ApiConfig
     };
   }, []);
 
-  if (!config) return <Heading title="Connect an Online Model" sub="Only in the WUPI App" />;
+  const heading = (
+    <Heading
+      title="Connect a Storyteller"
+      sub="Recommended for the best stories: an online model writes them while your PC keeps track of everything. You can skip this and connect one later in Settings, under Online."
+    />
+  );
+  if (!config) return heading;
   const set = (patch: Partial<ApiConfig>) => setConfig({ ...config, ...patch });
   const s = CONN[status?.state ?? "off"];
   const keyPage = KEY_PAGES[config.provider];
 
   return (
     <>
-      <Heading
-        title="Connect an Online Model"
-        sub={
-          mode === "online"
-            ? "Pick a provider, paste your key and the model's name. This model narrates your stories and keeps track of what happens in them."
-            : "Pick a provider, paste your key and the model's name, then choose what it takes over. Your PC does the rest."
-        }
-      />
+      {heading}
       <div className="glass rounded-3xl px-6 py-1">
         <Line label="Provider">
           <Segmented
@@ -327,16 +237,6 @@ function OnlineStep({ mode, config, setConfig }: { mode: Mode; config: ApiConfig
         <Line label="Model">
           <Input className="max-w-sm" aria-label="Model" value={config.model} placeholder="Model Name" spellCheck={false} onChange={(e) => set({ model: e.target.value })} />
         </Line>
-        {mode === "both" && (
-          <>
-            <Line label="Narration">
-              <Toggle label="Narration" checked={config.narration} onChange={(narration) => set({ narration })} />
-            </Line>
-            <Line label="Tracking">
-              <Toggle label="Tracking" checked={config.tracking} onChange={(tracking) => set({ tracking })} />
-            </Line>
-          </>
-        )}
         <Line label="Status">
           <span className="flex items-center gap-2 font-display text-[14px] font-medium tracking-wide" style={{ color: s.color }}>
             <span className={cn("size-2 rounded-full", status?.state === "checking" && "animate-pulse")} style={{ background: s.color, boxShadow: `0 0 10px ${s.color}` }} />
@@ -350,9 +250,40 @@ function OnlineStep({ mode, config, setConfig }: { mode: Mode; config: ApiConfig
   );
 }
 
+/**
+ * The storyteller's settings as they're typed, saved a moment after the last change so typing a
+ * key doesn't reconnect on every letter. Filled in, the storyteller narrates; the local model
+ * always keeps the tracking. `flush` saves at once (before leaving).
+ */
+export function useStoryteller() {
+  const [config, setConfig] = useState<ApiConfig | null>(null);
+  const changed = useRef(false);
+
+  useEffect(() => {
+    void getApi().then(setConfig);
+  }, []);
+
+  useEffect(() => {
+    if (!config || !changed.current) return;
+    const t = window.setTimeout(() => void setApi(config).catch(() => {}), 600);
+    return () => window.clearTimeout(t);
+  }, [config]);
+
+  const edit = useCallback((c: ApiConfig) => {
+    changed.current = true;
+    setConfig({ ...c, narration: apiReady(c), tracking: false });
+  }, []);
+
+  const flush = useCallback(async () => {
+    if (config && changed.current) await setApi(config).catch(() => {});
+  }, [config]);
+
+  return { config, edit, flush, ready: apiReady(config) };
+}
+
 /* All set: the tour, or straight in */
 
-function Ready({ mode, name, downloading, onTour, onSkip, busy }: { mode: Mode; name: string; downloading: boolean; onTour: () => void; onSkip: () => void; busy: boolean }) {
+function Ready({ name, downloading, onTour, onSkip, busy }: { name: string; downloading: boolean; onTour: () => void; onSkip: () => void; busy: boolean }) {
   const [asking, setAsking] = useState(false);
   return (
     <div className="flex flex-col items-center text-center">
@@ -363,9 +294,7 @@ function Ready({ mode, name, downloading, onTour, onSkip, busy }: { mode: Mode; 
       <p className="mt-3 max-w-md text-[15px] leading-relaxed text-muted-foreground">
         {downloading
           ? "Your downloads keep going in the background. Want a quick tour of WUPI while they finish?"
-          : mode === "online"
-            ? "Your online model is ready. Want a quick tour of WUPI before your first story?"
-            : "Want a quick tour of WUPI before your first story? It takes about two minutes."}
+          : "Want a quick tour of WUPI before your first story? It takes about two minutes."}
       </p>
 
       {asking ? (
@@ -410,10 +339,11 @@ function Ready({ mode, name, downloading, onTour, onSkip, busy }: { mode: Mode; 
 }
 
 /**
- * The first-run setup, on its own screen over the sky: a name, where the AI runs (suggested from
- * this PC's graphics card, processor and memory), the downloads that needs (started here, kept
- * going in the background), an online model's key, then the tour or straight in.
- * `onDone(tour)` hands over to the app.
+ * The first-run setup, on its own screen over the sky: a name, then what WUPI needs on this PC
+ * (the engines and memory picked for its graphics card, and the local model: Gemma E4B or one of
+ * the player's own; the downloads start here and keep going in the background), then an online
+ * storyteller (recommended, can be skipped), then the tour or straight in. `onDone(tour)` hands
+ * over to the app.
  */
 export function Setup({ onDone }: { onDone: (tour: boolean) => void }) {
   const { prefs } = usePrefs();
@@ -421,16 +351,10 @@ export function Setup({ onDone }: { onDone: (tour: boolean) => void }) {
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [system, setSystem] = useState<SystemInfo | null>(null);
   const [looking, setLooking] = useState(true);
-  const [advice, setAdvice] = useState<Advice | null>(null);
-  const [mode, setMode] = useState<Mode>("local");
-  const [pick, setPick] = useState<Pick>("best");
-  const [link, setLink] = useState("");
+  const [pick, setPick] = useState<Pick>("gemma");
   const [step, setStep] = useState<Step>("hello");
-  const [busy, setBusy] = useState(false);
   const [finishing, setFinishing] = useState(false);
-  const [config, setConfig] = useState<ApiConfig | null>(null);
-  const configChanged = useRef(false);
-  const picked = useRef(false);
+  const storyteller = useStoryteller();
 
   const refresh = useCallback(() => void setupStatus().then((s) => s && setStatus(s)), []);
 
@@ -438,18 +362,11 @@ export function Setup({ onDone }: { onDone: (tour: boolean) => void }) {
     void setupStatus().then((s) => {
       if (!s) return;
       setStatus(s);
-      setMode(s.mode);
+      setPick(startingPick(s));
     });
-    void getApi().then(setConfig);
     void systemInfo().then((sys) => {
       setLooking(false);
-      if (!sys) return;
-      setSystem(sys);
-      const a = advise(sys);
-      setAdvice(a);
-      setPick(a.mode === "local" ? a.tier : (TIERS.find((t) => fitOf(t, sys) !== "no")?.id ?? "lightest"));
-      // The suggestion is the starting choice, unless one was already made.
-      if (!picked.current) setMode(a.mode);
+      if (sys) setSystem(sys);
     });
   }, []);
 
@@ -458,39 +375,17 @@ export function Setup({ onDone }: { onDone: (tour: boolean) => void }) {
     if (plan.finished) refresh();
   }, [plan.finished, refresh]);
 
-  // Saved a moment after the last change, so typing a key doesn't reconnect on every letter.
-  useEffect(() => {
-    if (!config || !configChanged.current) return;
-    const t = window.setTimeout(() => void setApi(config).catch(() => {}), 600);
-    return () => window.clearTimeout(t);
-  }, [config]);
-
-  const editConfig = (c: ApiConfig) => {
-    configChanged.current = true;
-    setConfig(c);
-  };
-
-  // An online model narrates and tracks unless the user turns that off (PC + Online only).
-  const pickMode = (m: Mode) => {
-    picked.current = true;
-    setMode(m);
-    if (m !== "local" && config && (!config.narration || !config.tracking)) editConfig({ ...config, narration: true, tracking: true });
-  };
-
   if (!status) return null;
 
   const backend: Backend = system?.backend ?? status.gpu;
-  const steps = stepsFor(mode);
-  const at = Math.max(0, steps.indexOf(step));
-  const jobs = jobsFor(status, backend, pick, link);
+  const at = Math.max(0, STEPS.indexOf(step));
+  const jobs = jobsFor(status, backend, pick);
   const needsDownload = step === "local" && jobs.length > 0 && !plan.running && !plan.finished;
-  const onlineReady = !!config && !!config.key.trim() && !!config.model.trim() && !!config.baseUrl.trim();
-  // A storyteller of your own needs its link (or a file chosen) before going on.
-  const customReady = pick !== "custom" || status.narrator.ok || isModelLink(link) || plan.running;
-  const canNext = !busy && !finishing && (step !== "online" || onlineReady) && (step !== "local" || customReady);
+  // The engine build comes from what WUPI found on this PC: wait for it before downloading.
+  const canNext = !finishing && (step !== "local" || (!looking && pickReady(status, pick)));
 
   const go = (by: number) => {
-    const next = steps[at + by];
+    const next = STEPS[at + by];
     if (!next) return;
     if (next === "local") refresh();
     setStep(next);
@@ -507,8 +402,8 @@ export function Setup({ onDone }: { onDone: (tour: boolean) => void }) {
   const finish = async (tour: boolean) => {
     if (finishing) return;
     setFinishing(true);
-    if (config && configChanged.current) await setApi(config).catch(() => {});
-    await saveSetup(mode, true).catch(() => {});
+    await storyteller.flush();
+    await saveSetup(storyteller.ready ? "both" : "local", true).catch(() => {});
     if (!tour) await tourDone();
     if (!plan.running) void reloadAi();
     onDone(tour);
@@ -518,39 +413,37 @@ export function Setup({ onDone }: { onDone: (tour: boolean) => void }) {
     <div className="setup-screen fixed inset-0 z-[80] grid place-items-center p-8" role="dialog" aria-modal="true" aria-label="Set Up WUPI">
       {/* One height for every step, so the buttons below never move. */}
       <div className="welcome-panel glass-strong relative flex h-[50rem] max-h-full w-[60rem] max-w-full flex-col rounded-[2.25rem]">
-        <Button variant="ghost" size="icon" className="absolute top-5 right-5 z-10" aria-label="Set Up Later" disabled={busy || finishing} onClick={() => void finish(true)}>
+        <Button variant="ghost" size="icon" className="absolute top-5 right-5 z-10" aria-label="Set Up Later" disabled={finishing} onClick={() => void finish(true)}>
           <X />
         </Button>
 
         <div key={step} className="page-enter scroll-area flex min-h-0 flex-1 flex-col overflow-y-auto px-14 pt-10 pb-2">
           <div className="my-auto">
             {step === "hello" && <Hello />}
-            {step === "mode" && <ModeStep mode={mode} setMode={pickMode} system={system} looking={looking} advice={advice} />}
             {step === "local" && (
               <LocalStep
+                title="What WUPI Needs"
+                sub="WUPI looked at your PC and picked what fits it. It all downloads in the background, so you can finish setting up and take the tour while it does."
                 status={status}
                 system={system}
+                looking={looking}
                 backend={backend}
                 pick={pick}
                 setPick={setPick}
-                link={link}
-                setLink={setLink}
-                advice={advice}
                 refresh={refresh}
-                onBusy={setBusy}
               />
             )}
-            {step === "online" && <OnlineStep mode={mode} config={config} setConfig={editConfig} />}
-            {step === "ready" && <Ready mode={mode} name={prefs.callName} downloading={plan.running} busy={finishing} onTour={() => void finish(true)} onSkip={() => void finish(false)} />}
+            {step === "storyteller" && <StorytellerStep config={storyteller.config} setConfig={storyteller.edit} />}
+            {step === "ready" && <Ready name={prefs.callName} downloading={plan.running} busy={finishing} onTour={() => void finish(true)} onSkip={() => void finish(false)} />}
           </div>
         </div>
 
         <div className="flex items-center justify-between gap-4 px-10 pt-2 pb-8">
-          <Button variant="glass" size="icon-lg" aria-label="Back" disabled={at === 0 || busy || finishing} className={at === 0 ? "invisible" : undefined} onClick={() => go(-1)}>
+          <Button variant="glass" size="icon-lg" aria-label="Back" disabled={at === 0 || finishing} className={at === 0 ? "invisible" : undefined} onClick={() => go(-1)}>
             <ArrowLeft />
           </Button>
           <div className="flex items-center gap-2" aria-hidden>
-            {steps.map((s, i) => (
+            {STEPS.map((s, i) => (
               <span key={s} className="welcome-dot" data-on={i === at} data-past={i < at} />
             ))}
           </div>

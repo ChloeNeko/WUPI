@@ -73,6 +73,20 @@ const EPILOGUE_TOKENS: u32 = 1600;
 /// The longest an optional part of the prewarm (Performer reactions, fight plans) may hold the
 /// narrator slot before it's skipped for this turn. The tracker gets twice as long.
 const PREP_LIMIT: Duration = Duration::from_secs(120);
+
+/// The answer to prompt::BONDS (minds::bonds_schema), kept in the world's meta.
+#[derive(Deserialize, Serialize, Default)]
+struct BondsRead {
+    #[serde(default)]
+    people: Vec<BondRead>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct BondRead {
+    card: String,
+    name: String,
+    bond: String,
+}
 /// The "Previously" recap shows after this long away from a story (real time)...
 const RECAP_AWAY_SECS: u64 = 30 * 60;
 /// ...once the story has this many messages.
@@ -246,7 +260,7 @@ struct Building {
 }
 
 /// Managed by Tauri. The running engine, or why there isn't one. Replaced whole when the
-/// first-run setup or Settings > AI changes what runs (lib.rs `ai_reload`).
+/// first-run setup or Settings > Local changes what runs (lib.rs `ai_reload`).
 pub struct AiState(std::sync::RwLock<Result<Arc<Ai>, String>>);
 
 impl AiState {
@@ -839,6 +853,19 @@ impl Ai {
             if !current && w.memory_turns("turn")?.iter().any(|t| t == &reply.id) {
                 return Ok(());
             }
+            // The world was started over while the passages were embedded (the player flipped to
+            // another introduction): the place read before is gone, and storing it failed on its
+            // foreign key every time. An older snapshot's turn isn't kept then; the newer sync
+            // stores its own.
+            let here = match here {
+                Some(l) if !w.has_location(l)? => {
+                    if !current {
+                        return Ok(());
+                    }
+                    None
+                }
+                other => other,
+            };
             w.remember_turn(&reply.id, &parts, here)?;
             if current {
                 for t in w.memory_turns("turn")? {
@@ -1310,7 +1337,7 @@ impl Ai {
             let mark = s.history.first().filter(|m| m.role == "narrator").map(|m| story::variant(&m.text)).unwrap_or_default();
             w.set_meta("opening", &mark)?;
             // A new world starts at the hour its opening is set at.
-            if w.meta("clock")?.is_none() && let Some(at) = s.history.first().filter(|m| m.role == "narrator").and_then(|m| crate::world::clock::opening_time(&m.text)) {
+            if w.meta("clock")?.is_none() && let Some(at) = crate::world::clock::opening_time(compose::opening_text(s)) {
                 w.set_now(at)?;
             }
         }
@@ -2138,6 +2165,94 @@ impl Ai {
 
     /* NPC minds */
 
+    /// Where the people on the story's cards stand with the player (minds::BONDS): a Solo
+    /// character's Feelings Toward the Player when the card sets one, otherwise the storyteller's
+    /// read of the cards (prompt::BONDS), made once and kept in the world until the cards or the
+    /// opening change. Given to each of them in the world (minds.rs apply_bonds), so a lover
+    /// starts out loving the player and an arch nemesis hating them, never all neutral. Rust
+    /// applies it every turn, so someone met later gets theirs when they appear.
+    async fn bond_people(&self, s: &StoryIn) -> Result<(), String> {
+        let world = self.world(&s.chat_id)?;
+        let solo = s.card.kind == "character" && s.card.cast.as_deref() != Some("group");
+        // (label, name, description, feelings)
+        let mut people: Vec<(String, String, String, String)> = Vec::new();
+        if solo {
+            people.push(("card".into(), compose::clean(&s.card.name), s.card.description.clone(), s.card.feelings.clone()));
+        }
+        for (i, m) in s.members.iter().enumerate() {
+            people.push((format!("member{}", i + 1), compose::clean(&m.name), m.description.clone(), m.feelings.clone()));
+        }
+        // A Group with no members of its own is read as one card for everyone it names.
+        let whole_group = s.card.kind == "character" && !solo && s.members.is_empty();
+        if whole_group {
+            people.push(("card".into(), String::new(), s.card.description.clone(), String::new()));
+        }
+        people.retain(|p| !p.2.trim().is_empty() || minds::bond_feelings(&p.3).is_some());
+        if people.is_empty() {
+            return Ok(());
+        }
+        let mut wanted: Vec<(Vec<String>, String, bool)> =
+            people.iter().filter(|p| minds::bond_feelings(&p.3).is_some() && !p.1.is_empty()).map(|p| (vec![p.1.clone()], p.3.clone(), true)).collect();
+        // Every card is read, set ones too: the read finds the name the story knows them by
+        // when the card's own name isn't it ("Your Girlfriend" for Maddy).
+        let unread: Vec<(String, String, String)> = people.iter().filter(|p| !p.2.trim().is_empty()).map(|p| (p.0.clone(), p.1.clone(), p.2.clone())).collect();
+        let set_of = |label: &str| people.iter().find(|p| p.0 == label).map(|p| p.3.clone()).filter(|f| minds::bond_feelings(f).is_some());
+        if !unread.is_empty() && !prompt::BONDS.trim().is_empty() {
+            let key = story::variant(&format!("{unread:?}|{}|{}", s.player.description.trim(), compose::opening_text(s).trim()));
+            let cached = lock(&world).meta("bonds")?.and_then(|c| serde_json::from_str::<(String, BondsRead)>(&c).ok()).filter(|(k, _)| *k == key).map(|(_, r)| r);
+            let read = match cached {
+                Some(r) => Some(r),
+                None => {
+                    let labels: Vec<String> = unread.iter().map(|p| p.0.clone()).collect();
+                    let prompt = compose::bonds_prompt(s, &unread);
+                    let schema = minds::bonds_schema(&labels);
+                    match self.ask::<BondsRead>(queue::PREP, "bonds", || profiles::data(SLOT_MISC, &prompt, 400, 0.2, schema.clone())).await {
+                        Ok(r) => {
+                            let w = lock(&world);
+                            w.set_meta("bonds", &serde_json::to_string(&(key, &r)).unwrap_or_default())?;
+                            eprintln!("[ai] read the cards' bonds: {}", r.people.iter().map(|p| format!("{} {}", p.name, p.bond)).collect::<Vec<_>>().join(", "));
+                            Some(r)
+                        }
+                        Err(e) => {
+                            eprintln!("[ai] couldn't read the cards' bonds: {e}");
+                            None
+                        }
+                    }
+                }
+            };
+            for p in read.map(|r| r.people).unwrap_or_default() {
+                let Some(card) = unread.iter().find(|u| u.0 == p.card) else { continue };
+                let mut names = vec![compose::clean(&p.name)];
+                // A Solo card's own name finds them too, whatever the read called them.
+                if !card.1.is_empty() && !whole_group {
+                    names.push(card.1.clone());
+                }
+                names.retain(|n| !n.trim().is_empty());
+                if names.is_empty() {
+                    continue;
+                }
+                match set_of(&p.card) {
+                    Some(set) => wanted.push((names, set, true)),
+                    None if minds::bond_feelings(&p.bond).is_some() => wanted.push((names, p.bond, false)),
+                    None => {}
+                }
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let given = retry_busy(|| {
+            let mut w = lock(&world);
+            w.set_turn("", "")?;
+            w.apply_bonds(&wanted)
+        })
+        .await?;
+        if !given.is_empty() {
+            eprintln!("[ai] bonds given: {}", given.join(", "));
+        }
+        Ok(())
+    }
+
     /// After a narrator message: the Performer says how it landed inside each named person who
     /// is here and came up in it (feelings, a memory of the player, what they mean to do). Rust
     /// caps every shift (minds.rs) and applies it under the message and its version, so deleting
@@ -2730,7 +2845,7 @@ impl Ai {
                 if e.0 == h { e.1 += 1 } else { *e = (h, 0) }
                 e.1
             };
-            // The narrator's sampler and banned words from Settings > AI, read each turn.
+            // The narrator's sampler and banned words from Settings > Local, read each turn.
             let tuned = local::config();
             let temperature = tuned.temperature as f32 + 0.05 * rerolls.min(2) as f32;
             let budget = if open == Open::Epilogue { EPILOGUE_TOKENS } else { profiles::reply_tokens(&story.profile.length) };
@@ -2819,13 +2934,13 @@ pub fn ai_status(ai: State<'_, AiState>) -> Status {
     }
 }
 
-/// Settings > AI: the online model's settings.
+/// Settings > Online: the online model's settings.
 #[tauri::command]
 pub fn ai_api_get() -> api::ApiConfig {
     api::config()
 }
 
-/// Settings > AI: saves the settings and checks the connection again.
+/// Settings > Online: saves the settings and checks the connection again.
 #[tauri::command]
 pub fn ai_api_set(config: api::ApiConfig) -> Result<(), String> {
     // Everything but the key.
@@ -2837,25 +2952,32 @@ pub fn ai_api_set(config: api::ApiConfig) -> Result<(), String> {
     api::set_config(config)
 }
 
-/// Settings > AI: whether the online model is connected.
+/// Settings > Online: whether the online model is connected.
 #[tauri::command]
 pub fn ai_api_status() -> api::ApiStatus {
     api::status()
 }
 
-/// Settings > AI: checks the connection again now.
+/// The newest notice about the online storyteller (api::notify), for a page that opened after
+/// it was sent as the "api-notice" event.
 #[tauri::command]
-pub fn ai_api_check() {
-    api::recheck(true);
+pub fn ai_api_notice() -> Option<api::Notice> {
+    api::last_notice()
 }
 
-/// Settings > AI: the local narrator's sampler and banned words.
+/// Settings > Online: checks the connection again now.
+#[tauri::command]
+pub fn ai_api_check() {
+    api::recheck_in_settings(true);
+}
+
+/// Settings > Local: the local narrator's sampler and banned words.
 #[tauri::command]
 pub fn ai_local_get() -> local::LocalConfig {
     local::config()
 }
 
-/// The phrases learned from the player's rerolls and edits (phrases.rs), for Settings > AI.
+/// The phrases learned from the player's rerolls and edits (phrases.rs), for Settings > Local.
 #[tauri::command]
 pub fn ai_phrases_get() -> Vec<String> {
     phrases::learned()
@@ -2889,7 +3011,7 @@ pub async fn ai_nudge_read(ai: State<'_, AiState>, story: StoryIn, text: String)
     Ok(NudgeOut { keep: r.keep })
 }
 
-/// Settings > AI: saves them; the next reply uses them.
+/// Settings > Local: saves them; the next reply uses them.
 #[tauri::command]
 pub fn ai_local_set(config: local::LocalConfig) -> Result<(), String> {
     crate::logs::line(&format!("[settings] local narrator: {}", serde_json::to_string(&config).unwrap_or_default()));
@@ -3036,8 +3158,11 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
             }
         });
     }
-    // A new story gets its player's sheet and its opening place before the first turn.
-    if world_on && let Err(e) = retry_busy_job(|| ai.setup(&story, queue::PREP)).await {
+    // A new story gets its player's sheet and its opening place before the first turn. A card
+    // with no introduction opens on the player's first turn instead, so its world waits for it
+    // (the turn sets it up): built now, it could only be guessed from the cards.
+    let opens = !story.history.is_empty() || story.legacy.is_some();
+    if world_on && opens && let Err(e) = retry_busy_job(|| ai.setup(&story, queue::PREP)).await {
         eprintln!("[ai] story setup failed: {e}");
     }
     if world_on && sys.scenario && let Err(e) = ai.compile_scenario(&story).await {
@@ -3073,6 +3198,15 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
                 Err(e) => eprintln!("[ai] couldn't give minds from the Codex: {e}"),
                 _ => {}
             }
+        }
+    }
+    // Where the cards' people stand with the player: who the card says is a lover or a sworn
+    // enemy starts out feeling it (bond_people).
+    if world_on && sys.performer {
+        match tokio::time::timeout(PREP_LIMIT, ai.bond_people(&story)).await {
+            Ok(Err(e)) => eprintln!("[ai] bonds failed: {e}"),
+            Err(_) => eprintln!("[ai] reading the bonds took too long, skipped this turn"),
+            Ok(Ok(())) => {}
         }
     }
     // The passage walked the player somewhere in town (the tracker's "go"): they look around

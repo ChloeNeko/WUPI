@@ -11,7 +11,7 @@ import { NAV_BY_ID } from "@/lib/nav";
 /** The user's Player Cards: the personas they play as. */
 export function PlayerPage() {
   const nav = NAV_BY_ID.player;
-  const { players, savePlayer } = useLibrary();
+  const { players, savePlayer, saveCodex } = useLibrary();
   const [editing, setEditing] = useState<{ player: PlayerCard; isNew: boolean } | null>(null);
 
   if (editing) {
@@ -25,13 +25,15 @@ export function PlayerPage() {
         icon={nav.icon}
         color={nav.color}
         actions={
-          // Character cards from other apps, as personas to play.
+          // Character cards from other apps, as personas to play, with their lorebooks as Codex.
           <ImportButton
             label="Import Player Cards"
             accept=".png,.json,image/png,application/json"
             done={(n) => `Imported ${n} ${n === 1 ? "Player Card" : "Player Cards"}`}
             onFile={async (file) => {
-              savePlayer(await importPlayer(file));
+              const made = await importPlayer(file);
+              made.codex.forEach(saveCodex);
+              savePlayer(made.player);
               return 1;
             }}
           />

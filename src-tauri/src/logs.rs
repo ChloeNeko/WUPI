@@ -135,7 +135,7 @@ fn speed(t: &Value, key: &str) -> f64 {
 /// One AI completion, in full: a summary line, then its settings, prompt, answer and timings.
 /// `streamed` marks a streamed answer (the narrator, WUPI). A call with nothing to write (a cache
 /// warmup) leaves its prompt out, since the next real call on the slot carries the same one.
-/// `api` names the online model when the call went to one (Settings > AI), else it was local.
+/// `api` names the online model when the call went to one (Settings > Online), else it was local.
 pub fn call(body: &Value, output: &str, timings: Option<&Value>, ms: u128, streamed: bool, error: Option<&str>, api: Option<&str>) {
     let n = CALL.fetch_add(1, Ordering::SeqCst) + 1;
     let job = job(body["id_slot"].as_u64());

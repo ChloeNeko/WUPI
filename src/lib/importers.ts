@@ -202,7 +202,19 @@ async function readCardFile(file: File): Promise<{ card: ForeignCard; image: str
     throw new ImportError("That File Isn't a PNG or JSON Card");
   }
   if (!isObj(raw)) throw new ImportError("That File Isn't a Character Card");
-  return { card: readCard(raw), image: null };
+  try {
+    return { card: readCard(raw), image: null };
+  } catch (e) {
+    // A lorebook dropped here (a card's World Info often comes as its own JSON) is said so.
+    if (looksLikeBook(raw)) throw new ImportError("That's a Lorebook, Import It on the Codex Page");
+    throw e;
+  }
+}
+
+/** A lorebook's shape, in any of the apps': entries as a list or a map, or RisuAI's own. */
+function looksLikeBook(raw: Json): boolean {
+  const data = isObj(raw.data) ? raw.data : raw;
+  return Array.isArray(data.entries) || isObj(data.entries) || (str(raw.type) === "risu" && Array.isArray(raw.data));
 }
 
 /** What importing cards made: the cards, and the Codex that came inside them. */
@@ -233,10 +245,20 @@ export async function importCards(file: File): Promise<CardImport> {
   return { cards: [card], codex };
 }
 
-/** A character card as one of the user's own Player Cards. */
-export async function importPlayer(file: File): Promise<PlayerCard> {
+/** A character card as one of the user's own Player Cards. A lorebook inside it becomes a Codex
+ *  attached to the Player Card. */
+export async function importPlayer(file: File): Promise<{ player: PlayerCard; codex: Codex[] }> {
   const { card: c, image } = await readCardFile(file);
-  return { ...blankPlayer(), name: c.name || stem(file.name), image, description: describe(c) };
+  const player: PlayerCard = { ...blankPlayer(), name: c.name || stem(file.name), image, description: describe(c) };
+  const codex: Codex[] = [];
+  if (c.book) {
+    const book = readBook(c.book, `${player.name}'s Lore`);
+    if (book.entries.length) {
+      codex.push(book);
+      player.codex = [book.id];
+    }
+  }
+  return { player, codex };
 }
 
 /* Lorebooks */

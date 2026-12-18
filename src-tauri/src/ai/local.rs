@@ -1,4 +1,4 @@
-//! The local narrator's own settings (Settings > AI > This PC): its sampler, and words it may
+//! The local narrator's own settings (Settings > Local): its sampler, and words it may
 //! never write. Kept in Data\Settings\local.json and read at every turn, so a change takes effect
 //! from the next reply. The defaults are the sampler the narrator was tuned with (profiles.rs).
 //!

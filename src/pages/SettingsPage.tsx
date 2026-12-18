@@ -1,7 +1,7 @@
 import {
-  BookOpenText,
   Check,
   CircleUser,
+  Cloud,
   Cpu,
   Download,
   Eraser,
@@ -22,10 +22,11 @@ import { Toggle } from "@/components/common/Field";
 import { Page, PageHeader } from "@/components/common/Page";
 import { Segmented } from "@/components/common/Segmented";
 import { Select } from "@/components/common/Select";
-import { AiSection } from "@/components/settings/AiSection";
-import { ProfileForm, StoryForm } from "@/components/settings/ProfileForm";
-import { SystemsForm } from "@/components/settings/SystemsForm";
-import { ConfirmButton, Divider, Note, Row, STATE, Value, size, useEngineInfo, type Loaded } from "@/components/settings/parts";
+import { LocalSection } from "@/components/settings/LocalSection";
+import { OnlineSection } from "@/components/settings/OnlineSection";
+import { takeSettingsSection, type SettingsSection } from "@/lib/settingsSection";
+import { GeneralForm, ProfileForm } from "@/components/settings/ProfileForm";
+import { ConfirmButton, Divider, Note, Row, STATE, Value, Warning, size, useEngineInfo, type Loaded } from "@/components/settings/parts";
 import type { Card, Codex, PlayerCard } from "@/lib/cards";
 import { useChats, type Chat } from "@/lib/chats";
 import { useLibrary } from "@/lib/library";
@@ -35,14 +36,15 @@ import { ASTERISKS, BACKGROUNDS, DIALOGUES, STORY_TEXTS, TEXT_SCALE, TEXT_SIZES,
 import { checkForUpdates, installUpdate, useUpdate } from "@/lib/update";
 import { cn } from "@/lib/utils";
 
-type Section = "profile" | "story" | "systems" | "appearance" | "ai" | "storage" | "about";
+type Section = SettingsSection;
 
+/** Local and Online sit together but apart: the AI on this PC, and the storyteller online. */
 const SECTIONS: { id: Section; label: string; icon: LucideIcon }[] = [
   { id: "profile", label: "Profile", icon: CircleUser },
-  { id: "story", label: "Story", icon: BookOpenText },
-  { id: "systems", label: "Systems", icon: SlidersHorizontal },
+  { id: "general", label: "General", icon: SlidersHorizontal },
   { id: "appearance", label: "Appearance", icon: Palette },
-  { id: "ai", label: "AI", icon: Cpu },
+  { id: "local", label: "Local", icon: Cpu },
+  { id: "online", label: "Online", icon: Cloud },
   { id: "storage", label: "Storage", icon: HardDrive },
   { id: "about", label: "About", icon: Info },
 ];
@@ -79,14 +81,14 @@ function Appearance({ color }: { color: string }) {
   const { prefs, setPrefs } = usePrefs();
   return (
     <>
-      <Row label="Background">
-        <Segmented value={prefs.background} onChange={(background) => setPrefs({ background })} options={BACKGROUNDS.map((b) => ({ ...b, color }))} />
+      <Row label="Show WUPI">
+        <Toggle label="Show WUPI" checked={!prefs.assistantHidden} onChange={(shown) => setPrefs({ assistantHidden: !shown })} />
       </Row>
       <Row label="Reduce Motion">
         <Toggle label="Reduce Motion" checked={prefs.reduceMotion} onChange={(reduceMotion) => setPrefs({ reduceMotion })} />
       </Row>
-      <Row label="Show WUPI">
-        <Toggle label="Show WUPI" checked={!prefs.assistantHidden} onChange={(shown) => setPrefs({ assistantHidden: !shown })} />
+      <Row label="Background">
+        <Segmented value={prefs.background} onChange={(background) => setPrefs({ background })} options={BACKGROUNDS.map((b) => ({ ...b, color }))} />
       </Row>
 
       <Divider>Text Style</Divider>
@@ -105,8 +107,10 @@ function Appearance({ color }: { color: string }) {
       {/* The story's text in the colors and at the size picked, so the choice can be seen without opening a story. */}
       <div className="settings-sample py-5" style={{ "--chat-scale": TEXT_SCALE[prefs.textSize] } as CSSProperties}>
         <p>
-          The lantern gutters as the door swings wide. <span className="act">*She doesn&rsquo;t look up from the map.*</span>{" "}
-          <span className="speech">&ldquo;You came back,&rdquo;</span> she says.
+          Rain drums on the tavern roof while the fire crackles low, and the smell of spiced cider drifts between the crowded tables. Across the room, the old ranger
+          sets down her mug and studies you for a long moment. <span className="act">*She slides a worn silver coin across the table.*</span>{" "}
+          <span className="speech">&ldquo;Took you long enough. The north road is closed, and the only way through is the forest nobody comes back from.&rdquo;</span>{" "}
+          She leans closer, voice dropping. <span className="speech">&ldquo;So, are you still in?&rdquo;</span>
         </p>
       </div>
     </>
@@ -137,6 +141,7 @@ function Storage({ info, reload }: Loaded) {
   const { chats, saveChat } = useChats();
   const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
   const [working, setWorking] = useState<"memory" | "backup" | "restore" | null>(null);
+  const [warning, setWarning] = useState(false);
 
   const run = async (what: "memory" | "backup" | "restore", job: () => Promise<void>) => {
     if (working) return;
@@ -207,12 +212,6 @@ function Storage({ info, reload }: Loaded) {
 
   return (
     <>
-      <Row label="Saved Stories">
-        {info && <Value>{size(info.savesBytes)}</Value>}
-        <Button variant="glass" size="icon" aria-label="Open Saves Folder" onClick={() => openFolder("saves")}>
-          <FolderOpen />
-        </Button>
-      </Row>
       {info && (
         <Row label="Story Cache">
           <Value>{size(info.cacheBytes)}</Value>
@@ -221,20 +220,33 @@ function Storage({ info, reload }: Loaded) {
           </ConfirmButton>
         </Row>
       )}
-      <Row label="Memory">
-        {working === "memory" ? (
-          <LoaderCircle className="size-[18px] animate-spin text-muted-foreground" aria-hidden />
-        ) : (
-          <ConfirmButton label="Reset Memory" confirmLabel="Confirm Reset" disabled={!!working} onConfirm={() => void reset()}>
-            <RotateCcw />
-          </ConfirmButton>
-        )}
-      </Row>
       <Row label="Logs">
         <Button variant="glass" size="icon" aria-label="Open Logs Folder" onClick={() => openFolder("logs")}>
           <FolderOpen />
         </Button>
       </Row>
+      <Row label="Memory">
+        {working === "memory" ? (
+          <LoaderCircle className="size-[18px] animate-spin text-muted-foreground" aria-hidden />
+        ) : (
+          <Button variant="glass" size="icon" aria-label="Reset Memory" className="hover:text-destructive" disabled={!!working} onClick={() => setWarning(true)}>
+            <RotateCcw />
+          </Button>
+        )}
+      </Row>
+      {warning && (
+        <Warning
+          icon={RotateCcw}
+          title="Reset Memory?"
+          text="Every story forgets what it remembers of its past turns, and rebuilds it from its messages the next time you open it. Your stories, cards and Codex stay as they are. This can't be undone."
+          action="Reset Memory"
+          onCancel={() => setWarning(false)}
+          onConfirm={() => {
+            setWarning(false);
+            void reset();
+          }}
+        />
+      )}
 
       <Divider>Backups</Divider>
       <Row label="Create Backup">
@@ -280,7 +292,7 @@ function About({ color }: { color: string }) {
         <Button variant="glass" size="icon-lg" aria-label={label} onClick={() => void check()}>
           <Icon className={update === "checking" ? "animate-spin" : undefined} />
         </Button>
-        <Select className="w-60" label="Updates" value={prefs.updateMode} options={UPDATE_MODES} color={color} onChange={(updateMode) => setPrefs({ updateMode })} />
+        <Select className="w-56" label="Updates" value={prefs.updateMode} options={UPDATE_MODES} color={color} onChange={(updateMode) => setPrefs({ updateMode })} />
       </div>
       {/* Only the answer is spelled out; the button itself is an icon like every other. */}
       <p className="h-5 font-display text-[13px] font-medium tracking-wide text-muted-foreground">
@@ -293,7 +305,7 @@ function About({ color }: { color: string }) {
 
 export function SettingsPage() {
   const nav = NAV_BY_ID.settings;
-  const [section, setSection] = useState<Section>("profile");
+  const [section, setSection] = useState<Section>(() => takeSettingsSection() ?? "profile");
   const loaded = useEngineInfo();
 
   return (
@@ -319,7 +331,7 @@ export function SettingsPage() {
                 <Icon className="size-[18px]" style={active ? { color: nav.color } : undefined} strokeWidth={1.9} />
                 {s.label}
                 {/* The engine's light shows here only when it isn't simply ready. */}
-                {s.id === "ai" && loaded.info && loaded.info.narrator !== "ready" && (
+                {s.id === "local" && loaded.info && loaded.info.narrator !== "ready" && (
                   <span className="ml-auto size-2 animate-pulse rounded-full" style={{ background: STATE[loaded.info.narrator].color }} />
                 )}
               </button>
@@ -329,10 +341,10 @@ export function SettingsPage() {
 
         <div key={section} className="page-enter glass min-h-80 rounded-3xl px-8 py-2">
           {section === "profile" && <ProfileForm color={nav.color} />}
-          {section === "story" && <StoryForm color={nav.color} />}
-          {section === "systems" && <SystemsForm />}
+          {section === "general" && <GeneralForm color={nav.color} />}
           {section === "appearance" && <Appearance color={nav.color} />}
-          {section === "ai" && <AiSection color={nav.color} loaded={loaded} />}
+          {section === "local" && <LocalSection color={nav.color} loaded={loaded} />}
+          {section === "online" && <OnlineSection color={nav.color} />}
           {section === "storage" && <Storage {...loaded} />}
           {section === "about" && <About color={nav.color} />}
         </div>

@@ -1,11 +1,14 @@
-//! The first-run setup and Settings > AI: how WUPI runs its AI (on this PC, on this PC with an
-//! online model for narration and tracking, or online only) and, for the local model, which
-//! engine build and which model files. Kept in the WUPI folder's `Data\Settings\setup.json` (folder.rs).
+//! The first-run setup and Settings > Local: the local model WUPI always runs (it keeps track of
+//! everything, and tells the story unless an online storyteller does), and which engine builds
+//! and model files it runs on. Kept in the WUPI folder's `Data\Settings\setup.json` (folder.rs).
 //!
-//! The engine is llama.cpp's own release, the build WUPI is made for ([`ENGINE_BUILD`]), fetched
-//! for the graphics card this PC has. Models come from a link the player pastes (Hugging Face or
-//! any direct address) or files they already have. Everything fetched goes in the WUPI folder
-//! (Engine, Models), where updates to WUPI never touch it.
+//! The engines are llama.cpp's own release, the build WUPI is made for ([`ENGINE_BUILD`]), and
+//! stable-diffusion.cpp's ([`SD_BUILD`]), both fetched for the graphics card this PC has. Models
+//! come from a link (Hugging Face or any direct address) or files the player already has.
+//! Everything fetched goes in the WUPI folder (Engine, Models), where updates to WUPI never touch it.
+//!
+//! Online Only (no local model) was an option before 0.2.1. It can't be chosen anymore, but a
+//! WUPI set up that way keeps running on it until its local model is in (the 0.2.1 popup).
 //!
 //! A dev checkout (`engine/` and `models/` beside or above the exe, as in C:\WUPI) still runs with
 //! no setup at all (ai::engine::Paths::locate).
@@ -24,6 +27,16 @@ use tauri::{ipc::Channel, AppHandle, Manager};
 pub const ENGINE_BUILD: &str = "b12024";
 const RELEASES: &str = "https://github.com/ggml-org/llama.cpp/releases/download";
 
+/// The stable-diffusion.cpp release WUPI fetches for images, and what its files are named after.
+pub const SD_BUILD: &str = "master-1248-c48ce01";
+const SD_NAME: &str = "sd-master-c48ce01";
+const SD_RELEASES: &str = "https://github.com/leejet/stable-diffusion.cpp/releases/download";
+/// The image engine's folder inside Engine, apart from llama.cpp's: both bring their own ggml DLLs.
+const SD_DIR: &str = "Stable Diffusion";
+
+/// The version whose What's New popup asks an older install to set up the local model again.
+pub const NOTES: &str = "0.2.1";
+
 /// Set to stop the download in progress.
 static CANCEL: AtomicBool = AtomicBool::new(false);
 /// A download is running (only one at a time).
@@ -34,13 +47,18 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 pub struct Setup {
     /// The first-run setup was finished or closed.
     pub done: bool,
-    /// "local", "both" (an online model narrates and tracks, the local one does the rest) or
-    /// "online" (no local model at all). Empty until chosen: local.
+    /// "local" (the local model does everything) or "both" (an online storyteller narrates, the
+    /// local model does the rest). "online" (no local model at all) only from before 0.2.1.
+    /// Empty until chosen: local.
     pub mode: String,
     /// llama-server.exe.
     pub engine: Option<PathBuf>,
     pub narrator: Option<PathBuf>,
     pub embed: Option<PathBuf>,
+    /// stable-diffusion.cpp's sd-server.exe (or sd-cli.exe), for images.
+    pub stable: Option<PathBuf>,
+    /// The newest version whose What's New was seen (or that set WUPI up), so an update shows it once.
+    pub notes: String,
     /// The tour of the app that follows the setup was finished or skipped.
     pub tour: bool,
     /// The library kept by older versions inside the WebView (cards, Codex, Player Cards, stories)
@@ -52,7 +70,7 @@ impl Setup {
     /// Paths inside the WUPI folder are kept relative to it, so the folder can move.
     pub fn load(_app: &AppHandle) -> Setup {
         let mut s: Setup = fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        for p in [&mut s.engine, &mut s.narrator, &mut s.embed].into_iter().flatten() {
+        for p in [&mut s.engine, &mut s.narrator, &mut s.embed, &mut s.stable].into_iter().flatten() {
             *p = crate::folder::load(p);
         }
         s
@@ -64,7 +82,7 @@ impl Setup {
             fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         let mut s = self.clone();
-        for p in [&mut s.engine, &mut s.narrator, &mut s.embed].into_iter().flatten() {
+        for p in [&mut s.engine, &mut s.narrator, &mut s.embed, &mut s.stable].into_iter().flatten() {
             *p = crate::folder::store(p);
         }
         let tmp = f.with_extension("tmp");
@@ -72,17 +90,19 @@ impl Setup {
         fs::rename(&tmp, &f).map_err(|e| e.to_string())?;
         let shown = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "none".into());
         crate::logs::line(&format!(
-            "[setup] saved: mode {}, engine {}, storyteller {}, memory {}, setup {}, tour {}",
+            "[setup] saved: mode {}, engine {}, local model {}, memory {}, image engine {}, setup {}, tour {}",
             if self.mode.is_empty() { "local" } else { &self.mode },
             shown(&self.engine),
             shown(&self.narrator),
             shown(&self.embed),
+            shown(&self.stable),
             if self.done { "done" } else { "not done" },
             if self.tour { "done" } else { "not done" }
         ));
         Ok(())
     }
 
+    /// Only a WUPI set up before 0.2.1, until its local model is in.
     pub fn online_only(&self) -> bool {
         self.mode == "online"
     }
@@ -117,6 +137,16 @@ fn engine_assets(backend: &str) -> Result<Vec<String>, String> {
         "vulkan" => vec![format!("llama-{ENGINE_BUILD}-bin-win-vulkan-x64.zip")],
         "cpu" => vec![format!("llama-{ENGINE_BUILD}-bin-win-cpu-x64.zip")],
         other => return Err(format!("there's no {other} build of the engine")),
+    })
+}
+
+/// The release files each image engine build needs (CUDA also takes its runtime).
+fn stable_assets(backend: &str) -> Result<Vec<String>, String> {
+    Ok(match backend {
+        "cuda" => vec![format!("{SD_NAME}-bin-win-cuda12-x64.zip"), "cudart-sd-bin-win-cu12-x64.zip".into()],
+        "vulkan" => vec![format!("{SD_NAME}-bin-win-vulkan-x64.zip")],
+        "cpu" => vec![format!("{SD_NAME}-bin-win-cpu-x64.zip")],
+        other => return Err(format!("there's no {other} build of the image engine")),
     })
 }
 
@@ -258,13 +288,23 @@ fn unzip(zip: &Path, into: &Path) -> Result<(), String> {
     a.extract(into).map_err(|e| format!("couldn't unpack the engine: {e}"))
 }
 
-/// llama-server.exe somewhere in a folder.
-fn find_server(dir: &Path) -> Option<PathBuf> {
-    let direct = dir.join("llama-server.exe");
+/// A program by its file name somewhere in a folder.
+fn find_exe(dir: &Path, name: &str) -> Option<PathBuf> {
+    let direct = dir.join(name);
     if direct.is_file() {
         return Some(direct);
     }
-    fs::read_dir(dir).ok()?.flatten().filter(|e| e.path().is_dir()).find_map(|e| find_server(&e.path()))
+    fs::read_dir(dir).ok()?.flatten().filter(|e| e.path().is_dir()).find_map(|e| find_exe(&e.path(), name))
+}
+
+/// llama-server.exe somewhere in a folder.
+fn find_server(dir: &Path) -> Option<PathBuf> {
+    find_exe(dir, "llama-server.exe")
+}
+
+/// The image engine's program: its server, else its command line tool (older builds: sd.exe).
+fn find_stable(dir: &Path) -> Option<PathBuf> {
+    ["sd-server.exe", "sd-cli.exe", "sd.exe"].iter().find_map(|n| find_exe(dir, n))
 }
 
 /// Holds the one download slot while it runs.
@@ -321,6 +361,10 @@ pub struct Status {
     pub engine: Item,
     pub narrator: Item,
     pub embed: Item,
+    /// The image engine.
+    pub stable: Item,
+    /// Whether this version's What's New still has to be shown (an older install, set up before).
+    pub news: bool,
     /// Running from a WUPI folder with its own engine/ and models/ (a dev checkout).
     pub folder: Option<String>,
     /// The AI engine is up (or, online only, set up to answer).
@@ -354,6 +398,8 @@ pub async fn setup_status(app: AppHandle) -> Status {
         engine: item(engine.as_deref(), |_| true),
         narrator: item(narrator.as_deref(), is_gguf),
         embed: item(embed.as_deref(), is_gguf),
+        stable: item(s.stable.as_deref(), |_| true),
+        news: s.done && s.notes != NOTES,
         folder: folder.map(|f| f.display().to_string()),
         running,
         error,
@@ -366,9 +412,41 @@ pub async fn setup_status(app: AppHandle) -> Status {
 pub async fn setup_engine(app: AppHandle, backend: String, on: Channel<Progress>) -> Result<String, String> {
     let _slot = Slot::take()?;
     let assets = engine_assets(&backend)?;
-    let base = crate::folder::engine();
-    let dir = base.join(&backend);
-    let downloads = base.join("downloads");
+    let dir = crate::folder::engine().join(&backend);
+    let server = install(&app, &format!("{RELEASES}/{ENGINE_BUILD}"), &assets, dir, &on, Unpack::Llama).await?;
+    let mut s = Setup::load(&app);
+    s.engine = Some(server.clone());
+    s.save(&app)?;
+    Ok(server.display().to_string())
+}
+
+/// Fetches the image engine (stable-diffusion.cpp) for `backend` (cuda, vulkan or cpu). Returns
+/// where its program is.
+#[tauri::command]
+pub async fn setup_stable(app: AppHandle, backend: String, on: Channel<Progress>) -> Result<String, String> {
+    let _slot = Slot::take()?;
+    let assets = stable_assets(&backend)?;
+    let dir = crate::folder::engine().join(SD_DIR);
+    let program = install(&app, &format!("{SD_RELEASES}/{SD_BUILD}"), &assets, dir, &on, Unpack::Stable).await?;
+    let mut s = Setup::load(&app);
+    s.stable = Some(program.clone());
+    s.save(&app)?;
+    Ok(program.display().to_string())
+}
+
+/// Which engine a release is, for what to look for in it once unpacked.
+#[derive(Clone, Copy)]
+enum Unpack {
+    /// llama.cpp: only llama-server.exe is kept of its programs.
+    Llama,
+    /// stable-diffusion.cpp: its server and command line tool both stay.
+    Stable,
+}
+
+/// Fetches a release's zips into Engine's downloads folder (`release` is the address they're
+/// under), then unpacks them into a fresh `dir`. Returns the program WUPI runs from it.
+async fn install(app: &AppHandle, release: &str, assets: &[String], dir: PathBuf, on: &Channel<Progress>, kind: Unpack) -> Result<PathBuf, String> {
+    let downloads = crate::folder::engine().join("downloads");
     fs::create_dir_all(&downloads).map_err(|e| e.to_string())?;
     let http = client()?;
     let parts = assets.len();
@@ -376,7 +454,7 @@ pub async fn setup_engine(app: AppHandle, backend: String, on: Channel<Progress>
     for (i, name) in assets.iter().enumerate() {
         let to = downloads.join(name);
         if !to.is_file() {
-            fetch(&http, &format!("{RELEASES}/{ENGINE_BUILD}/{name}"), &to, i + 1, parts, &on).await?;
+            fetch(&http, &format!("{release}/{name}"), &to, i + 1, parts, on).await?;
         }
         zips.push(to);
     }
@@ -388,7 +466,7 @@ pub async fn setup_engine(app: AppHandle, backend: String, on: Channel<Progress>
         a.shutdown().await;
     }
     let unpack_dir = dir.clone();
-    let server = tauri::async_runtime::spawn_blocking(move || -> Result<PathBuf, String> {
+    let program = tauri::async_runtime::spawn_blocking(move || -> Result<PathBuf, String> {
         if unpack_dir.exists() {
             // Windows can hold a stopped program's files (or a virus scan a fresh one's) for a
             // moment longer: a few tries before giving up.
@@ -409,29 +487,32 @@ pub async fn setup_engine(app: AppHandle, backend: String, on: Channel<Progress>
                 return Err(e);
             }
         }
-        let server = find_server(&unpack_dir).ok_or("the engine download has no llama-server.exe")?;
-        // Only the server is ever run; llama.cpp's other tools aren't needed.
-        if let Some(bin) = server.parent() {
-            for e in fs::read_dir(bin).map_err(|e| e.to_string())?.flatten() {
-                let p = e.path();
-                if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) && p != server {
-                    let _ = fs::remove_file(p);
+        let program = match kind {
+            Unpack::Llama => {
+                let server = find_server(&unpack_dir).ok_or("the engine download has no llama-server.exe")?;
+                // Only the server is ever run; llama.cpp's other tools aren't needed.
+                if let Some(bin) = server.parent() {
+                    for e in fs::read_dir(bin).map_err(|e| e.to_string())?.flatten() {
+                        let p = e.path();
+                        if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) && p != server {
+                            let _ = fs::remove_file(p);
+                        }
+                    }
                 }
+                server
             }
-        }
+            Unpack::Stable => find_stable(&unpack_dir).ok_or("the image engine download has no sd-server.exe")?,
+        };
         for z in &zips {
             let _ = fs::remove_file(z);
         }
-        Ok(server)
+        Ok(program)
     })
     .await
     .map_err(|e| e.to_string())??;
     // The zips are gone; their folder goes too, so Engine holds only the builds.
     let _ = fs::remove_dir(&downloads);
-    let mut s = Setup::load(&app);
-    s.engine = Some(server.clone());
-    s.save(&app)?;
-    Ok(server.display().to_string())
+    Ok(program)
 }
 
 /// Fetches a model from a link and makes it the narrator's or the embedder's (`kind`).
@@ -515,16 +596,20 @@ fn discard_partials(models: &Path, downloads: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Saves how WUPI runs its AI (local, both or online) and, with `done`, that the first-run
-/// setup is over. Call ai_reload after for it to take effect.
+/// Saves how WUPI runs its AI (local, or both with an online storyteller) and, with `done`, that
+/// the first-run setup (or this version's What's New) is over. Online Only can't be chosen
+/// anymore. Call ai_reload after for it to take effect.
 #[tauri::command]
 pub fn setup_save(app: AppHandle, mode: String, done: bool) -> Result<(), String> {
-    if !matches!(mode.as_str(), "local" | "both" | "online") {
+    if !matches!(mode.as_str(), "local" | "both") {
         return Err("no such mode".into());
     }
     let mut s = Setup::load(&app);
     s.mode = mode;
     s.done = s.done || done;
+    if done {
+        s.notes = NOTES.into();
+    }
     s.save(&app)
 }
 
@@ -728,6 +813,9 @@ mod tests {
         assert!(direct_link("C:\\models\\model.gguf").is_err());
         assert_eq!(engine_assets("cuda").unwrap().len(), 2, "the build and its CUDA runtime");
         assert!(engine_assets("metal").is_err());
+        assert_eq!(stable_assets("cuda").unwrap().len(), 2, "the image engine and its CUDA runtime");
+        assert_eq!(stable_assets("vulkan").unwrap(), vec![format!("{SD_NAME}-bin-win-vulkan-x64.zip")]);
+        assert!(stable_assets("metal").is_err());
     }
 
     #[test]

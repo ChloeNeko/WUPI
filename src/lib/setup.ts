@@ -2,11 +2,18 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 
 /**
- * The first-run setup, the tour and Settings > AI (src-tauri/src/setup.rs): how WUPI runs its
- * AI, what this PC can handle, and the engine and model downloads.
+ * The first-run setup, the tour, the 0.2.1 popup and Settings > Local (src-tauri/src/setup.rs):
+ * the local model WUPI always runs, what this PC can handle, and the engine and model downloads.
+ *
+ * Since 0.2.1 the local model is a must: it keeps track of everything behind the scenes, and it
+ * tells the story too unless an online storyteller (Settings > Online) does. The engines (llama.cpp
+ * for text, stable-diffusion.cpp for images) and the memory (EmbeddingGemma 2) come by themselves,
+ * picked for the graphics card WUPI found, so the only choice left is the local model: Gemma E4B,
+ * or one of the player's own.
  */
 
-/** On this PC, on this PC with an online model for narration and tracking, or online only. */
+/** The local model does everything, or an online storyteller narrates while it does the rest.
+    "online" (no local model) is only ever read from a WUPI set up before 0.2.1. */
 export type Mode = "local" | "both" | "online";
 export type Backend = "cuda" | "vulkan" | "cpu";
 export type ModelKind = "narrator" | "embed";
@@ -25,15 +32,20 @@ export interface SetupStatus {
   /** The engine build this PC's graphics card wants. */
   gpu: Backend;
   engine: SetupItem;
+  /** The local model. */
   narrator: SetupItem;
   embed: SetupItem;
+  /** The image engine. */
+  stable: SetupItem;
+  /** This version's What's New still has to be shown (WUPI was set up by an older version). */
+  news: boolean;
   /** Running from a WUPI folder with its own engine and models (a dev checkout). */
   folder: string | null;
   running: boolean;
   error: string | null;
 }
 
-/** This PC, read by the backend for the setup's suggestions. */
+/** This PC, read by the backend for the setup. */
 export interface SystemInfo {
   gpu: { name: string; vram: number } | null;
   cpu: string;
@@ -52,47 +64,18 @@ export interface Progress {
   total: number;
 }
 
-export const MODES: { id: Mode; label: string }[] = [
-  { id: "local", label: "On This PC" },
-  { id: "both", label: "PC + Online" },
-  { id: "online", label: "Online Only" },
-];
+/* What WUPI downloads. Sizes are the files' own. */
 
-export const BACKENDS: { id: Backend; label: string }[] = [
-  { id: "cuda", label: "NVIDIA" },
-  { id: "vulkan", label: "AMD or Intel" },
-  { id: "cpu", label: "No GPU" },
-];
+/** The local model WUPI suggests: Gemma 4 E4B (the family WUPI's prompts are written for). */
+export const LOCAL_MODEL = {
+  name: "Gemma E4B",
+  file: "Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf",
+  url: "https://huggingface.co/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive/resolve/main/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf",
+  bytes: 6249794528,
+};
 
-/* What WUPI downloads. The storyteller is Fenrir X 26B (a Gemma 4 model, the family WUPI's prompts
-   are written for) in four sizes; memory is EmbeddingGemma 2. Sizes are the files' own. */
-
-export type TierId = "best" | "balanced" | "light" | "lightest";
-
-/** The storyteller to get: one of the sizes, or a model of the player's own ("custom"). */
-export type Pick = TierId | "custom";
-
-export interface Tier {
-  id: TierId;
-  label: string;
-  /** The file's quantization: how much the model was compressed to make it smaller. */
-  quant: string;
-  blurb: string;
-  url: string;
-  bytes: number;
-}
-
-/** The storyteller every size is a copy of. */
-export const STORYTELLER_MODEL = "Fenrir X 26B";
-
-const FENRIR = "https://huggingface.co/mradermacher/Fenrir-X-26B-A4B-i1-GGUF/resolve/main/Fenrir-X-26B-A4B.i1-";
-
-export const TIERS: Tier[] = [
-  { id: "best", label: "Best", quant: "Q5_K_M", blurb: "The least compressed copy: the richest, sharpest writing, and it needs the most room.", url: `${FENRIR}Q5_K_M.gguf`, bytes: 19132894048 },
-  { id: "balanced", label: "Balanced", quant: "Q4_K_M", blurb: "A little more compressed: writing nearly as good as Best, about 2 GB smaller.", url: `${FENRIR}Q4_K_M.gguf`, bytes: 16796019552 },
-  { id: "light", label: "Light", quant: "IQ4_XS", blurb: "Compressed further to fit smaller graphics cards. It still writes well.", url: `${FENRIR}IQ4_XS.gguf`, bytes: 13917729632 },
-  { id: "lightest", label: "Lightest", quant: "IQ3_M", blurb: "The most compressed copy, so it fits the most PCs. Its writing is a little plainer.", url: `${FENRIR}IQ3_M.gguf`, bytes: 12392567136 },
-];
+/** The local model to use: Gemma E4B, or a .gguf already on this PC. */
+export type Pick = "gemma" | "own";
 
 export const MEMORY_MODEL = {
   name: "EmbeddingGemma 2",
@@ -100,44 +83,43 @@ export const MEMORY_MODEL = {
   bytes: 309855520,
 };
 
+/** llama.cpp b12024's own downloads for each build (CUDA also takes its runtime). */
+export const ENGINE_BYTES: Record<Backend, number> = { cuda: 588692523, vulkan: 37516123, cpu: 24574821 };
+
+/** stable-diffusion.cpp master-1248-c48ce01's own downloads for each build (CUDA also takes its runtime). */
+export const STABLE_BYTES: Record<Backend, number> = { cuda: 443914317 + 563452046, vulkan: 32690988, cpu: 20657513 };
+
+/** Who made the graphics card WUPI found. */
+export type Vendor = "nvidia" | "amd" | "intel" | "none";
+
+export const VENDOR_LABEL: Record<Vendor, string> = { nvidia: "NVIDIA", amd: "AMD", intel: "Intel", none: "No Graphics Card" };
+
+/** The graphics card's maker, from its name, else from the engine build it wants. */
+export function vendorOf(sys: SystemInfo | null, backend: Backend): Vendor {
+  if (backend === "cpu") return "none";
+  const n = (sys?.gpu?.name ?? "").toLowerCase();
+  if (/nvidia|geforce|rtx|quadro/.test(n)) return "nvidia";
+  if (/amd|radeon/.test(n)) return "amd";
+  if (/intel|\barc\b/.test(n)) return "intel";
+  return backend === "cuda" ? "nvidia" : "amd";
+}
+
 /** Whether a pasted link looks like a direct .gguf file (the backend checks it again). */
 export function isModelLink(link: string) {
   const l = link.trim();
   return /^https?:\/\/\S+$/i.test(l) && /\.gguf$/i.test(l.split(/[?#]/)[0]);
 }
 
-/** llama.cpp b12024's own downloads for each build (CUDA also takes its runtime). */
-export const ENGINE_BYTES: Record<Backend, number> = { cuda: 588692523, vulkan: 37516123, cpu: 24574821 };
+/** The file's own name, without the folders. */
+export const fileName = (p: string | null) => (p ? (p.split(/[\\/]/).pop() ?? p) : "");
+
+/** Whether the local model set up now is Gemma E4B. */
+export const isGemma = (s: SetupStatus) => s.narrator.ok && fileName(s.narrator.path).toLowerCase() === LOCAL_MODEL.file.toLowerCase();
+
+/** The choice to start from: the player's own model when one is already set up, else Gemma E4B. */
+export const startingPick = (s: SetupStatus): Pick => (s.narrator.ok && !isGemma(s) ? "own" : "gemma");
 
 const GB = 1024 ** 3;
-
-/**
- * How a storyteller size runs here: all on the graphics card (fastest), shared with the PC's
- * memory (a Mixture of Experts model like this one still runs well that way), or not well at all.
- * Room is left for the story caches, Windows and everything else that's open.
- */
-export type Fit = "gpu" | "shared" | "no";
-
-export function fitOf(tier: Tier, sys: SystemInfo): Fit {
-  const vram = sys.gpu?.vram ?? 0;
-  if (sys.backend === "cpu" || vram < 6 * GB) return "no";
-  if (tier.bytes + 3 * GB <= vram) return "gpu";
-  if (tier.bytes + 3 * GB <= vram + sys.ram - 10 * GB) return "shared";
-  return "no";
-}
-
-export const FIT_LABEL: Record<Fit, string> = {
-  gpu: "Fits in Your VRAM",
-  shared: "Uses VRAM + RAM",
-  no: "Too Big for This PC",
-};
-
-/** What each fit means, said once under the sizes. */
-export const FIT_NOTE: Record<Fit, string> = {
-  gpu: "It fits in your graphics card's VRAM, the fastest way to run.",
-  shared: "Your graphics card's VRAM and your PC's RAM share the work: it runs well, a little slower than all in VRAM.",
-  no: "This PC doesn't have the room for it, so it may not run well.",
-};
 
 /** The graphics card's name without the maker's marks: "GeForce RTX 5070 Ti Laptop GPU". */
 export function gpuName(sys: SystemInfo) {
@@ -159,39 +141,11 @@ export function gb(n: number) {
   return `${sold ?? Math.round(v)} GB`;
 }
 
-export interface Advice {
-  mode: Mode;
-  tier: TierId;
-  /** Why, in a sentence about this PC. */
-  why: string;
-}
-
-/** What this PC should do: the best storyteller that runs well here, else Online Only. */
-export function advise(sys: SystemInfo): Advice {
-  const full = TIERS.find((t) => fitOf(t, sys) === "gpu");
-  const shared = TIERS.find((t) => fitOf(t, sys) === "shared");
-  const card = gpuName(sys) || "graphics card";
-  if (full) return { mode: "local", tier: full.id, why: `Your ${card} can run WUPI's storyteller all on its own, the fastest way to play.` };
-  if (shared)
-    return {
-      mode: "local",
-      tier: shared.id,
-      why: `Your ${card} and ${gb(sys.ram)} of memory can run WUPI's storyteller together. Private, free, and it works offline.`,
-    };
-  if (sys.backend === "cpu" || !sys.gpu)
-    return { mode: "online", tier: "lightest", why: "WUPI didn't find a graphics card it can use, so an online model will tell your stories much faster." };
-  return {
-    mode: "online",
-    tier: "lightest",
-    why: `Your ${card} has ${gb(sys.gpu.vram)} of VRAM, less than WUPI's storyteller needs. An online model is the smoother choice.`,
-  };
-}
-
 /* Calls to the backend */
 
-/** In `bun run dev` in a plain browser, `?onboarding` (or `?tour`) previews the setup with this
-    PC made up, and downloads that only pretend. Never in a real build. */
-const PREVIEW = import.meta.env.DEV && !isTauri() && typeof location !== "undefined" && /[?&](onboarding|tour)\b/.test(location.search);
+/** In `bun run dev` in a plain browser, `?onboarding` (or `?tour`, or `?news` for the 0.2.1 popup)
+    previews the setup with this PC made up, and downloads that only pretend. Never in a real build. */
+const PREVIEW = import.meta.env.DEV && !isTauri() && typeof location !== "undefined" && /[?&](onboarding|tour|news)\b/.test(location.search);
 
 const PREVIEW_STATUS: SetupStatus = {
   done: false,
@@ -201,13 +155,26 @@ const PREVIEW_STATUS: SetupStatus = {
   engine: { path: null, ok: false, size: 0 },
   narrator: { path: null, ok: false, size: 0 },
   embed: { path: null, ok: false, size: 0 },
+  stable: { path: null, ok: false, size: 0 },
+  news: false,
   folder: null,
   running: false,
   error: null,
 };
 
 export async function setupStatus(): Promise<SetupStatus | null> {
-  if (PREVIEW) return { ...PREVIEW_STATUS, done: !/[?&]onboarding\b/.test(location.search) };
+  if (PREVIEW) {
+    // ?news: an older WUPI with its engine, memory and a model of its own, opening 0.2.1.
+    const news = /[?&]news\b/.test(location.search);
+    const had: Partial<SetupStatus> = news
+      ? {
+          engine: { path: "C:\\WUPI\\Engine\\cuda\\llama-server.exe", ok: true, size: 1 },
+          embed: { path: "C:\\WUPI\\Models\\embeddinggemma-2-Q8_0.gguf", ok: true, size: MEMORY_MODEL.bytes },
+          narrator: { path: "C:\\WUPI\\Models\\Fenrir-X-26B-A4B.i1-Q5_K_M.gguf", ok: true, size: 19132894048 },
+        }
+      : {};
+    return { ...PREVIEW_STATUS, ...had, done: !/[?&]onboarding\b/.test(location.search), tour: news, news };
+  }
   if (!isTauri()) return null;
   return invoke<SetupStatus>("setup_status").catch(() => null);
 }
@@ -249,15 +216,21 @@ async function pretend(bytes: number, on: (p: Progress) => void) {
 }
 let pretendCancel = false;
 
-/** Fetches the engine build for this PC (or the one picked). Rejects with the reason. */
+/** Fetches the engine build for this PC. Rejects with the reason. */
 export async function downloadEngine(backend: Backend, on: (p: Progress) => void): Promise<string> {
   if (PREVIEW) return pretend(ENGINE_BYTES[backend], on);
   return invoke<string>("setup_engine", { backend, on: channel(on) });
 }
 
+/** Fetches the image engine build for this PC. Rejects with the reason. */
+export async function downloadStable(backend: Backend, on: (p: Progress) => void): Promise<string> {
+  if (PREVIEW) return pretend(STABLE_BYTES[backend], on);
+  return invoke<string>("setup_stable", { backend, on: channel(on) });
+}
+
 /** Fetches a model from a link (Hugging Face or a direct address). Rejects with the reason. */
 export async function downloadModel(kind: ModelKind, url: string, on: (p: Progress) => void): Promise<string> {
-  if (PREVIEW) return pretend(kind === "embed" ? MEMORY_MODEL.bytes : TIERS[0].bytes, on);
+  if (PREVIEW) return pretend(kind === "embed" ? MEMORY_MODEL.bytes : LOCAL_MODEL.bytes, on);
   return invoke<string>("setup_model_link", { kind, url, on: channel(on) });
 }
 
@@ -271,8 +244,9 @@ export function cancelDownload() {
   if (isTauri()) void invoke("setup_cancel").catch(() => {});
 }
 
-/** Saves the mode and, with `done`, that the setup is over. Takes effect with reloadAi. */
-export async function saveSetup(mode: Mode, done: boolean): Promise<void> {
+/** Saves the mode and, with `done`, that the setup (or this version's What's New) is over. Takes
+    effect with reloadAi. */
+export async function saveSetup(mode: Exclude<Mode, "online">, done: boolean): Promise<void> {
   if (isTauri()) await invoke("setup_save", { mode, done });
 }
 
@@ -285,7 +259,7 @@ export async function reloadAi(): Promise<string | null> {
 }
 
 /** Saves the mode, then starts the AI on it. Rejects when the AI couldn't start. */
-export async function applySetup(mode: Mode, done: boolean): Promise<void> {
+export async function applySetup(mode: Exclude<Mode, "online">, done: boolean): Promise<void> {
   await saveSetup(mode, done);
   const why = await reloadAi();
   if (why) throw why;
@@ -306,7 +280,7 @@ export function bytes(n: number) {
 /* The download queue: everything the local model needs, one after another, kept going in the
    background through the setup, the tour and the app. When the last part is in, the AI starts. */
 
-export type PartId = "engine" | "narrator" | "embed";
+export type PartId = "engine" | "narrator" | "embed" | "stable";
 
 export interface PlanPart {
   id: PartId;
@@ -400,24 +374,21 @@ export function planShare(p: PlanState) {
 
 /**
  * The downloads a choice needs, leaving out what's already on this PC: the engine, the memory,
- * then the storyteller (a size, or with `pick` "custom" the model at `link`, whose size is only
- * known once it starts). A custom pick without a link has no storyteller to fetch.
+ * Gemma E4B (unless `pick` is a model of the player's own, chosen from this PC, or Gemma E4B is
+ * already the local model), then the image engine last, since nothing waits on it yet.
  */
-export function jobsFor(status: SetupStatus, backend: Backend, pick: Pick, link = ""): Job[] {
+export function jobsFor(status: SetupStatus, backend: Backend, pick: Pick): Job[] {
   const out: Job[] = [];
   if (!status.engine.ok) out.push({ id: "engine", label: "The Engine", bytes: ENGINE_BYTES[backend], run: (on) => downloadEngine(backend, on) });
   if (!status.embed.ok) out.push({ id: "embed", label: "The Memory", bytes: MEMORY_MODEL.bytes, run: (on) => downloadModel("embed", MEMORY_MODEL.url, on) });
-  if (!status.narrator.ok) {
-    if (pick === "custom") {
-      const url = link.trim();
-      if (isModelLink(url)) out.push({ id: "narrator", label: "The Storyteller", bytes: 0, run: (on) => downloadModel("narrator", url, on) });
-    } else {
-      const t = TIERS.find((x) => x.id === pick) ?? TIERS[0];
-      out.push({ id: "narrator", label: "The Storyteller", bytes: t.bytes, run: (on) => downloadModel("narrator", t.url, on) });
-    }
-  }
+  if (pick === "gemma" && !isGemma(status))
+    out.push({ id: "narrator", label: LOCAL_MODEL.name, bytes: LOCAL_MODEL.bytes, run: (on) => downloadModel("narrator", LOCAL_MODEL.url, on) });
+  if (!status.stable.ok) out.push({ id: "stable", label: "The Image Engine", bytes: STABLE_BYTES[backend], run: (on) => downloadStable(backend, on) });
   return out;
 }
+
+/** Whether a choice is ready to go: a model of the player's own has to be chosen first. */
+export const pickReady = (status: SetupStatus, pick: Pick) => pick === "gemma" || status.narrator.ok;
 
 /** Bumped when the queue is thrown away, so a run still winding down leaves the state alone. */
 let generation = 0;
@@ -481,6 +452,7 @@ export async function startPlan(list: Job[]): Promise<void> {
       await run;
       if (gen !== generation) return;
       patchPart(job.id, { state: "done", done: plan.parts.find((p) => p.id === job.id)?.bytes ?? job.bytes });
+      if (job.id !== "stable") aiChanged = true;
     } catch (e) {
       // Thrown away while it ran: discardPlan has already cleared the state.
       if (gen !== generation) return;
@@ -488,6 +460,8 @@ export async function startPlan(list: Job[]): Promise<void> {
       const cancelled = why === "cancelled";
       patchPart(job.id, { state: cancelled ? "waiting" : "failed" });
       setPlan({ ...plan, running: false, speed: 0, error: cancelled ? null : why.charAt(0).toUpperCase() + why.slice(1) });
+      // Only the image engine stopped: what the AI runs on is all in, so it starts on it anyway.
+      if (job.id === "stable") await startAi();
       return;
     } finally {
       if (current === run) current = null;
@@ -496,6 +470,20 @@ export async function startPlan(list: Job[]): Promise<void> {
   if (gen !== generation) return;
   setPlan({ ...plan, running: false, finished: true, speed: 0 });
   // Everything's here: start the AI on it.
+  await startAi();
+}
+
+/** A part the AI runs on (the engine, the memory, the local model) came in and the AI hasn't
+    started on it yet. The image engine alone doesn't restart it: nothing of the AI changed. */
+let aiChanged = false;
+
+async function startAi() {
+  if (!aiChanged) return;
+  aiChanged = false;
+  // A WUPI that ran online only (set up before 0.2.1) moves onto its local model once all of it
+  // is in, keeping the online model as its storyteller.
+  const s = await setupStatus();
+  if (s?.mode === "online" && s.engine.ok && s.embed.ok && s.narrator.ok) await saveSetup("both", false).catch(() => {});
   await reloadAi();
 }
 
@@ -514,7 +502,7 @@ let discarding = false;
 /**
  * Cancels the queue for good: the download in progress stops and its half fetched files are
  * deleted (setup.rs setup_discard). Parts that already finished stay installed. Afterwards the
- * queue is empty, so the setup or Settings > AI can start it again from nothing.
+ * queue is empty, so the setup or Settings > Local can start it again from nothing.
  */
 export async function discardPlan(): Promise<void> {
   if (discarding) return;

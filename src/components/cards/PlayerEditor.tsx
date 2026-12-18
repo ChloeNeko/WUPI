@@ -1,3 +1,4 @@
+import { CodexPicker } from "@/components/cards/CodexPicker";
 import { EditorShell } from "@/components/cards/EditorShell";
 import { Field, Input, Textarea } from "@/components/common/Field";
 import { PLAYER_META, type PlayerCard } from "@/lib/cards";
@@ -38,6 +39,11 @@ export function PlayerEditor({ initial, isNew, onClose }: PlayerEditorProps) {
     >
       <Field label="Name" htmlFor="player-name">
         <Input id="player-name" value={player.name} maxLength={80} onChange={(e) => patch({ name: e.target.value })} autoFocus={isNew} />
+      </Field>
+      {/* Their own lore (a past, a homeland, a power), told to the story only when it comes up,
+          so the description can stay about who they are. */}
+      <Field label="Codex" htmlFor="player-codex">
+        <CodexPicker id="player-codex" value={player.codex ?? []} onChange={(codex) => patch({ codex })} />
       </Field>
       <Field label="Description" htmlFor="player-desc">
         <Textarea

@@ -5,31 +5,32 @@ import { setupStatus } from "@/lib/setup";
 import { cn } from "@/lib/utils";
 
 type Key = keyof Systems;
-type Group = "world" | "dice" | "people" | "economy" | "recaps";
+type Group = "recap" | "skill" | "player" | "npc" | "world";
 
 /**
  * The engine's systems, a few switches at a time. Each switch turns a whole group on or off, and
  * a group sits dimmed while one it builds on is off. What each group holds, and why it needs the
  * others, mirrors Systems::settle in src-tauri/src/ai/systems.rs:
- * - Living World: the game master's facts, places, people and items, reading what changed after
- *   each reply, time of day, threads, scenario goals, events, and the wider world moving on.
- * - Dice Rolls: how actions turn out (the referee) and fight plans.
- * - Living People: people's feelings and plans, rumors spreading, and life out of sight.
- * - Economy: prices, buying and selling, and owned places. Rolls the referee's dice.
- * - Recaps: the Previously card after time away. Needs nothing.
+ * - Story Recap: the Previously card after time away. Needs nothing.
+ * - Skill Check: how actions turn out (the referee's dice) and fight plans.
+ * - Player Tracking: reading what changed after each reply, and the player's threads.
+ * - NPC Tracking: people's feelings and plans, rumors spreading, and life out of sight.
+ * - World Tracking: the game master's facts, places, people and items, time of day, scenario
+ *   goals, events, the wider world moving on, and the economy (prices, buying and selling, owned
+ *   places; the economy also rolls the referee's dice, so it rests while Skill Check is off).
  */
 const GROUPS: { id: Group; label: string; keys: Key[]; needs?: Group[] }[] = [
-  { id: "world", label: "Living World", keys: ["engineNarrator", "world", "tracker", "time", "archivist", "scenario", "events", "developer"] },
-  { id: "dice", label: "Dice Rolls", keys: ["referee", "tactics"], needs: ["world"] },
-  { id: "people", label: "Living People", keys: ["performer", "rumors", "offscreen"], needs: ["world"] },
-  { id: "economy", label: "Economy", keys: ["economy"], needs: ["world", "dice"] },
-  { id: "recaps", label: "Recaps", keys: ["recap"] },
+  { id: "recap", label: "Story Recap", keys: ["recap"] },
+  { id: "skill", label: "Skill Check", keys: ["referee", "tactics"], needs: ["world"] },
+  { id: "player", label: "Player Tracking", keys: ["tracker", "archivist"], needs: ["world"] },
+  { id: "npc", label: "NPC Tracking", keys: ["performer", "rumors", "offscreen"], needs: ["world"] },
+  { id: "world", label: "World Tracking", keys: ["engineNarrator", "world", "time", "scenario", "events", "developer", "economy"] },
 ];
 
-function Row({ label, dim, children }: { label: string; dim?: boolean; children: ReactNode }) {
+export function Row({ label, dim, children }: { label: string; dim?: boolean; children: ReactNode }) {
   return (
-    <div className="flex min-h-16 items-center justify-between gap-6 border-b border-[var(--border)] py-4 last:border-b-0">
-      <span className={cn("font-display text-[15px] font-medium tracking-wide transition-opacity duration-300", dim && "opacity-40")}>{label}</span>
+    <div className="flex min-h-16 items-center justify-between gap-6 border-b border-[var(--border)] py-5 last:border-b-0">
+      <span className={cn("font-display text-[15px] font-semibold tracking-wide transition-opacity duration-300", dim && "opacity-40")}>{label}</span>
       {children}
     </div>
   );
@@ -48,7 +49,8 @@ export function SystemsForm() {
   const on = (g: Group) => GROUPS.find((x) => x.id === g)!.keys.every((k) => s[k]);
   const set = (g: Group, value: boolean) =>
     setPrefs({ systems: { ...s, ...Object.fromEntries(GROUPS.find((x) => x.id === g)!.keys.map((k) => [k, value])) } });
-  // Online Only can't build a world: everything resting on it waits with it.
+  // Online only (a WUPI set up before 0.2.1, until its local model is in) can't build a world:
+  // everything resting on it waits with it.
   const allowed = (g: Group) => !(online && g === "world");
   const runs = (g: Group): boolean => on(g) && allowed(g) && (GROUPS.find((x) => x.id === g)!.needs ?? []).every(runs);
 
@@ -56,7 +58,7 @@ export function SystemsForm() {
     <>
       {online && (
         <p className="border-b border-[var(--border)] py-4 text-sm leading-relaxed text-muted-foreground">
-          The Living World needs the AI on this PC, so it rests while WUPI runs Online Only, and everything built on it rests too. Recaps still work.
+          Tracking needs the local model, so it rests until WUPI's local model is set up in Settings, under Local. Story Recap still works.
         </p>
       )}
       {GROUPS.map(({ id, label, needs }) => {

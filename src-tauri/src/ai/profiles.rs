@@ -67,7 +67,7 @@ pub fn prose(slot: u32, prompt: &str, n_predict: u32, temperature: f32, bans: &[
     b
 }
 
-/// The narrator: prose, on the sampler set in Settings > AI (local.rs). Its defaults are the ones
+/// The narrator: prose, on the sampler set in Settings > Local (local.rs). Its defaults are the ones
 /// `prose` uses.
 pub fn narrator(slot: u32, prompt: &str, n_predict: u32, temperature: f32, bans: &[u32], tuned: &super::local::LocalConfig) -> Value {
     let mut b = prose(slot, prompt, n_predict, temperature, bans);

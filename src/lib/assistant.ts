@@ -47,6 +47,9 @@ export interface Now {
   story?: string;
   storyCard?: string;
   playingAs?: string;
+  /** The Profile's pronouns and description: with a chat's first message, and after a change. */
+  pronouns?: string;
+  about?: string;
 }
 
 /** The conversation exactly as the model sees it. Model turns are its JSON, word for word. */

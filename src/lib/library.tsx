@@ -51,10 +51,9 @@ function migrateCard(raw: LegacyCard): Card {
   const single = introduction ?? greeting ?? "";
   return { ...rest, introductions: rest.introductions ?? (single ? [single] : []), codex: rest.codex ?? [] };
 }
-/** Player cards no longer carry Codex. */
-function migratePlayer(raw: PlayerCard & { codex?: string[] }): PlayerCard {
-  const { codex: _codex, ...rest } = raw;
-  return rest;
+/** Player Cards saved before they could carry Codex start with none. */
+function migratePlayer(raw: Omit<PlayerCard, "codex"> & { codex?: string[] }): PlayerCard {
+  return { ...raw, codex: Array.isArray(raw.codex) ? raw.codex : [] };
 }
 
 export function LibraryProvider({ children }: { children: ReactNode }) {
@@ -114,12 +113,14 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     (id: string) => setCards((l) => l.filter((c) => c.id !== id).map((c) => ({ ...c, members: c.members?.filter((m) => m !== id) }))),
     [],
   );
-  const savePlayer = useCallback((p: PlayerCard) => setPlayers((l) => upsert(l, p)), []);
+  // One from an older backup may come without its Codex list.
+  const savePlayer = useCallback((p: PlayerCard) => setPlayers((l) => upsert(l, migratePlayer(p))), []);
   const deletePlayer = useCallback((id: string) => setPlayers((l) => l.filter((p) => p.id !== id)), []);
   const saveCodex = useCallback((x: Codex) => setCodex((l) => upsert(l, x)), []);
   const deleteCodex = useCallback((id: string) => {
     setCodex((l) => l.filter((x) => x.id !== id));
     setCards((l) => l.map((c) => (c.codex.includes(id) ? { ...c, codex: c.codex.filter((k) => k !== id) } : c)));
+    setPlayers((l) => l.map((p) => ((p.codex ?? []).includes(id) ? { ...p, codex: p.codex.filter((k) => k !== id) } : p)));
   }, []);
 
   return (

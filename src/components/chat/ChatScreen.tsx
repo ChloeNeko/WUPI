@@ -23,10 +23,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -36,9 +38,11 @@ import {
   type ReactNode,
 } from "react";
 import { Nudge } from "@/components/chat/Nudge";
+import { SceneMenu } from "@/components/chat/SceneMenu";
 import { SendIcon } from "@/components/chat/SendIcon";
 import { MenuItem, PopMenu } from "@/components/common/Menu";
-import { KIND_BY_ID, PLAYER_META, type Card, type PlayerCard } from "@/lib/cards";
+import { castOf, KIND_BY_ID, PLAYER_META, type Card, type PlayerCard } from "@/lib/cards";
+import { sameName, speakerParts } from "@/lib/speakers";
 import { MAX_KEPT_NUDGES, messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/chats";
 import { smartQuotes, snapToWords, toParagraphs, type Mark } from "@/lib/chatText";
 import { useLibrary } from "@/lib/library";
@@ -68,6 +72,8 @@ export interface ChatPlayer {
   name: string;
   description: string;
   image: string | null;
+  /** Ids of the Codex on their Player Card. */
+  codex: string[];
 }
 
 interface ChatScreenProps {
@@ -83,6 +89,8 @@ type Selection = { id: string; start: number; end: number; x: number; y: number;
 type Pending = { id: string; fresh: boolean } | null;
 
 const POP_HALF = 176;
+/** How long an introduction must stay on screen before the world is set up again for it. */
+const INTRO_SETTLE_MS = 2000;
 
 /* A typo or a rephrase, not a different deed: a few characters changed, at most about a twelfth
    of the message. Those keep what happened without asking. */
@@ -134,12 +142,13 @@ function Dots() {
    A message only parses again when its own text or highlights change. */
 const sameMarks = (a: Mark[] | undefined, b: Mark[] | undefined) =>
   (a?.length ?? 0) === (b?.length ?? 0) && (a ?? []).every((m, i) => m.start === b![i].start && m.end === b![i].end && m.className === b![i].className);
-const Paragraphs = memo(ParagraphsInner, (p, n) => p.text === n.text && p.speech === n.speech && sameMarks(p.marks, n.marks));
+const Paragraphs = memo(ParagraphsInner, (p, n) => p.text === n.text && p.speech === n.speech && p.from === n.from && p.to === n.to && sameMarks(p.marks, n.marks));
 
-function ParagraphsInner({ text, speech, marks }: { text: string; speech: string; marks?: Mark[] }) {
+/** `from` and `to` show only that stretch of the text, with offsets counted in all of it. */
+function ParagraphsInner({ text, speech, marks, from, to }: { text: string; speech: string; marks?: Mark[]; from?: number; to?: number }) {
   return (
     <>
-      {toParagraphs(text, marks).map((segs, i) => (
+      {toParagraphs(text, marks, from, to).map((segs, i) => (
         <p key={i}>
           {segs.map((s) => (
             <span key={s.offset} data-o={s.offset} className={cn(s.speech && speech, s.act && "chat-act", s.marks)}>
@@ -179,6 +188,71 @@ function StreamedParagraphs({ store, marks, onGrow }: { store: StreamStore; mark
   return <Paragraphs text={text} speech="chat-speech" marks={marks} />;
 }
 
+/* A Group's replies come member by member (lib/speakers.ts): each part under its speaker's own
+   portrait and name, as if each of them answered in turn. The scene before the first name goes
+   under the group's card. */
+type Face = { name: string; image: string | null };
+/** The Group, its members, and the names a reply can open a part with (the members first). */
+type Cast = { card: Card; members: Card[]; names: string[] };
+
+function faceOf(name: string | null, cast: Cast): Face {
+  const group = { name: cast.card.name.trim() || "Untitled", image: cast.card.image };
+  if (name === null) return group;
+  const member = cast.members.find((c) => sameName(c.name, name));
+  if (member) return { name: member.name.trim() || name, image: member.image };
+  if (sameName(cast.card.name, name)) return group;
+  return { name, image: null };
+}
+
+/** The portrait and name at the top of a reply: whoever leads its first part. */
+function GroupFace({ text, cast, icon, tools }: { text: string; cast: Cast; icon: LucideIcon; tools: ReactNode }) {
+  const first = useMemo(() => speakerParts(text, cast.names)[0], [text, cast.names]);
+  const face = faceOf(first?.name ?? null, cast);
+  return (
+    <>
+      <Portrait image={face.image} icon={icon} className="is-narrator" />
+      <div className="chat-head">
+        <div className="chat-name">{face.name}</div>
+        <div className="chat-tools">{tools}</div>
+      </div>
+    </>
+  );
+}
+
+function StreamedGroupFace({ store, ...rest }: { store: StreamStore; cast: Cast; icon: LucideIcon; tools: ReactNode }) {
+  const text = useSyncExternalStore(store.subscribe, store.get);
+  return <GroupFace text={text} {...rest} />;
+}
+
+/** The reply's parts, each after the first opening on its speaker's portrait and name. */
+function GroupParagraphs({ text, cast, icon, marks }: { text: string; cast: Cast; icon: LucideIcon; marks?: Mark[] }) {
+  const parts = useMemo(() => speakerParts(text, cast.names), [text, cast.names]);
+  return (
+    <>
+      {parts.map((p, i) => {
+        const face = i > 0 ? faceOf(p.name, cast) : null;
+        return (
+          <Fragment key={`${i}:${p.name ?? ""}`}>
+            {face && (
+              <div className="chat-part-head">
+                <Portrait image={face.image} icon={icon} className="is-narrator" />
+                <span className="chat-name">{face.name}</span>
+              </div>
+            )}
+            <Paragraphs text={text} from={p.start} to={p.end} speech="chat-speech" marks={marks} />
+          </Fragment>
+        );
+      })}
+    </>
+  );
+}
+
+function StreamedGroupParagraphs({ store, cast, icon, marks, onGrow }: { store: StreamStore; cast: Cast; icon: LucideIcon; marks: Mark[]; onGrow: () => void }) {
+  const text = useSyncExternalStore(store.subscribe, store.get);
+  useLayoutEffect(onGrow, [text, onGrow]);
+  return <GroupParagraphs text={text} cast={cast} icon={icon} marks={marks} />;
+}
+
 function ToolButton({ label, onClick, className, children }: { label: string; onClick: () => void; className?: string; children: ReactNode }) {
   return (
     <button type="button" aria-label={label} className={cn("chat-ib", className)} onClick={onClick}>
@@ -194,6 +268,24 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const { cards, codex, players } = useLibrary();
   const kind = KIND_BY_ID[card.kind];
   const narratorName = card.name.trim() || "Untitled";
+  // The solo characters the card brings: a Group's members, or a Scenario's or World's Characters.
+  const castCards = useMemo(() => castOf(card, cards), [card, cards]);
+  // A Group's replies are shown member by member.
+  const group = useMemo<Cast | null>(
+    () =>
+      card.kind === "character" && card.cast === "group"
+        ? { card, members: castCards, names: [...castCards.map((c) => c.name), card.name].filter((n) => n.trim()) }
+        : null,
+    [card, castCards],
+  );
+  // The story's Codex: the card's, its characters' own, and the Player Card's, each once.
+  const playerCodex = (player.codex ?? []).join("\n");
+  const codexIds = useMemo(() => {
+    const ids = new Set(card.codex);
+    for (const c of castCards) for (const k of c.codex) ids.add(k);
+    for (const k of playerCodex.split("\n")) if (k) ids.add(k);
+    return ids;
+  }, [card.codex, castCards, playerCodex]);
 
   const [chat, setChat] = useState<Chat>(initial);
   const [pending, setPending] = useState<Pending>(null);
@@ -237,6 +329,12 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   // The whole choice being typed into the box, while it's still typing.
   const mimicFull = useRef<string | null>(null);
   const followRef = useRef(0);
+  // An introduction just flipped to, before the world is set up again for it (setVersion).
+  const introSettle = useRef<number | null>(null);
+  const cancelIntroSettle = () => {
+    if (introSettle.current !== null) window.clearTimeout(introSettle.current);
+    introSettle.current = null;
+  };
   const baseline = useRef(initial);
   const latest = useRef(chat);
   latest.current = chat;
@@ -251,8 +349,8 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   // A message sent before that work finished waits for it in the backend's queue. Until its
   // reply starts, the box is locked, so nothing else can be sent on top of it.
   const [queued, setQueued] = useState(false);
-  /* The change notice: what the engine read from the newest reply, with Undo (Settings > Story >
-     Show Story Updates). It goes when the story moves on, and Undo is only offered until then. */
+  /* The change notice: what the engine read from the newest reply, with Undo (Settings > General >
+     Story Notifications). It goes when the story moves on, and Undo is only offered until then. */
   const [notice, setNotice] = useState<{ reply: string; lines: string[]; state: "shown" | "undoing" | "undone" | "late" } | null>(null);
   const [noticeHeld, setNoticeHeld] = useState(false);
   const noticesOn = useRef(prefs.changeNotices);
@@ -288,6 +386,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     () => () => {
       abortRef.current?.abort();
       if (mimicRef.current !== null) window.clearTimeout(mimicRef.current);
+      if (introSettle.current !== null) window.clearTimeout(introSettle.current);
       cancelAnimationFrame(followRef.current);
       if (latest.current !== baseline.current) saveChat(latest.current);
     },
@@ -303,12 +402,9 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       legacy,
       chatId,
       card,
-      members: (card.members ?? [])
-        .map((id) => cards.find((c) => c.id === id))
-        .filter((c): c is Card => !!c)
-        .map((c) => ({ name: c.name, description: c.description })),
+      members: castCards.map((c) => ({ name: c.name, description: c.description, feelings: c.feelings ?? "" })),
       player: { name: player.name, description: player.description },
-      codex: codex.filter((x) => card.codex.includes(x.id)).flatMap((x) => x.entries),
+      codex: codex.filter((x) => codexIds.has(x.id)).flatMap((x) => x.entries),
       profile: { pronouns, perspective, length },
       systems,
       history: history
@@ -317,7 +413,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       // Read as the story stands when it's sent, without remaking every job that holds ctxFor.
       kept: latest.current.kept ?? [],
     }),
-    [chatId, legacy, card, cards, codex, player.name, player.description, pronouns, perspective, length, systems],
+    [chatId, legacy, card, castCards, codex, codexIds, player.name, player.description, pronouns, perspective, length, systems],
   );
 
   /* Whenever the story changes without the narrator writing, the backend brings the world in line
@@ -473,6 +569,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     if (trashAsk === null && editAsk === null) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
         setTrashAsk(null);
         setEditAsk(null);
         setReplayHot(false);
@@ -593,6 +690,8 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     running.current = true;
+    // The turn sets the world up for whatever introduction it opens on (ai_narrate).
+    cancelIntroSettle();
     stick.current = true;
     setFailure(null);
     setPending(target);
@@ -693,6 +792,14 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     void runNarrator(history, { id: crypto.randomUUID(), fresh: true }, { flags, onFail: () => actions.current.send() }).finally(() => setQueued(false));
   };
 
+  /* The story's background (SceneMenu): saved at once, so the backdrop behind the story
+     (App.tsx) changes with it even while a reply is still being written. */
+  const setBackground = (background: string | null | undefined) => {
+    act(background === undefined ? "set the background back to the card's" : background ? "changed the background" : "removed the background");
+    setChat((c) => ({ ...c, background }));
+    saveChat({ ...latest.current, background });
+  };
+
   /* A nudge waits for the next message. It's read at once, so the turn finds it ready, and one
      the player asked to last ("from now on") moves to the kept ones, sent every turn. */
   const addNudge = (raw: string) => {
@@ -743,14 +850,26 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     void runNarrator(history, { id: last.id, fresh: false }, { job, rerollOf: last.id, onFail: () => actions.current.reroll() });
   };
 
-  /* Cycling versions of the newest message swaps the world to that version's state too. */
+  /* Cycling versions of the newest message swaps the world to that version's state too. Flipping
+     through a card's introductions before the first turn sets the world up again for the one on
+     screen, a long job, so it waits until the player stops on one: flipping quickly through
+     five of them once set up a world for each in turn while the first reply waited. */
   const setVersion = (id: string, j: number) => {
     if (busy) return;
     act(`showed version ${j + 1} of ${messages.find((m) => m.id === id)?.versions.length ?? "?"} of message ${id}`);
     const next = messages.map((m) => (m.id === id ? { ...m, current: j } : m));
     setChat((c) => ({ ...c, messages: next }));
     clearTransient();
-    if (next[next.length - 1]?.id === id) resync(next);
+    if (next[next.length - 1]?.id !== id) return;
+    cancelIntroSettle();
+    if (next.length === 1 && next[0].intro) {
+      introSettle.current = window.setTimeout(() => {
+        introSettle.current = null;
+        if (!running.current) resync(latest.current.messages);
+      }, INTRO_SETTLE_MS);
+    } else {
+      resync(next);
+    }
   };
 
   /* Try Again: rewind to just before the latest major moment (entering the boss chamber, the
@@ -1126,12 +1245,22 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
         key={m.id}
         className={cn("chat-msg chat-ai", mode, settled.current.has(m.id) && "is-settled", doomed(i) && "is-doomed", isEditing && "is-editing")}
       >
-        <Portrait image={card.image} icon={kind.icon} className="is-narrator" />
+        {group ? (
+          streaming ? (
+            <StreamedGroupFace store={streamed} cast={group} icon={kind.icon} tools={tools(m, i)} />
+          ) : (
+            <GroupFace text={messageText(m)} cast={group} icon={kind.icon} tools={tools(m, i)} />
+          )
+        ) : (
+          <Portrait image={card.image} icon={kind.icon} className="is-narrator" />
+        )}
         <div className="chat-body">
-          <div className="chat-head">
-            <div className="chat-name">{narratorName}</div>
-            <div className="chat-tools">{tools(m, i)}</div>
-          </div>
+          {!group && (
+            <div className="chat-head">
+              <div className="chat-name">{narratorName}</div>
+              <div className="chat-tools">{tools(m, i)}</div>
+            </div>
+          )}
           {waiting ? (
             <Dots />
           ) : isEditing ? (
@@ -1140,7 +1269,13 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
             <div className="chat-textwrap" ref={newest ? wrapRef : undefined}>
               <div className={cn("chat-text", selectable && "chat-selectable")} onMouseUp={selectable ? (e) => onSelect(e, m) : undefined}>
                 {streaming ? (
-                  <StreamedParagraphs store={streamed} marks={marks} onGrow={keepInView} />
+                  group ? (
+                    <StreamedGroupParagraphs store={streamed} cast={group} icon={kind.icon} marks={marks} onGrow={keepInView} />
+                  ) : (
+                    <StreamedParagraphs store={streamed} marks={marks} onGrow={keepInView} />
+                  )
+                ) : group ? (
+                  <GroupParagraphs text={messageText(m)} cast={group} icon={kind.icon} marks={marks} />
                 ) : (
                   <Paragraphs text={messageText(m)} speech="chat-speech" marks={marks} />
                 )}
@@ -1223,6 +1358,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
 
   return (
     <div className="chat-root" style={{ "--c": kind.color, "--chat-scale": TEXT_SCALE[prefs.textSize] ?? 1 } as CSSProperties}>
+      <SceneMenu value={chat.background} cardImage={card.background ?? null} color={kind.color} onChange={setBackground} />
       <div
         ref={listRef}
         className="chat-scroll"

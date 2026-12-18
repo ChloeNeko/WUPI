@@ -26,7 +26,7 @@ export const UPDATE_MODES: { id: UpdateMode; label: string }[] = [
 
 /**
  * Which systems run beyond the narrator, sent with every story. All off is the narrator alone
- * with memory and Codex. Settings > Systems shows them as a few plain switches, each turning a
+ * with memory and Codex. Settings > General shows them as a few plain switches, each turning a
  * group of these on or off (components/settings/SystemsForm.tsx). Mirrors
  * src-tauri/src/ai/systems.rs.
  */

@@ -52,6 +52,12 @@ pub struct NowIn {
     pub story_card: Option<String>,
     #[serde(default)]
     pub playing_as: Option<String>,
+    /// The user's Profile (Settings): their pronouns and how WUPI describes them. Sent with the
+    /// first message of a chat and again whenever it changes, not with every message.
+    #[serde(default)]
+    pub pronouns: Option<String>,
+    #[serde(default)]
+    pub about: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -122,6 +128,12 @@ fn now_tag(n: &NowIn) -> String {
     let mut out = format!("<now page=\"{}\"", compose::attr(&n.page));
     if !n.user.trim().is_empty() {
         out += &format!(" user=\"{}\"", compose::attr(n.user.trim()));
+    }
+    if let Some(p) = n.pronouns.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        out += &format!(" pronouns=\"{}\"", compose::attr(p));
+    }
+    if let Some(a) = n.about.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+        out += &format!(" about_user=\"{}\"", compose::attr(a));
     }
     if let Some(s) = &n.story {
         out += &format!(" open_story=\"{}\"", compose::attr(s));
@@ -318,6 +330,8 @@ pub(super) fn tools(r: &RefsIn) -> Vec<Value> {
     let story = refs(&r.stories);
     let kind = choice(&["character", "scenario", "world"]);
     let cast = choice(&["solo", "group"]);
+    // Mirrors FEELINGS in src/lib/cards.ts ("auto" for Read From the Card).
+    let feelings = choice(&["auto", "stranger", "friend", "close_friend", "lover", "family", "admirer", "wary", "afraid", "rival", "enemy", "nemesis"]);
     let entry_new = json!({
         "type": "object",
         "properties": { "keywords": { "type": "array", "minItems": 1, "items": text() }, "description": text() },
@@ -333,6 +347,7 @@ pub(super) fn tools(r: &RefsIn) -> Vec<Value> {
             ("codex", ref_list(&r.codex), false),
             ("cast", o(cast.clone()), false),
             ("members", ref_list(&r.solo), false),
+            ("feelings", o(feelings.clone()), false),
         ]),
         tool("list_codex", vec![]),
         tool("create_codex", vec![
@@ -379,6 +394,7 @@ pub(super) fn tools(r: &RefsIn) -> Vec<Value> {
                 ("detach_codex", ref_list(&r.codex), false),
                 ("cast", o(cast.clone()), false),
                 ("members", ref_list(&r.solo), false),
+                ("feelings", o(feelings.clone()), false),
             ]),
             tool("delete_card", vec![("card", o(c.clone()), true)]),
             tool("open_card", vec![("card", o(c.clone()), true)]),

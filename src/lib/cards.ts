@@ -3,6 +3,25 @@ import { BookMarked, Drama, Earth, ScrollText, UserRound, type LucideIcon } from
 export type CardKind = "character" | "scenario" | "world";
 export type CharacterCast = "solo" | "group";
 
+/** Where a Solo character stands with the player when a story starts. Each sets their trust,
+ *  affection and fear (world/minds.rs BONDS); the story moves them from there. "" reads it from
+ *  the cards. Mirrored in ai/wupi.rs ("auto" there for ""). */
+export const FEELINGS = [
+  { id: "", label: "Read From the Card" },
+  { id: "stranger", label: "Stranger" },
+  { id: "friend", label: "Friend" },
+  { id: "close_friend", label: "Close Friend" },
+  { id: "lover", label: "Lover" },
+  { id: "family", label: "Family" },
+  { id: "admirer", label: "Admirer" },
+  { id: "wary", label: "Wary" },
+  { id: "afraid", label: "Afraid" },
+  { id: "rival", label: "Rival" },
+  { id: "enemy", label: "Enemy" },
+  { id: "nemesis", label: "Arch Nemesis" },
+] as const;
+export type Feelings = (typeof FEELINGS)[number]["id"];
+
 export interface CardKindMeta {
   id: CardKind;
   label: string;
@@ -40,8 +59,13 @@ export interface Card {
   codex: string[];
   /** Characters only. */
   cast?: CharacterCast;
-  /** Group characters: ids of the solo characters in the group. */
+  /** Ids of solo characters: a Group's members, or the Characters in a Scenario or World. */
   members?: string[];
+  /** The picture behind this card's stories, as a data URL, cropped to 16:9. */
+  background?: string | null;
+  /** A Solo character's Feelings Toward the Player when a story starts: one of FEELINGS, or
+   *  empty (or missing) to have the storyteller read it from the cards. */
+  feelings?: Feelings;
   createdAt: number;
   updatedAt: number;
 }
@@ -52,6 +76,8 @@ export interface PlayerCard {
   name: string;
   image: string | null;
   description: string;
+  /** Ids of the Codex attached to this persona: what the stories know about them, by keyword. */
+  codex: string[];
   createdAt: number;
   updatedAt: number;
 }
@@ -82,7 +108,8 @@ export function blankCard(kind: CardKind): Card {
     description: "",
     introductions: [""],
     codex: [],
-    ...(kind === "character" ? { cast: "solo" as const, members: [] } : {}),
+    ...(kind === "character" ? { cast: "solo" as const } : {}),
+    members: [],
     createdAt: now,
     updatedAt: now,
   };
@@ -90,7 +117,7 @@ export function blankCard(kind: CardKind): Card {
 
 export function blankPlayer(): PlayerCard {
   const now = Date.now();
-  return { id: crypto.randomUUID(), name: "", image: null, description: "", createdAt: now, updatedAt: now };
+  return { id: crypto.randomUUID(), name: "", image: null, description: "", codex: [], createdAt: now, updatedAt: now };
 }
 
 export function blankEntry(): CodexEntry {
@@ -106,3 +133,17 @@ export const CODEX_META = {
   icon: BookMarked,
   color: "var(--pastel-mint)",
 };
+
+/** Whether a card has people of its own: a Group's members, or the Characters in a Scenario or World. */
+export function hasCast(card: Card): boolean {
+  return card.kind === "character" ? card.cast === "group" : true;
+}
+
+/** The solo characters a card brings into its stories, in the order they were picked. A solo
+ *  character brings none: a Group it used to be keeps no members. */
+export function castOf(card: Card, cards: Card[]): Card[] {
+  if (!hasCast(card)) return [];
+  return (card.members ?? [])
+    .map((id) => cards.find((c) => c.id === id))
+    .filter((c): c is Card => !!c && c.kind === "character" && c.cast !== "group" && c.id !== card.id);
+}

@@ -1,5 +1,6 @@
-import { ChevronDown, LoaderCircle } from "lucide-react";
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { ChevronDown, LoaderCircle, X, type LucideIcon } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "@/components/common/Button";
 import { engineInfo, type EngineInfo } from "@/lib/narrator";
 import { cn } from "@/lib/utils";
@@ -113,7 +114,77 @@ export function ConfirmButton({ label, confirmLabel, disabled, onConfirm, childr
   );
 }
 
-/* What the backend knows about the engine and the disk, shared by AI and Storage. */
+/**
+ * A warning before something that can't be undone: what it does, then Cancel or the action.
+ * Clicking outside it cancels too.
+ */
+export function Warning({ icon: Icon, title, text, action, onCancel, onConfirm }: { icon: LucideIcon; title: string; text: string; action: string; onCancel: () => void; onConfirm: () => void }) {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onCancel();
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [onCancel]);
+  // On the page itself: Settings' frosted panels would hold a fixed layer inside them.
+  return createPortal(
+    <div className="chat-modal" style={{ zIndex: 92 }} onMouseDown={onCancel}>
+      <div className="chat-dialog max-w-md" role="alertdialog" aria-modal="true" aria-label={title} onMouseDown={(e) => e.stopPropagation()}>
+        <Icon className="chat-dialog-icon" strokeWidth={2} aria-hidden />
+        <div className="chat-dialog-title">{title}</div>
+        <p className="-mt-1 text-center text-[14px] leading-relaxed text-muted-foreground">{text}</p>
+        <div className="chat-dialog-row">
+          <button type="button" className="chat-db" aria-label="Cancel" autoFocus onClick={onCancel}>
+            <X strokeWidth={2.4} />
+          </button>
+          <button type="button" className="chat-db is-danger" aria-label={action} onClick={onConfirm}>
+            <Icon />
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/**
+ * Settings that save a moment after the last change (so dragging a slider or typing a key
+ * doesn't write on every step), and once more if Settings closes before then. Null until loaded.
+ */
+export function useSaved<T>(load: () => Promise<T | null>, save: (v: T) => Promise<void>): [T | null, (v: T) => void] {
+  const [value, setValue] = useState<T | null>(null);
+  const pending = useRef<T | null>(null);
+  const timer = useRef(0);
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  useEffect(() => {
+    void load().then(setValue);
+    // Loaded once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(
+    () => () => {
+      window.clearTimeout(timer.current);
+      if (pending.current) void saveRef.current(pending.current).catch(() => {});
+    },
+    [],
+  );
+  const change = useCallback((v: T) => {
+    setValue(v);
+    pending.current = v;
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      pending.current = null;
+      void saveRef.current(v).catch(() => {});
+    }, 600);
+  }, []);
+  return [value, change];
+}
+
+/* What the backend knows about the engine and the disk, shared by Local and Storage. */
 
 export type Loaded = { info: EngineInfo | null; error: string | null; loading: boolean; reload: () => void };
 

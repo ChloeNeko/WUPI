@@ -1,4 +1,4 @@
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 
 const NOISE =
   "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.5 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>\")";
@@ -261,9 +261,10 @@ const MOTES: [left: number, bottom: number, seconds: number, delay: number][] = 
  * page), hills on the horizon with a lit tower and a cat watching it all, and now and then
  * something in the sky. It follows the time of day through html[data-sky] (lib/sky.ts).
  * While a story is open (`matte`) it all fades to a plain dark matte, so the story has the
- * screen to itself and the sky stops running.
+ * screen to itself and the sky stops running. A story with a background of its own (`image`,
+ * from the story or its card) shows that picture over the matte instead, kept dim.
  */
-export function Backdrop({ matte = false, reroll = "" }: { matte?: boolean; reroll?: string }) {
+export function Backdrop({ matte = false, reroll = "", image = null }: { matte?: boolean; reroll?: string; image?: string | null }) {
   const layers = useRef<(HTMLCanvasElement | null)[]>([]);
   const figures = useRef<(HTMLCanvasElement | null)[]>([]);
   const placed = useRef<Placed[]>([]);
@@ -275,6 +276,13 @@ export function Backdrop({ matte = false, reroll = "" }: { matte?: boolean; rero
   useEffect(() => {
     document.documentElement.dataset.backdrop = matte ? "matte" : "sky";
   }, [matte]);
+
+  // The picture stays while it fades out, so taking it away doesn't blink.
+  const [photo, setPhoto] = useState(image);
+  useEffect(() => {
+    if (image) setPhoto(image);
+    document.documentElement.dataset.photo = image ? "true" : "false";
+  }, [image]);
 
   // The fixed stars, redrawn only when the window changes size.
   useEffect(() => {
@@ -399,6 +407,8 @@ export function Backdrop({ matte = false, reroll = "" }: { matte?: boolean; rero
 
       {/* The story's backdrop: a plain dark plum, matte. */}
       <div className="sky-matte" />
+      {/* Or the story's own picture. */}
+      <div className="sky-photo" data-on={!!image} style={photo ? { backgroundImage: `url("${photo}")` } : undefined} />
       {/* Settings > Appearance > Background: Dim lays this over the sky and the matte alike. */}
       <div className="sky-shade" />
       <div className="absolute inset-0 opacity-[0.035] mix-blend-overlay" style={{ backgroundImage: NOISE }} />

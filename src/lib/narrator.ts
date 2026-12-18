@@ -14,12 +14,13 @@ export interface NarratorContext {
   chatId: string;
   card: Card;
   /** Group characters: the solo characters in the group. */
-  members: { name: string; description: string }[];
+  /** Feelings: a Solo character card's Feelings Toward the Player (cards.ts FEELINGS). */
+  members: { name: string; description: string; feelings?: string }[];
   player: { name: string; description: string };
   /** Entries from every Codex attached to the card. */
   codex: CodexEntry[];
   profile: Pick<Profile, "pronouns" | "perspective" | "length">;
-  /** Which systems run beyond the narrator (Settings > Systems). */
+  /** Which systems run beyond the narrator (Settings > General). */
   systems: Systems;
   history: { id: string; role: ChatRole; text: string; afterword?: boolean; epilogue?: boolean; finale?: boolean; opening?: boolean; nudge?: string }[];
   /** Nudges the player keeps, sent with every turn until cleared. */
@@ -152,8 +153,14 @@ function story(ctx: NarratorContext) {
   const fill = (t: string, who = char) => fillNames(t, who, ctx.player.name);
   return {
     chatId: ctx.chatId,
-    card: { kind: ctx.card.kind, name: ctx.card.name, description: fill(ctx.card.description), cast: ctx.card.cast ?? null },
-    members: ctx.members.map((m) => ({ name: m.name, description: fill(m.description, m.name.trim()) })),
+    card: {
+      kind: ctx.card.kind,
+      name: ctx.card.name,
+      description: fill(ctx.card.description),
+      cast: ctx.card.cast ?? null,
+      feelings: ctx.card.kind === "character" && ctx.card.cast !== "group" ? (ctx.card.feelings ?? "") : "",
+    },
+    members: ctx.members.map((m) => ({ name: m.name, description: fill(m.description, m.name.trim()), feelings: m.feelings ?? "" })),
     player: { name: ctx.player.name, description: fill(ctx.player.description, ctx.player.name) },
     codex: ctx.codex.map((e) => ({ id: e.id, keywords: e.keywords, description: fill(e.description) })),
     profile: ctx.profile,

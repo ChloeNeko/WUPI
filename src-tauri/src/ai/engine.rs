@@ -165,7 +165,7 @@ impl Paths {
         self.server_exe.as_os_str().is_empty()
     }
 
-    /// The engine and models the first-run setup or Settings > AI chose (`chosen`: the
+    /// The engine and models the first-run setup or Settings > Local chose (`chosen`: the
     /// llama-server.exe, the narrator model, the embedder), when all three are there. Otherwise
     /// a WUPI folder laid out the old way (see `find_root`).
     pub fn resolve(data: PathBuf, resources: Option<PathBuf>, chosen: Option<(PathBuf, PathBuf, PathBuf)>) -> Result<Paths, String> {

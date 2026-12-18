@@ -55,7 +55,7 @@ const SCHEMA: &str = include_str!("schema.sql");
 // v13: what's left on the dead is marked, for scavengers.
 // v14: indexes on who did what (facts) and who knows it (beliefs), read every turn; journal
 // triggers rebuilt so an update that changes nothing isn't journaled.
-const VERSION: i64 = 14;
+const VERSION: i64 = 15;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -188,6 +188,11 @@ impl World {
             }
             if version > 0 && version < 13 {
                 alters.push("ALTER TABLE items ADD COLUMN dropped_at INTEGER");
+            }
+            if version > 0 && version < 15 {
+                // v15: where the card's characters stand with the player (minds::BONDS). Everyone
+                // already in a save keeps how they feel: only a bond set on the card changes it.
+                alters.extend(["ALTER TABLE npc_minds ADD COLUMN bond TEXT NOT NULL DEFAULT ''", "UPDATE npc_minds SET bond = 'kept'"]);
             }
             for s in alters {
                 let _ = db.execute(s, []);

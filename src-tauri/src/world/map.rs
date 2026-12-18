@@ -298,6 +298,11 @@ impl World {
         Ok(pa.is_some() && pa == pb || pa == Some(b) || pb == Some(a))
     }
 
+    /// Whether the place is still in the world (a story started over takes every place away).
+    pub fn has_location(&self, id: i64) -> Result<bool> {
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM locations WHERE id = ?1)", params![id], |r| r.get(0)).map_err(err)
+    }
+
     pub fn location_name(&self, id: i64) -> Result<String> {
         self.db.query_row("SELECT name FROM locations WHERE id = ?1", params![id], |r| r.get(0)).map_err(err)
     }

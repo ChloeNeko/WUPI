@@ -26,7 +26,10 @@ export function Select<T extends string>({ value, options, onChange, label, colo
       if (!box.current?.contains(e.target as Node)) setOpen(false);
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(false);
+      }
     };
     window.addEventListener("pointerdown", away);
     window.addEventListener("keydown", key);

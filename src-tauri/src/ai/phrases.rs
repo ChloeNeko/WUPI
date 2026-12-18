@@ -12,7 +12,7 @@
 //! the version kept are counted per story. A phrase rejected 3 times or more across all stories,
 //! and almost never kept, is learned: the narrator's stream is steered past it the way overused
 //! names are (names.rs), so the player never sees it again. At most 40 are learned, and any can
-//! be forgotten from Settings > AI, for good.
+//! be forgotten from Settings > Local, for good.
 //!
 //! Saved in Data\Settings\phrases.json. Deterministic, milliseconds, and only ever counts.
 

@@ -1,5 +1,5 @@
 //! Switches for every system beyond the narrator, so each one can be tested on its own. They
-//! live in Settings > Systems (src/lib/prefs.tsx) and ride along with every story the play
+//! live in Settings > General (src/lib/prefs.tsx) and ride along with every story the play
 //! screen sends (StoryIn.systems), so flipping one takes effect on the next turn.
 //!
 //! Always on, whatever the switches say: the narrator, memory and Codex recall, the name guard and

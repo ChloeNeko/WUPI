@@ -1104,7 +1104,7 @@ impl World {
 }
 
 /// What a batch of changes did, a line each, for the change notice on the play screen (Settings >
-/// Story > Show Story Updates). In the player's terms, from the view the tracker was shown: names,
+/// General > Story Notifications). In the player's terms, from the view the tracker was shown: names,
 /// never ids, Title Case, and numbers only for time and money.
 pub fn notice_lines(view: &TrackerView, deltas: &[Delta]) -> Vec<String> {
     let who = |w: &Who| -> String {

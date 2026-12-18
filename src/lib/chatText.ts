@@ -58,17 +58,20 @@ function asteriskSpans(text: string, from: number, to: number): boolean[] {
 /**
  * Splits a message into paragraphs (blank line separated), and each paragraph into runs:
  * spoken lines in quotes get their own color, and marks (selection, fresh rewrite) are layered on top.
+ * `from` and `to` take only that stretch of the text (one speaker's part of a Group's reply),
+ * with offsets and marks still counted in the whole text.
  */
-export function toParagraphs(text: string, marks: Mark[] = []): Segment[][] {
+export function toParagraphs(text: string, marks: Mark[] = [], from = 0, to = text.length): Segment[][] {
   const chunks: [number, number][] = [];
   const re = /\n\s*\n/g;
-  let start = 0;
+  re.lastIndex = from;
+  let start = from;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(text))) {
+  while ((m = re.exec(text)) && m.index < to) {
     chunks.push([start, m.index]);
     start = m.index + m[0].length;
   }
-  chunks.push([start, text.length]);
+  if (start < to) chunks.push([start, to]);
 
   const out: Segment[][] = [];
   for (const [from, to] of chunks) {

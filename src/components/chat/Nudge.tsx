@@ -1,5 +1,6 @@
-import { Hourglass, Pin, Signpost, X } from "lucide-react";
+import { Hourglass, Pin, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { NudgeIcon } from "@/components/chat/NudgeIcon";
 import { SendIcon } from "@/components/chat/SendIcon";
 import { cn, composing } from "@/lib/utils";
 
@@ -26,14 +27,23 @@ export function Nudge({ pending, kept, disabled, onAdd, onDropPending, onDropKep
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const count = pending.length + kept.length;
 
-  // Closes on a click anywhere else.
+  // Closes on a click anywhere else, and on Escape wherever the focus is.
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => {
       if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
     };
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      setOpen(false);
+    };
     document.addEventListener("mousedown", away);
-    return () => document.removeEventListener("mousedown", away);
+    window.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("mousedown", away);
+      window.removeEventListener("keydown", key);
+    };
   }, [open]);
 
   useEffect(() => {
@@ -109,7 +119,7 @@ export function Nudge({ pending, kept, disabled, onAdd, onDropPending, onDropKep
         disabled={disabled}
         onClick={() => setOpen((o) => !o)}
       >
-        <Signpost strokeWidth={2.1} />
+        <NudgeIcon />
         {count > 0 && <span className="chat-nudge-count">{count}</span>}
       </button>
     </div>

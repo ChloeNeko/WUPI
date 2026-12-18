@@ -24,11 +24,13 @@ export function PlayPage({ chatId, onPlay }: { chatId: string; onPlay: (chatId: 
   }
 
   const pc = chat.playerId ? players.find((p) => p.id === chat.playerId) : undefined;
-  // Without a Player Card the user plays as themselves: the Name and Description in Settings.
+  // Without a Player Card the user plays under the Name in Settings. The Profile's Description
+  // is only for WUPI's own chat (how WUPI describes them), so it stays out of the story.
   const player = {
     name: pc?.name.trim() || prefs.callName.trim() || "Traveler",
-    description: pc ? pc.description : prefs.description,
+    description: pc ? pc.description : "",
     image: pc?.image ?? null,
+    codex: pc?.codex ?? [],
   };
 
   return <ChatScreen key={chat.id} initial={chat} card={card} player={player} onPlay={onPlay} />;

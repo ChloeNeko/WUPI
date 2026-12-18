@@ -8,10 +8,16 @@ interface ImagePickerProps {
   onChange: (dataUrl: string | null) => void;
   color: string;
   className?: string;
+  /** Width over height of the crop and the frame. Cards are 3:4. */
+  aspect?: number;
+  /** The longest side the cropped image keeps, in pixels. */
+  maxSide?: number;
+  /** What the empty frame says. */
+  label?: string;
 }
 
 /** Click or drop an image. Shows the art with change and remove icons on hover. */
-export function ImagePicker({ value, onChange, color, className }: ImagePickerProps) {
+export function ImagePicker({ value, onChange, color, className, aspect = 3 / 4, maxSide, label = "Add Image" }: ImagePickerProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
   const [cropping, setCropping] = useState<string | null>(null);
@@ -30,11 +36,11 @@ export function ImagePicker({ value, onChange, color, className }: ImagePickerPr
   return (
     <div
       className={cn(
-        "image-picker group relative aspect-[3/4] w-full overflow-hidden rounded-[2rem] border transition-[border-color,box-shadow] duration-300",
+        "image-picker group relative w-full overflow-hidden rounded-[2rem] border transition-[border-color,box-shadow] duration-300",
         over ? "border-[color-mix(in_oklch,var(--c)_60%,transparent)]" : "border-[var(--border)]",
         className,
       )}
-      style={{ "--c": color } as CSSProperties}
+      style={{ "--c": color, aspectRatio: String(aspect) } as CSSProperties}
       onDragOver={(e) => {
         e.preventDefault();
         setOver(true);
@@ -100,12 +106,14 @@ export function ImagePicker({ value, onChange, color, className }: ImagePickerPr
           >
             <ImagePlus className="size-7" strokeWidth={1.8} />
           </span>
-          <span className="relative font-display text-[15px] font-medium tracking-wide text-muted-foreground">Add Image</span>
+          <span className="relative font-display text-[15px] font-medium tracking-wide text-muted-foreground">{label}</span>
         </button>
       )}
       {cropping && (
         <ImageCropper
           src={cropping}
+          aspect={aspect}
+          maxSide={maxSide}
           color={color}
           onCancel={endCrop}
           onSave={(url) => {

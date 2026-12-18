@@ -15,6 +15,10 @@ pub struct CardIn {
     pub description: String,
     #[serde(default)]
     pub cast: Option<String>,
+    /// A Solo character's Feelings Toward the Player: one of world::minds::BONDS, or empty to
+    /// have the card read for it (prompt::BONDS).
+    #[serde(default)]
+    pub feelings: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -22,6 +26,9 @@ pub struct PersonIn {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// As CardIn's, for a member.
+    #[serde(default)]
+    pub feelings: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -95,7 +102,7 @@ pub struct StoryIn {
     /// Set when this story is a New Life after a previous hero's death.
     #[serde(default)]
     pub legacy: Option<LegacyIn>,
-    /// Which systems run for this story (Settings > Systems). Left out, every one runs. A switch
+    /// Which systems run for this story (Settings > General). Left out, every one runs. A switch
     /// left on while what it needs is off counts as off (Systems::settled).
     #[serde(default = "super::systems::Systems::all_on", deserialize_with = "super::systems::settled")]
     pub systems: super::systems::Systems,
@@ -139,6 +146,39 @@ pub fn model_turn(text: &str) -> String {
 /// forged engine note. Not HTML entities, which the model would learn to echo.
 pub fn untag(s: &str) -> String {
     s.replace('<', "‹").replace('>', "›")
+}
+
+/// A Group's reply opens each person's part on a line holding only their name in square
+/// brackets (prompt::NARRATOR_GROUP; the play screen shows each part under that person). The
+/// reply without those names, for what reads the shape of the prose (radar.rs): every
+/// paragraph would otherwise seem to open on a name.
+pub fn without_speakers(text: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for line in text.split('\n') {
+        match speaker_rest(line) {
+            Some(rest) if rest.trim().is_empty() => {}
+            Some(rest) => out.push(rest.trim_start()),
+            None => out.push(line),
+        }
+    }
+    out.join("\n")
+}
+
+/// What follows a name label at the start of a line ("[Mira]", "[[Mira]]", bold or not, an
+/// optional colon after it), or None when the line doesn't open on one.
+fn speaker_rest(line: &str) -> Option<&str> {
+    let t = line.trim_start().trim_start_matches(['*', '_']);
+    let inner = t.strip_prefix('[')?;
+    let inner = inner.strip_prefix('[').unwrap_or(inner);
+    let close = inner.find(']')?;
+    let name = inner[..close].trim();
+    if name.is_empty() || name.chars().count() > 48 || name.contains(['[', '\n']) || name.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let rest = &inner[close + 1..];
+    let rest = rest.strip_prefix(']').unwrap_or(rest);
+    let rest = rest.trim_start_matches(['*', '_']);
+    Some(rest.trim_start_matches([' ', '\t']).strip_prefix(':').unwrap_or(rest))
 }
 
 /// For attribute values only. Bodies stay as written so the model never echoes entities.
@@ -480,6 +520,30 @@ pub fn crafter_prompt(s: &StoryIn, name: &str, description: &str) -> String {
     BOS.to_string() + &turn("system", &sys) + &turn("user", &user) + MODEL_OPEN
 }
 
+/* Bonds */
+
+/// Reading where the cards' people stand with the player (prompt::BONDS). `cards` are
+/// (label, name, description): the label names the card in the answer.
+pub fn bonds_prompt(s: &StoryIn, cards: &[(String, String, String)]) -> String {
+    let cut = |t: &str, n: usize| -> String {
+        let t = clean(t);
+        if t.chars().count() > n { t.chars().take(n).collect::<String>() + "..." } else { t }
+    };
+    let mut user = String::new();
+    for (label, name, description) in cards {
+        user += &format!("<card id=\"{}\" name=\"{}\">\n{}\n</card>\n", attr(label), attr(&clean(name)), cut(description, 1500));
+    }
+    if s.card.kind != "character" {
+        user += &format!("<setting name=\"{}\">\n{}\n</setting>\n", attr(&clean(&s.card.name)), cut(&s.card.description, 800));
+    }
+    user += &format!("<player name=\"{}\">\n{}\n</player>", attr(&clean(&s.player.name)), cut(&s.player.description, 800));
+    let opening = opening_text(s);
+    if !opening.trim().is_empty() {
+        user += &format!("\n<opening>\n{}\n</opening>", cut(&speech::without(opening), 1500));
+    }
+    BOS.to_string() + &turn("system", prompt::BONDS.trim()) + &turn("user", &user) + MODEL_OPEN
+}
+
 /* Cartographer */
 
 /// The Cartographer's system turn is the same for every job in a story, so its slot keeps it.
@@ -497,9 +561,23 @@ pub fn avoiding(prompt: &str, names: &[String]) -> String {
     }
 }
 
-/// The place the story opens in, from its first narrator message (dialogue taken out).
+/// The text a story opens on: its first narrator message (the card's introduction), or, for a
+/// card with none, the player's own first turn, which sets the scene itself. Raw, dialogue and
+/// all; empty before there's either. A card with no introduction once had its world built from
+/// the card and the Player Card alone: a story the player opened on "I walk through the door
+/// of our small apartment" began in a ruined exclusion zone from the Player Card's own setting.
+pub fn opening_text(s: &StoryIn) -> &str {
+    let first = s.history.iter().find(|m| !m.text.trim().is_empty());
+    match first {
+        Some(m) if m.role == "narrator" => &m.text,
+        Some(m) if m.role == "player" && !m.afterword && !speech::is_ooc(&m.text) => &m.text,
+        _ => s.history.iter().find(|m| m.role == "narrator" && !m.text.trim().is_empty()).map(|m| m.text.as_str()).unwrap_or(""),
+    }
+}
+
+/// The place the story opens in, from how it opens (dialogue taken out).
 pub fn cartographer_start_prompt(s: &StoryIn, known_places: &[String]) -> String {
-    let opening = s.history.iter().find(|m| m.role == "narrator" && !m.text.trim().is_empty()).map(|m| clean(&speech::without(&m.text))).unwrap_or_default();
+    let opening = clean(&speech::without(opening_text(s)));
     let mut user = String::from("<start/>\n");
     user += &if opening.is_empty() { "<opening/>".to_string() } else { format!("<opening>\n{opening}\n</opening>") };
     if !known_places.is_empty() {
@@ -673,5 +751,32 @@ mod kind_tests {
         let tags = |directed| tracker_prompt(&s, "{}", "You win.", None, directed).matches("<directed/>").count();
         assert_eq!(tags(true), tags(false) + 1);
         assert!(tracker_prompt(&s, "{}", "You win.", None, true).contains("</narration>\n<directed/>"));
+    }
+
+    #[test]
+    fn a_groups_name_lines_come_out_and_the_prose_stays() {
+        let reply = "Rain needles the window.\n\n[Mira]\nMira tosses the apple.\n\"Catch.\"\n\n**[[Tobin]]**:\nTobin lets it fall.\n\n[Oda] Oda laughs.\n[Day 3]\nLater.";
+        let out = without_speakers(reply);
+        assert_eq!(out, "Rain needles the window.\n\nMira tosses the apple.\n\"Catch.\"\n\nTobin lets it fall.\n\nOda laughs.\n[Day 3]\nLater.");
+        assert_eq!(without_speakers("No names here.\nAt all."), "No names here.\nAt all.");
+        assert_eq!(without_speakers("[\nbroken"), "[\nbroken", "a lone bracket is just text");
+    }
+
+    #[test]
+    fn a_story_with_no_introduction_opens_on_the_players_first_turn() {
+        let mut s = story("character", Some("solo"));
+        assert_eq!(opening_text(&s), "");
+        let msg = |id: &str, role: &str, text: &str| -> MessageIn {
+            serde_json::from_value(serde_json::json!({ "id": id, "role": role, "text": text })).unwrap()
+        };
+        s.history = vec![msg("p1", "player", "*I walk through the door of our small apartment.*")];
+        assert_eq!(opening_text(&s), "*I walk through the door of our small apartment.*");
+        s.history.push(msg("n1", "narrator", "She looks up."));
+        assert_eq!(opening_text(&s), "*I walk through the door of our small apartment.*", "the player's opening still comes first");
+        s.history = vec![msg("p1", "player", "OOC: how does this work?"), msg("n1", "narrator", "It works like this.")];
+        assert_eq!(opening_text(&s), "It works like this.", "a question outside the story isn't where it opens");
+        s.history = vec![msg("n0", "narrator", "The tavern is loud."), msg("p1", "player", "I sit.")];
+        assert_eq!(opening_text(&s), "The tavern is loud.", "an introduction is the opening");
+        assert!(cartographer_start_prompt(&s, &[]).contains("<opening>\nThe tavern is loud.\n</opening>"));
     }
 }

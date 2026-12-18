@@ -1,7 +1,8 @@
 //! An online model (any OpenAI compatible chat API: OpenRouter, OpenAI, DeepSeek, Z.ai, or a
-//! custom address) taking over narration and tracking, set in Settings > AI.
+//! custom address) taking over narration, set in Settings > Online. Tracking always stays on the
+//! local model (since 0.2.1; older settings saved with it on are read with it off).
 //!
-//! WUPI uses the local model unless an API is set up (address, key and model) and the job is
+//! WUPI uses the local model unless an API is set up (address, key and model) and narration is
 //! switched on for it. Every call goes through llama.rs, which asks `route` first: a call the API
 //! takes is sent here, and if the API can't be reached, refuses it or answers a structured job
 //! with something that isn't JSON, the local model takes that call instead. A connection failure
@@ -73,6 +74,9 @@ pub struct ApiConfig {
     pub model: String,
     pub narration: bool,
     pub tracking: bool,
+    /// When narration can't go online, the local model writes it (on), or nothing is written and
+    /// the turn fails with the reason (off). Either way the player is told (`notify`).
+    pub local_backup: bool,
     /// off, low, medium or high (see `thinking_level`). Older versions also saved default,
     /// minimal and max.
     pub thinking: String,
@@ -96,7 +100,8 @@ impl Default for ApiConfig {
             key: String::new(),
             model: String::new(),
             narration: true,
-            tracking: true,
+            tracking: false,
+            local_backup: true,
             thinking: "off".into(),
             temperature: 1.0,
             top_p: 1.0,
@@ -178,7 +183,9 @@ static API: OnceLock<Api> = OnceLock::new();
 /// Loads the saved settings and checks the connection in the background.
 pub fn init(data: &Path) {
     let file = data.join("Settings").join("api.json");
-    let saved: Saved = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut saved: Saved = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    // Since 0.2.1 tracking always stays on the local model; older settings may still hand it over.
+    saved.config.tracking = false;
     // A dead address fails in seconds, so the local model takes over without a long wait.
     let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).pool_idle_timeout(Duration::from_secs(90)).build().unwrap_or_default();
     let loaded = API.set(Api {
@@ -220,20 +227,23 @@ fn save() {
     }
 }
 
-pub fn set_config(c: ApiConfig) -> Result<(), String> {
+pub fn set_config(mut c: ApiConfig) -> Result<(), String> {
     let a = api().ok_or("the API settings aren't loaded")?;
+    // The local model always does the tracking: the online model only ever narrates.
+    c.tracking = false;
     let before = config();
     // A new address, key or model is a new connection; a new setting is just a setting.
     let reconnect = before.target() != c.target() || before.key != c.key || before.provider != c.provider || (before.narration || before.tracking) != (c.narration || c.tracking);
     // Never the key itself: session logs get sent around.
     let on = |b: bool| if b { "on" } else { "off" };
     crate::logs::line(&format!(
-        "[api] settings: {} at {}, model {}, key {}, narration {}, tracking {}, thinking {}, sampler t {} top_p {} top_k {} min_p {} rep {} freq {} pres {}",
+        "[api] settings: {} at {}, model {}, key {}, narration {}, local backup {}, tracking {}, thinking {}, sampler t {} top_p {} top_k {} min_p {} rep {} freq {} pres {}",
         c.provider,
         c.base_url.trim(),
         if c.model.trim().is_empty() { "not set" } else { c.model.trim() },
         if c.key.trim().is_empty() { "not set" } else { "set" },
         on(c.narration),
+        on(c.local_backup),
         on(c.tracking),
         c.thinking,
         c.temperature,
@@ -252,7 +262,8 @@ pub fn set_config(c: ApiConfig) -> Result<(), String> {
         if let Ok(mut b) = a.benched.lock() {
             *b = None;
         }
-        recheck(false);
+        // Settings shows how it went: no popup while a key is being typed in.
+        check(false, false);
     }
     Ok(())
 }
@@ -281,8 +292,18 @@ fn benched() -> bool {
 }
 
 /// Checks the connection in the background, finding out what the model takes when that isn't
-/// known yet for this address and model, or when `fresh` (the reconnect button).
+/// known yet for this address and model, or when `fresh` (the reconnect button). A failure pops
+/// up a notice (at launch, or when the engine starts again).
 pub fn recheck(fresh: bool) {
+    check(fresh, true);
+}
+
+/// `recheck` from Settings > Online, whose status line already shows how it went.
+pub fn recheck_in_settings(fresh: bool) {
+    check(fresh, false);
+}
+
+fn check(fresh: bool, tell: bool) {
     let c = config();
     if !c.ready() || !(c.narration || c.tracking || online_only()) {
         set_status("off", None);
@@ -312,9 +333,104 @@ pub fn recheck(fresh: bool) {
                 save();
                 set_status("connected", None);
             }
-            Err(e) => bench(&e),
+            Err(e) => {
+                bench(&e);
+                // Narration was meant to go online and can't: say so now, not only in Settings.
+                if tell && c.narration && !online_only() {
+                    notify("connect", &e, c.local_backup);
+                }
+            }
         }
     });
+}
+
+/* Telling the player */
+
+/// Something the player should know about the online storyteller, shown as a popup
+/// (src/components/shell/ApiNotice.tsx): it couldn't connect, or a turn meant for it didn't
+/// reach it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notice {
+    /// Counts up, so the page knows a notice it hasn't shown.
+    pub seq: u64,
+    /// connect (the connection check failed) or turn (narration went elsewhere, or nowhere).
+    pub kind: String,
+    /// What went wrong, in plain words.
+    pub reason: String,
+    /// What the provider said, for the curious.
+    pub detail: String,
+    /// The local model wrote (or will write) the turn instead; false: nothing was written.
+    pub local: bool,
+}
+
+static NOTICE: Mutex<Option<Notice>> = Mutex::new(None);
+static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+/// The app, so notices reach the page the moment they happen (lib.rs, at launch).
+pub fn set_app(app: tauri::AppHandle) {
+    let _ = APP.set(app);
+}
+
+/// The newest notice, for a page that opened after it was sent.
+pub fn last_notice() -> Option<Notice> {
+    NOTICE.lock().ok().and_then(|n| n.clone())
+}
+
+pub fn notify(kind: &str, error: &str, local: bool) {
+    use tauri::Emitter;
+    let Ok(mut slot) = NOTICE.lock() else { return };
+    let seq = slot.as_ref().map(|n| n.seq + 1).unwrap_or(1);
+    let n = Notice { seq, kind: kind.into(), reason: plain(error), detail: error.chars().take(300).collect(), local };
+    crate::logs::line(&format!("[api] told the player: {} ({})", n.reason, if local { "the local model writes instead" } else { "nothing written, Local Backup is off" }));
+    *slot = Some(n.clone());
+    drop(slot);
+    if let Some(app) = APP.get() {
+        let _ = app.emit("api-notice", n);
+    }
+}
+
+/// What an API error means, in a sentence the player can act on.
+pub fn plain(e: &str) -> String {
+    let l = e.to_lowercase();
+    let code = |c: &str| l.starts_with(c);
+    if code("401") || l.contains("api key") || l.contains("unauthorized") || l.contains("invalid_api_key") || l.contains("authentication") {
+        "The provider turned down your API key. Check it in Settings > Online.".into()
+    } else if code("402") || l.contains("credits") || l.contains("insufficient") || l.contains("quota") || l.contains("billing") {
+        "Your account with the provider is out of credits.".into()
+    } else if code("403") {
+        "The provider won't let this key use that model.".into()
+    } else if code("404") || l.contains("model not found") || l.contains("no endpoints") {
+        "The provider doesn't know that model. Check its name in Settings > Online.".into()
+    } else if code("429") || l.contains("rate limit") {
+        "The provider is limiting how often you can ask right now.".into()
+    } else if l.starts_with("couldn't reach") || l.contains("dns") || l.contains("connection") {
+        "Couldn't reach the provider. Check your internet connection.".into()
+    } else if l.contains("too long") || l.contains("stopped responding") || l.contains("timed out") || code("408") || code("504") {
+        "The provider took too long to answer.".into()
+    } else if code("5") {
+        "The provider is having trouble on its end.".into()
+    } else if l.contains("isn't connected") || l.contains("still connecting") {
+        "The online storyteller isn't connected.".into()
+    } else {
+        "The provider sent back an error.".into()
+    }
+}
+
+/// Whether this call is narration the player set to go online (Online Only aside, where there's
+/// no local model to fall back on and every failure is already an error).
+pub fn wanted(body: &Value) -> bool {
+    let c = config();
+    c.ready() && c.narration && !online_only() && body["id_slot"].as_u64() == Some(0) && body["n_predict"].as_i64() != Some(0)
+}
+
+/// Why `route` passed a call over: the last connection error, or that it isn't connected yet.
+pub fn why_not() -> String {
+    match status() {
+        ApiStatus { state, error: Some(e), .. } if state == "failed" => e,
+        ApiStatus { state, .. } if state == "checking" => "the API is still connecting".into(),
+        _ => "the API isn't connected".into(),
+    }
 }
 
 /* Finding out what the model takes */
@@ -487,7 +603,7 @@ async fn published(c: &ApiConfig, k: &mut Caps) -> Result<(), String> {
 
 /* Routing */
 
-/// Online Only (the first-run setup or Settings > AI): there's no local model, so every call
+/// Online Only (only from before 0.2.1): there's no local model, so every call
 /// that writes goes to the API, whatever Narration and Tracking say.
 static ONLINE_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -819,6 +935,19 @@ mod tests {
         for marker in ["<|turn>", "<turn|>", "<|channel>", "<channel|>", "<bos>", "thought"] {
             assert!(!all.contains(marker), "{marker} reached the API");
         }
+    }
+
+    #[test]
+    fn what_went_wrong_reads_as_something_to_do() {
+        assert!(plain("401 Unauthorized: {\"error\":{\"message\":\"not an OpenRouter API key\"}}").contains("API key"));
+        assert!(plain("402 Payment Required: Insufficient credits").contains("out of credits"));
+        assert!(plain("404 Not Found: model not found").contains("doesn't know that model"));
+        assert!(plain("429 Too Many Requests").contains("limiting"));
+        assert!(plain("couldn't reach https://x: error sending request").contains("internet"));
+        assert!(plain("the API took too long to start").contains("too long"));
+        assert!(plain("503 Service Unavailable").contains("its end"));
+        assert!(plain("the API isn't connected").contains("isn't connected"));
+        assert_eq!(plain("418 I'm a teapot"), "The provider sent back an error.");
     }
 
     #[test]

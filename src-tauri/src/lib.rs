@@ -40,7 +40,7 @@ pub(crate) async fn stop_ai(app: &AppHandle) {
     }
 }
 
-/// The first-run setup or Settings > AI changed how WUPI runs its AI: the engine stops (its
+/// The first-run setup or Settings > Local changed how WUPI runs its AI: the engine stops (its
 /// story cache saved) and starts again on what's chosen now. Returns why it couldn't, if so.
 #[tauri::command]
 async fn ai_reload(app: AppHandle) -> Result<(), String> {
@@ -148,6 +148,8 @@ pub fn run() {
             // Everything WUPI keeps lives in its own folder (folder.rs). What an older WUPI left
             // in AppData moves in first, before the log, the AI or the window open any of it.
             let moved = folder::migrate(app.handle());
+            // Before the AI starts, so its first connection check can tell the page.
+            ai::api::set_app(app.handle().clone());
             start_logs();
             moved.iter().for_each(|m| logs::line(m));
             logs::line(&format!("[folder] {}", folder::root().display()));
@@ -208,6 +210,7 @@ pub fn run() {
             ai_reload,
             setup::setup_status,
             setup::setup_engine,
+            setup::setup_stable,
             setup::setup_model_link,
             setup::setup_model_pick,
             setup::setup_cancel,
@@ -232,6 +235,7 @@ pub fn run() {
             ai::ai_api_get,
             ai::ai_api_set,
             ai::ai_api_status,
+            ai::ai_api_notice,
             ai::ai_api_check,
             ai::ai_local_get,
             ai::ai_local_set,

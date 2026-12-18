@@ -91,14 +91,16 @@ pub fn line(s: &StoryIn, recent: &[MessageIn], given_lately: bool) -> Option<&'s
     if given_lately {
         return None;
     }
-    // The model's own replies: not the card's introduction, not an epilogue.
-    let replies: Vec<&str> = recent
+    // The model's own replies: not the card's introduction, not an epilogue. A Group's are read
+    // without the names its parts open on.
+    let owned: Vec<String> = recent
         .iter()
         .enumerate()
         .filter(|(i, m)| m.role == "narrator" && !m.epilogue && !m.afterword && !(*i == 0 && !m.opening))
-        .map(|(_, m)| m.text.as_str())
+        .map(|(_, m)| if s.card.cast.as_deref() == Some("group") { super::compose::without_speakers(&m.text) } else { m.text.clone() })
         .filter(|t| !t.trim().is_empty())
         .collect();
+    let replies: Vec<&str> = owned.iter().map(String::as_str).collect();
     let replies = &replies[replies.len().saturating_sub(WINDOW)..];
     if replies.len() < MIN_REPLIES {
         return None;

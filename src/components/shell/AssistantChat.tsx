@@ -98,12 +98,17 @@ export function AssistantChat({ page, playing, go, play, openCards }: AssistantC
   if (!runner.current) runner.current = newRunner();
   /* Told to WUPI with the next message: what the user took back with Undo meanwhile. */
   const undoNote = useRef<string[]>([]);
+  /** The Profile (pronouns and description) as last told to WUPI in this chat. */
+  const told = useRef("");
 
   useEffect(() => {
     if (!open) return;
     const t = window.setTimeout(() => inputRef.current?.focus(), 180);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(false);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => {
@@ -158,6 +163,15 @@ export function AssistantChat({ page, playing, go, play, openCards }: AssistantC
       n.storyCard = env.cards.find((c) => c.id === chat.cardId)?.name;
       const pc = chat.playerId ? env.players.find((p) => p.id === chat.playerId) : undefined;
       n.playingAs = pc?.name.trim() || name;
+    }
+    // Who the user is, from their Profile: told once per chat, and again when it changes.
+    const pronouns = env.prefs.pronouns.trim();
+    const about = env.prefs.description.replace(/\s+/g, " ").trim();
+    const profile = `${pronouns}\n${about}`;
+    if (profile !== told.current && (pronouns || about || told.current)) {
+      if (pronouns) n.pronouns = pronouns;
+      if (about) n.about = about;
+      told.current = profile;
     }
     return n;
   };
@@ -254,6 +268,7 @@ export function AssistantChat({ page, playing, go, play, openCards }: AssistantC
     turns.current = [];
     runner.current = newRunner();
     undoNote.current = [];
+    told.current = "";
     inputRef.current?.focus();
   };
 

@@ -1,7 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 /**
- * Settings > AI: an online model taking over narration and tracking (src-tauri/src/ai/api.rs).
+ * Settings > Online: an online model taking over narration (src-tauri/src/ai/api.rs); tracking stays local.
  * WUPI stays on the local model unless one is set up and connected, and falls back to it
  * whenever the API fails. On connecting, WUPI finds out what the model takes (`Caps`), and only
  * ever sends that.
@@ -19,6 +20,8 @@ export interface ApiConfig {
   key: string;
   model: string;
   narration: boolean;
+  /** When narration can't go online, the local model writes it (on), or the turn fails (off). */
+  localBackup: boolean;
   tracking: boolean;
   thinking: Thinking;
   temperature: number;
@@ -137,6 +140,33 @@ export async function apiStatus(): Promise<ApiStatus | null> {
 /** Connects again and finds out once more what the model takes. */
 export function checkApi() {
   if (isTauri()) void invoke("ai_api_check").catch(() => {});
+}
+
+/** Narration meant for the online storyteller didn't reach it (api.rs `notify`). */
+export interface ApiNotice {
+  seq: number;
+  /** connect: the connection check failed. turn: a turn went to the local model, or nowhere. */
+  kind: "connect" | "turn";
+  /** What went wrong, in plain words. */
+  reason: string;
+  /** What the provider said. */
+  detail: string;
+  /** The local model wrote the turn instead; false: nothing was written (Local Backup off). */
+  local: boolean;
+}
+
+/** The newest notice, and each new one as it's sent. Returns how to stop listening. */
+export function watchApiNotices(on: (n: ApiNotice) => void): () => void {
+  if (!isTauri()) return () => {};
+  let live = true;
+  void invoke<ApiNotice | null>("ai_api_notice")
+    .then((n) => live && n && on(n))
+    .catch(() => {});
+  const stop = listen<ApiNotice>("api-notice", (e) => live && on(e.payload));
+  return () => {
+    live = false;
+    void stop.then((f) => f()).catch(() => {});
+  };
 }
 
 /* The local narrator (src-tauri/src/ai/local.rs): its sampler, and words it may never write. */

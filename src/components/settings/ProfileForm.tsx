@@ -2,6 +2,8 @@ import { useState, type ReactNode } from "react";
 import { Chips } from "@/components/common/Chips";
 import { Input, Textarea, Toggle } from "@/components/common/Field";
 import { Segmented } from "@/components/common/Segmented";
+import { Divider } from "@/components/settings/parts";
+import { Row, SystemsForm } from "@/components/settings/SystemsForm";
 import { PRONOUNS, RESPONSE_LENGTHS, usePrefs } from "@/lib/prefs";
 
 /** One question: label on top, answer below, divider between. */
@@ -56,12 +58,12 @@ export function ProfileForm({ color }: { color: string }) {
         )}
       </Question>
 
-      {/* Who plays when a story has no Player Card: sent to the story as the player character. */}
+      {/* How the WUPI assistant knows the user, in its chat. */}
       <Question label="Description" htmlFor="profile-description">
         <Textarea
           id="profile-description"
           value={prefs.description}
-          placeholder="Who you are in your stories"
+          placeholder="How WUPI describes you."
           maxLength={4000}
           onChange={(e) => setPrefs({ description: e.target.value })}
         />
@@ -71,10 +73,11 @@ export function ProfileForm({ color }: { color: string }) {
 }
 
 /**
- * How the narrator writes for this player: sent with every story as its <style>, so a change
- * here takes effect from the next message on. The card's own description sets the tone.
+ * General: how the narrator writes for this player (sent with every story as its <style>, so a
+ * change here takes effect from the next message on; the card's own description sets the tone),
+ * the story notifications, and the engine's systems.
  */
-export function StoryForm({ color }: { color: string }) {
+export function GeneralForm({ color }: { color: string }) {
   const { prefs, setPrefs } = usePrefs();
   return (
     <>
@@ -102,10 +105,12 @@ export function StoryForm({ color }: { color: string }) {
 
       {/* After each reply, a small notice of what the story picked up from it (time passing, an
           item taken, someone arriving), with Undo. */}
-      <div className="flex min-h-16 items-center justify-between gap-6 py-5">
-        <span className="font-display text-[15px] font-semibold tracking-wide">Show Story Updates</span>
-        <Toggle label="Show Story Updates" checked={prefs.changeNotices} onChange={(changeNotices) => setPrefs({ changeNotices })} />
-      </div>
+      <Row label="Story Notifications">
+        <Toggle label="Story Notifications" checked={prefs.changeNotices} onChange={(changeNotices) => setPrefs({ changeNotices })} />
+      </Row>
+
+      <Divider>Systems</Divider>
+      <SystemsForm />
     </>
   );
 }

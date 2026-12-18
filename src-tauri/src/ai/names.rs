@@ -5,7 +5,7 @@
 //! sees it. A name the story already uses (in the card, a member, the player, the Codex or any
 //! message) stays allowed, so a character the writer named that way is never touched.
 //!
-//! The player's own banned words (Settings > AI, local.rs) ride the same guard: any word, in any
+//! The player's own banned words (Settings > Local, local.rs) ride the same guard: any word, in any
 //! case, never allowed, however the story uses it. So do the phrases learned from the player's
 //! rerolls and edits (phrases.rs): the stream holds back only words that could still begin one,
 //! and on a match it's cut at the phrase's first word that carries meaning.

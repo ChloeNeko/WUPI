@@ -519,6 +519,30 @@ html[data-backdrop="matte"] .sky-scene {
 }
 html[data-backdrop="matte"] .sky-matte { opacity: 1; }
 html[data-backdrop="matte"] .chat-root::before { opacity: 0; }
+/* A story's own background picture, over the matte. Dimmed toward the edges and the bottom,
+   and the band of dusk behind the prose comes back over it, lighter, so the words stay easy to
+   read and the picture still shows around them. */
+.sky-photo {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background-size: cover;
+  background-position: center;
+  transition: opacity 900ms ease;
+}
+.sky-photo[data-on="true"] { opacity: 1; }
+.sky-photo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to bottom, oklch(0.1 0.015 300 / 40%), transparent 24%, transparent 66%, oklch(0.1 0.015 300 / 62%)),
+    radial-gradient(130% 100% at 50% 40%, oklch(0.12 0.02 300 / 22%) 30%, oklch(0.1 0.015 300 / 58%) 100%);
+}
+html[data-backdrop][data-photo="true"] .chat-root::before {
+  opacity: 1;
+  background: linear-gradient(90deg, transparent 3%, oklch(0.135 0.014 295 / 64%) 27%, oklch(0.135 0.014 295 / 64%) 73%, transparent 97%);
+}
 .sky-vignette {
   position: absolute;
   inset: 0;
@@ -600,6 +624,55 @@ html[data-bg="vivid"] .sky-vignette { opacity: 0.55; }
 .hub-label {
   transition: opacity 200ms var(--ease-out), transform 300ms var(--ease-spring), letter-spacing 300ms var(--ease-out);
 }
+
+/* The hub's cue: a small bar at the top center while the hub is tucked away. Quiet, so a story
+   keeps the screen, but always there; it widens and takes the accent as the cursor heads up,
+   glows for a moment when a story opens, and clicking it opens the hub. */
+.hub-cue {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  z-index: 39;
+  width: 132px;
+  height: 22px;
+  translate: -50% 0;
+  display: grid;
+  place-items: center;
+  outline: none;
+  transition: opacity 320ms var(--ease-out), translate 420ms var(--ease-out);
+}
+.hub-cue[data-hidden="true"] {
+  opacity: 0;
+  translate: -50% -10px;
+  pointer-events: none;
+}
+.hub-cue-bar {
+  width: 40px;
+  height: 5px;
+  border-radius: 999px;
+  background: oklch(1 0 0 / 24%);
+  box-shadow: inset 0 0 0 1px oklch(1 0 0 / 8%), 0 2px 10px oklch(0 0 0 / 45%);
+  transition:
+    width 460ms var(--ease-spring),
+    background-color 320ms var(--ease-out),
+    box-shadow 320ms var(--ease-out);
+}
+.hub-cue:hover .hub-cue-bar,
+.hub-cue:focus-visible .hub-cue-bar,
+.hub-cue[data-near="true"] .hub-cue-bar {
+  width: 64px;
+  background: color-mix(in oklch, var(--magenta) 62%, white);
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--magenta) 30%, transparent), 0 0 14px color-mix(in oklch, var(--magenta) 55%, transparent);
+}
+.hub-cue[data-hint="true"] .hub-cue-bar { animation: hub-cue-hint 1400ms var(--ease-out) 2; }
+@keyframes hub-cue-hint {
+  50% {
+    width: 64px;
+    background: color-mix(in oklch, var(--magenta) 62%, white);
+    box-shadow: 0 0 0 1px color-mix(in oklch, var(--magenta) 30%, transparent), 0 0 16px color-mix(in oklch, var(--magenta) 60%, transparent);
+  }
+}
+.reduce-motion .hub-cue[data-hint="true"] .hub-cue-bar { animation: none; }
 
 /* Paw menu */
 .paw-button {
@@ -1043,8 +1116,52 @@ html.reduce-motion *::after {
   color: var(--c);
 }
 .chat-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* A Group's reply, member by member: each part after the first opens on its speaker, the same
+   portrait and name as a reply's own head, so each reads as that member answering in turn. */
+.chat-part-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 26px 0 12px;
+  line-height: 1.2;
+}
+.chat-selectable .chat-part-head,
+.chat-selectable .chat-part-head * {
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
 .chat-ai .chat-tools { margin-left: auto; }
 .chat-textwrap { position: relative; }
+
+/* The story's background button, top right across from the paw: faint until the cursor comes. */
+.chat-scene {
+  position: fixed;
+  top: 12px;
+  right: 16px;
+  z-index: 45;
+}
+.chat-scene-btn {
+  width: 48px;
+  height: 48px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  color: var(--muted-foreground);
+  opacity: 0.4;
+  outline: none;
+  filter: drop-shadow(0 2px 8px oklch(0 0 0 / 60%));
+  transition: opacity 220ms var(--ease-out), color 200ms var(--ease-out), background-color 200ms var(--ease-out), transform 320ms var(--ease-spring);
+}
+.chat-scene-btn svg { width: 22px; height: 22px; }
+.chat-scene-btn:hover,
+.chat-scene-btn:focus-visible,
+.chat-scene-btn[data-open="true"] {
+  opacity: 1;
+  color: var(--c);
+  background: oklch(1 0 0 / 6%);
+  transform: scale(1.06);
+}
 
 /* Narrator, story style */
 .chat-ai.is-story {
@@ -1537,7 +1654,16 @@ html.reduce-motion *::after {
   outline: none;
   transition: color 200ms var(--ease-out), border-color 220ms var(--ease-out), box-shadow 280ms var(--ease-out), transform 360ms var(--ease-spring), opacity 200ms;
 }
-.chat-nudge-btn svg { width: 19px; height: 19px; transition: transform 420ms var(--ease-spring); }
+.chat-nudge-btn svg { width: 23px; height: 23px; transition: transform 420ms var(--ease-spring); }
+/* The paw's sparkle twinkles as the paw leans in (NudgeIcon). */
+.chat-nudge-btn .nudge-spark {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 460ms var(--ease-spring), opacity 260ms var(--ease-out);
+  opacity: 0.75;
+}
+.chat-nudge-btn:hover:not(:disabled) .nudge-spark,
+.chat-nudge-btn.is-open .nudge-spark { transform: scale(1.4) rotate(45deg); opacity: 1; }
 .chat-nudge-btn:hover:not(:disabled),
 .chat-nudge-btn:focus-visible,
 .chat-nudge-btn.is-open {
@@ -1547,7 +1673,7 @@ html.reduce-motion *::after {
 }
 .chat-nudge-btn:hover:not(:disabled) { transform: scale(1.08); }
 .chat-nudge-btn:hover:not(:disabled) svg,
-.chat-nudge-btn.is-open svg { transform: rotate(-10deg); }
+.chat-nudge-btn.is-open svg { transform: translate(1px, -1px) rotate(-8deg); }
 .chat-nudge-btn:active:not(:disabled) { transform: scale(0.94); }
 .chat-nudge-btn:disabled { opacity: 0.3; cursor: default; }
 .chat-nudge-btn.is-set { color: var(--primary); }

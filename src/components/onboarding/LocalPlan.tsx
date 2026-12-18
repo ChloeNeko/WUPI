@@ -1,43 +1,40 @@
-import { BookOpenText, Brain, Check, Cpu, FolderOpen, LoaderCircle, RotateCcw, X, type LucideIcon } from "lucide-react";
+import { Brain, Check, Cpu, FolderOpen, LoaderCircle, RotateCcw, Sparkles, X, type LucideIcon } from "lucide-react";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { Button } from "@/components/common/Button";
-import { Input } from "@/components/common/Field";
 import {
-  BACKENDS,
   ENGINE_BYTES,
-  FIT_LABEL,
-  FIT_NOTE,
+  LOCAL_MODEL,
   MEMORY_MODEL,
-  STORYTELLER_MODEL,
-  TIERS,
+  STABLE_BYTES,
+  VENDOR_LABEL,
   bytes,
   cancelPlan,
-  fitOf,
-  isModelLink,
+  fileName,
+  isGemma,
   pickModel,
   planNow,
   rate,
   retryPlan,
   timeLeft,
   usePlan,
+  vendorOf,
   type Backend,
   type PartId,
   type Pick,
   type SetupStatus,
   type SystemInfo,
-  type TierId,
 } from "@/lib/setup";
 import { cn } from "@/lib/utils";
 
-const FIT_COLOR = { gpu: "var(--pastel-mint)", shared: "var(--pastel-butter)", no: "var(--destructive)" } as const;
-
-/** One part: what it is in plain words, its size, and how its download is going. */
-function Part({ id, icon: Icon, color, title, text, size, ready, children }: { id: PartId; icon: LucideIcon; color: string; title: string; text: string; size: number; ready: boolean; children?: ReactNode }) {
+/** One thing WUPI needs: what it is in plain words, its size, and how its download is going.
+    `ids` are its downloads in the queue (the engines are two). */
+function Part({ ids, icon: Icon, color, title, text, size, ready, children }: { ids: PartId[]; icon: LucideIcon; color: string; title: string; text: string; size: number; ready: boolean; children?: ReactNode }) {
   const plan = usePlan();
-  const part = plan.parts.find((p) => p.id === id);
-  const active = part?.state === "active";
-  const done = ready || part?.state === "done";
-  const pct = part && part.bytes > 0 ? Math.min(100, (part.done / part.bytes) * 100) : 0;
+  const parts = plan.parts.filter((p) => ids.includes(p.id));
+  const active = parts.some((p) => p.state === "active");
+  const done = ready || (parts.length > 0 && parts.every((p) => p.state === "done"));
+  const total = parts.reduce((n, p) => n + p.bytes, 0);
+  const pct = total > 0 ? Math.min(100, (parts.reduce((n, p) => n + Math.min(p.done, p.bytes), 0) / total) * 100) : 0;
   return (
     <div className="plan-part rounded-3xl px-5 py-4" style={{ "--c": color } as CSSProperties}>
       <div className="flex items-center gap-4">
@@ -69,16 +66,63 @@ function Part({ id, icon: Icon, color, title, text, size, ready, children }: { i
   );
 }
 
-/** A storyteller of the player's own: a link to download, or a .gguf already on this PC. */
-function CustomModel({ link, onLink, locked, onChosen }: { link: string; onLink: (l: string) => void; locked: boolean; onChosen: () => void }) {
+/** One of the two local models to pick from. */
+function Choice({ on, disabled, onClick, title, sub, badge }: { on: boolean; disabled: boolean; onClick: () => void; title: string; sub: string; badge?: string }) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={on}
+      disabled={disabled}
+      onClick={onClick}
+      className="plan-tier relative flex flex-col items-start rounded-2xl px-4 pt-3 pb-3 text-left outline-none disabled:pointer-events-none"
+      data-on={on}
+    >
+      {badge && <span className="plan-badge">{badge}</span>}
+      <span className="font-display text-[15px] font-semibold tracking-wide">{title}</span>
+      <span className="text-[12.5px] text-muted-foreground">{sub}</span>
+    </button>
+  );
+}
+
+/**
+ * What WUPI needs to run on this PC, said simply: the engines and the memory, which come by
+ * themselves for the graphics card WUPI found, and the local model, the one choice: Gemma E4B,
+ * or a .gguf already on this PC. Shared by the setup, the 0.2.1 popup and Settings > Local; the
+ * download itself is started by whoever shows it (lib/setup startPlan). `onChanged` runs when a
+ * model file on this PC was chosen.
+ */
+export function LocalPlan({
+  status,
+  system,
+  backend,
+  pick,
+  onPick,
+  onChanged,
+}: {
+  status: SetupStatus;
+  system: SystemInfo | null;
+  backend: Backend;
+  pick: Pick;
+  onPick: (p: Pick) => void;
+  onChanged: () => void;
+}) {
+  const plan = usePlan();
   const [choosing, setChoosing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const vendor = vendorOf(system, backend);
+  const gemma = isGemma(status);
+  const own = pick === "own";
+  const engines = (status.engine.ok ? 0 : ENGINE_BYTES[backend]) + (status.stable.ok ? 0 : STABLE_BYTES[backend]);
+  const need = engines + (status.embed.ok ? 0 : MEMORY_MODEL.bytes) + (!own && !gemma ? LOCAL_MODEL.bytes : 0);
+  const tight = !!system && system.free > 0 && need + 2 * 1024 ** 3 > system.free;
+  const locked = plan.running;
 
   const choose = async () => {
     setChoosing(true);
     setError(null);
     try {
-      if (await pickModel("narrator")) onChosen();
+      if (await pickModel("narrator")) onChanged();
     } catch (e) {
       const why = String(e);
       setError(why.charAt(0).toUpperCase() + why.slice(1));
@@ -87,80 +131,23 @@ function CustomModel({ link, onLink, locked, onChosen }: { link: string; onLink:
     }
   };
 
-  const bad = !!link.trim() && !isModelLink(link);
-  return (
-    <>
-      <div className="mt-3.5 flex items-center gap-3">
-        <Input
-          aria-label="Storyteller Link"
-          placeholder="Paste a Hugging Face Link to a .gguf File"
-          spellCheck={false}
-          value={link}
-          disabled={locked}
-          onChange={(e) => onLink(e.target.value)}
-        />
-        <Button variant="glass" size="icon" aria-label="Choose a File on Your PC" disabled={locked || choosing} onClick={() => void choose()}>
-          {choosing ? <LoaderCircle className="animate-spin" /> : <FolderOpen />}
-        </Button>
-      </div>
-      <p className={cn("mt-3 text-[13px] leading-relaxed text-faint", (error || bad) && "text-destructive")}>
-        {error ??
-          (bad
-            ? "That link needs to go straight to a .gguf file (on Hugging Face, open the file and copy its link)."
-            : "Any GGUF model works. Paste its link and it downloads with the rest, or pick a file you already have with the folder.")}
-      </p>
-    </>
-  );
-}
-
-/**
- * What WUPI downloads to run on this PC, said simply: the engine, the memory and the storyteller
- * (four sizes to pick from, each marked by how it runs here, or a model of the player's own).
- * Shared by the setup and Settings > AI; the download itself is started by whoever shows it
- * (lib/setup startPlan). `onChanged` runs when a model file on this PC was chosen.
- */
-export function LocalPlan({
-  status,
-  system,
-  backend,
-  pick,
-  onPick,
-  link,
-  onLink,
-  recommended,
-  onChanged,
-}: {
-  status: SetupStatus;
-  system: SystemInfo | null;
-  backend: Backend;
-  pick: Pick;
-  onPick: (p: Pick) => void;
-  link: string;
-  onLink: (l: string) => void;
-  recommended: TierId | null;
-  onChanged: () => void;
-}) {
-  const plan = usePlan();
-  const t = pick === "custom" ? null : (TIERS.find((x) => x.id === pick) ?? TIERS[0]);
-  const card = BACKENDS.find((b) => b.id === backend)?.label ?? "";
-  const custom = pick === "custom" && !status.narrator.ok;
-  const need = (status.engine.ok ? 0 : ENGINE_BYTES[backend]) + (status.narrator.ok || !t ? 0 : t.bytes) + (status.embed.ok ? 0 : MEMORY_MODEL.bytes);
-  const tight = !!system && system.free > 0 && need + 2 * 1024 ** 3 > system.free;
-  const locked = plan.running;
-
   return (
     <div className="flex flex-col gap-3">
       <Part
-        id="engine"
+        ids={["engine", "stable"]}
         icon={Cpu}
         color="var(--pastel-sky)"
-        title="The Engine"
-        text={backend === "cpu" ? "llama.cpp, the program that runs the AI on your processor." : `llama.cpp, the program that runs the AI on your ${card} graphics card.`}
-        size={ENGINE_BYTES[backend]}
-        ready={status.engine.ok}
+        title="The Engines"
+        text={
+          vendor === "none"
+            ? "What runs the AI, for words and for pictures. WUPI found no graphics card it can use, so these run on your processor."
+            : `What runs the AI, for words and for pictures, made for your ${VENDOR_LABEL[vendor]} graphics card.`
+        }
+        size={engines}
+        ready={status.engine.ok && status.stable.ok}
       />
       <Part
-        id="embed"
+        ids={["embed"]}
         icon={Brain}
         color="var(--pastel-lavender)"
         title="The Memory"
@@ -169,77 +156,29 @@ export function LocalPlan({
         ready={status.embed.ok}
       />
       <Part
-        id="narrator"
-        icon={BookOpenText}
+        ids={["narrator"]}
+        icon={Sparkles}
         color="var(--pastel-pink)"
-        title="The Storyteller"
-        text={
-          status.narrator.ok
-            ? "The AI that writes your stories and plays everyone in them."
-            : custom
-              ? "A model of your own writes your stories and plays everyone in them."
-              : `${STORYTELLER_MODEL}, the AI that writes your stories and plays everyone in them.`
-        }
-        size={t?.bytes ?? 0}
-        ready={status.narrator.ok}
+        title="Your Local Model"
+        text="Keeps track of everything in your stories behind the scenes. It tells the story too, unless you connect a storyteller."
+        size={own ? 0 : LOCAL_MODEL.bytes}
+        ready={own ? status.narrator.ok : gemma}
       >
-        {!status.narrator.ok && (
-          <>
-            <p className="mt-3.5 text-[13px] leading-relaxed text-muted-foreground">
-              Every size is the same storyteller, compressed more or less to fit. Bigger writes better; smaller fits more PCs.
-            </p>
-            <div className="mt-3 grid grid-cols-5 gap-2" role="radiogroup" aria-label="Storyteller Size">
-              {TIERS.map((x) => {
-                const fit = system ? fitOf(x, system) : null;
-                return (
-                  <button
-                    key={x.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={x.id === pick}
-                    disabled={locked}
-                    onClick={() => onPick(x.id)}
-                    className="plan-tier relative flex flex-col items-start rounded-2xl px-3.5 pt-3 pb-3 text-left outline-none disabled:pointer-events-none"
-                    data-on={x.id === pick}
-                  >
-                    {x.id === recommended && <span className="plan-badge">For Your PC</span>}
-                    <span className="font-display text-[14px] font-semibold tracking-wide">{x.label}</span>
-                    <span className="text-[12px] text-muted-foreground tabular-nums">{bytes(x.bytes)}</span>
-                    {fit && (
-                      <span className="mt-2 flex items-start gap-1.5 text-[11.5px] leading-snug text-faint">
-                        <span className="mt-[5px] size-1.5 shrink-0 rounded-full" style={{ background: FIT_COLOR[fit], boxShadow: `0 0 6px ${FIT_COLOR[fit]}` }} />
-                        {FIT_LABEL[fit]}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={pick === "custom"}
-                disabled={locked}
-                onClick={() => onPick("custom")}
-                className="plan-tier relative flex flex-col items-start rounded-2xl px-3.5 pt-3 pb-3 text-left outline-none disabled:pointer-events-none"
-                data-on={pick === "custom"}
-              >
-                <span className="font-display text-[14px] font-semibold tracking-wide">Custom</span>
-                <span className="text-[12px] text-muted-foreground">Your Own Model</span>
-                <span className="mt-2 text-[11.5px] leading-snug text-faint">From a Link or File</span>
-              </button>
-            </div>
-            {t ? (
-              <p className="mt-3 text-[13px] leading-relaxed text-faint">
-                <span className="text-muted-foreground">
-                  {t.label} ({t.quant}):
-                </span>{" "}
-                {t.blurb} {system ? FIT_NOTE[fitOf(t, system)] : ""}
-              </p>
-            ) : (
-              <CustomModel link={link} onLink={onLink} locked={locked} onChosen={onChanged} />
-            )}
-          </>
+        <div className="mt-4 grid grid-cols-2 gap-2" role="radiogroup" aria-label="Your Local Model">
+          <Choice on={!own} disabled={locked} onClick={() => onPick("gemma")} title={LOCAL_MODEL.name} sub={gemma ? "On Your PC" : `${bytes(LOCAL_MODEL.bytes)} Download`} badge="Recommended" />
+          <Choice on={own} disabled={locked} onClick={() => onPick("own")} title="My Own Model" sub="A .gguf File on Your PC" />
+        </div>
+        {own && (
+          <div className="mt-3 flex items-center gap-3">
+            <span className={cn("min-w-0 flex-1 truncate text-[13.5px]", status.narrator.ok ? "text-muted-foreground" : "text-faint")}>
+              {status.narrator.ok ? fileName(status.narrator.path) : "No File Chosen Yet"}
+            </span>
+            <Button variant="glass" size="icon" aria-label="Choose a File on Your PC" disabled={locked || choosing} onClick={() => void choose()}>
+              {choosing ? <LoaderCircle className="animate-spin" /> : <FolderOpen />}
+            </Button>
+          </div>
         )}
+        {error && <p className="mt-2 text-[13px] leading-relaxed text-destructive">{error}</p>}
       </Part>
 
       <div className="flex min-h-10 items-center justify-between gap-4 px-2 text-[13px]">
@@ -271,9 +210,7 @@ export function LocalPlan({
           </>
         ) : (
           <>
-            <span className={cn("text-muted-foreground", tight && "text-destructive")}>
-              {custom ? (need > 0 ? `${bytes(need)} Plus Your Model to Download` : "Your Model to Download") : need > 0 ? `${bytes(need)} to Download` : "Everything Is on Your PC"}
-            </span>
+            <span className={cn("text-muted-foreground", tight && "text-destructive")}>{need > 0 ? `${bytes(need)} to Download` : "Everything Is on Your PC"}</span>
             {system && system.free > 0 && <span className={cn("text-faint", tight && "text-destructive")}>{bytes(system.free)} Free on Your Drive</span>}
           </>
         )}

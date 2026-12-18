@@ -95,7 +95,8 @@ CREATE TABLE IF NOT EXISTS npc_minds (
     fear         INTEGER NOT NULL DEFAULT 0,
     intent       TEXT NOT NULL DEFAULT '',     -- what they mean to do next, hidden aims included
     deceiving    INTEGER NOT NULL DEFAULT 0,   -- means to lie to or mislead the player right now
-    fight        TEXT NOT NULL DEFAULT ''      -- JSON: the Performer's plan for the current fight
+    fight        TEXT NOT NULL DEFAULT '',     -- JSON: the Performer's plan for the current fight
+    bond         TEXT NOT NULL DEFAULT ''      -- what the card made them to the player (minds::BONDS), once given
 );
 /* What each person remembers about the player, one line per moment worth remembering. */
 CREATE TABLE IF NOT EXISTS npc_memories (

@@ -73,6 +73,9 @@ export interface Chat {
   nudges?: string[];
   /** Nudges the player keeps, sent with every turn until cleared, oldest first. */
   kept?: string[];
+  /** The picture behind this story, as a data URL; null for none even though the card has one.
+   *  Left out, the story uses its card's background, if any. */
+  background?: string | null;
   createdAt: number;
   updatedAt: number;
 }

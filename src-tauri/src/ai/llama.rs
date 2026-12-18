@@ -29,6 +29,44 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// Servers (by port) known to put the model's BOS token in front of every prompt themselves.
+static ADDS_BOS: std::sync::Mutex<Vec<(u16, bool)>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether this llama-server adds the BOS token to a prompt on its own, as it does for Gemma:
+/// tokenizing with special tokens gives one more token than without. Asked once per server; a
+/// server that can't be asked counts as not adding it, so the prompt keeps its own.
+async fn adds_bos(http: &reqwest::Client, s: &Server) -> bool {
+    if let Some(b) = ADDS_BOS.lock().ok().and_then(|l| l.iter().find(|(p, _)| *p == s.port).map(|&(_, b)| b)) {
+        return b;
+    }
+    let count = |special: bool| {
+        let body = json!({ "content": "a", "add_special": special });
+        async move { post(http, s.url("/tokenize"), &body, QUICK).await.ok().and_then(|v| v.get("tokens").and_then(Value::as_array).map(Vec::len)) }
+    };
+    let (Some(with), Some(without)) = (count(true).await, count(false).await) else { return false };
+    let adds = with > without;
+    if let Ok(mut l) = ADDS_BOS.lock() {
+        l.retain(|(p, _)| *p != s.port);
+        l.push((s.port, adds));
+    }
+    adds
+}
+
+/// The request as the local server should get it. Every prompt opens with a literal <bos>
+/// (compose::BOS), so it reads the same to the online API's converter and to a server that
+/// doesn't add one; a server that adds its own gets the prompt without it, or the model reads
+/// two BOS tokens in a row on every call (the session logs' "Added a BOS token to the prompt as
+/// specified by the model but the prompt also starts with a BOS token").
+async fn for_local(http: &reqwest::Client, s: &Server, body: &Value) -> Value {
+    let mut body = body.clone();
+    let starts = body.get("prompt").and_then(Value::as_str).is_some_and(|p| p.starts_with(super::compose::BOS));
+    if starts && adds_bos(http, s).await {
+        let p = body["prompt"].as_str().unwrap_or("")[super::compose::BOS.len()..].to_string();
+        body["prompt"] = json!(p);
+    }
+    body
+}
+
 async fn post(http: &reqwest::Client, url: String, body: &Value, limit: Duration) -> Result<Value, String> {
     let r = http.post(url).json(body).timeout(limit).send().await.map_err(err)?;
     let status = r.status();
@@ -40,11 +78,28 @@ async fn post(http: &reqwest::Client, url: String, body: &Value, limit: Duration
     Ok(v)
 }
 
+/// Why narration meant for the online storyteller wasn't written, with Local Backup off.
+fn unwritten(e: &str) -> String {
+    format!("{} Local Backup is off, so the local model didn't write it instead.", super::api::plain(e))
+}
+
 /// Every whole completion goes through here, so each one is in the session log (logs.rs). A
-/// job the online API takes (api.rs) goes there first; if that fails, the local model answers.
+/// job the online API takes (api.rs) goes there first; if that fails, the local model answers,
+/// unless Local Backup is off. Narration that doesn't reach the API is told to the player.
 async fn completion(http: &reqwest::Client, s: &Server, body: &Value) -> Result<Value, String> {
     let mut api_error = None;
-    if let Some(c) = super::api::route(body) {
+    let wanted = super::api::wanted(body);
+    let backup = !wanted || super::api::config().local_backup;
+    let routed = super::api::route(body);
+    if routed.is_none() && wanted {
+        let why = super::api::why_not();
+        super::api::notify("turn", &why, backup);
+        if !backup {
+            return Err(unwritten(&why));
+        }
+        crate::logs::line(&format!("[api] the local model takes this call ({why})"));
+    }
+    if let Some(c) = routed {
         let started = std::time::Instant::now();
         let r = super::api::complete(&c, body).await;
         let ms = started.elapsed().as_millis();
@@ -55,6 +110,12 @@ async fn completion(http: &reqwest::Client, s: &Server, body: &Value) -> Result<
             }
             Err(e) => {
                 crate::logs::call(body, "", None, ms, false, Some(&e), Some(&c.model));
+                if wanted {
+                    super::api::notify("turn", &e, backup);
+                    if !backup {
+                        return Err(unwritten(&e));
+                    }
+                }
                 if !s.is_offline() {
                     crate::logs::line("[api] the local model takes this call");
                 }
@@ -67,7 +128,8 @@ async fn completion(http: &reqwest::Client, s: &Server, body: &Value) -> Result<
         return Err(api_error.unwrap_or_else(|| super::engine::OFFLINE.into()));
     }
     let started = std::time::Instant::now();
-    let r = post(http, s.url("/completion"), body, WHOLE).await;
+    let local = for_local(http, s, body).await;
+    let r = post(http, s.url("/completion"), &local, WHOLE).await;
     let ms = started.elapsed().as_millis();
     match &r {
         Ok(v) => {
@@ -172,12 +234,23 @@ pub async fn stream(
     mut piece: impl FnMut(&str) -> bool,
 ) -> Result<StreamEnd, String> {
     body["stream"] = json!(true);
+    let wanted = super::api::wanted(&body);
+    let backup = !wanted || super::api::config().local_backup;
+    let routed = super::api::route(&body);
+    if routed.is_none() && wanted {
+        let why = super::api::why_not();
+        super::api::notify("turn", &why, backup);
+        if !backup {
+            return Err(unwritten(&why));
+        }
+        crate::logs::line(&format!("[api] the local model takes this call ({why})"));
+    }
     // The online API first, when it takes this job. If it fails before writing anything, the
     // local model answers instead; if it fails partway, the local model carries on from the
     // words already shown (the prompt ends inside the model's turn, so they continue it). The
     // opening is held back until it's clear it isn't a refusal (refusal.rs): a reply that is one
     // is dropped unseen and the local model writes the turn.
-    if let Some(c) = super::api::route(&body) {
+    if let Some(c) = routed {
         use super::refusal::{Gate, Step};
         let started = std::time::Instant::now();
         // Everything the API wrote, for the log, and what of it reached the player.
@@ -231,7 +304,7 @@ pub async fn stream(
             }
             Ok(_) => {
                 crate::logs::call(&body, &format!("{text}\n[refused in its reply, dropped unseen]"), None, ms, true, None, Some(&c.model));
-                if s.is_offline() {
+                if s.is_offline() || !backup {
                     return Err("the online model refused to write this turn".into());
                 }
                 crate::logs::line("[api] the online model refused this turn in its reply; the local model writes it");
@@ -242,6 +315,12 @@ pub async fn stream(
                 // Online Only: there is no local model to carry on, so the API's reason stands.
                 if s.is_offline() {
                     return Err(if refused { "the online model refused to write this turn".into() } else { e });
+                }
+                if wanted && !refused {
+                    super::api::notify("turn", &e, backup);
+                }
+                if !backup {
+                    return Err(if refused { "the online model refused to write this turn".into() } else { unwritten(&e) });
                 }
                 if refused { String::new() } else { shown }
             }
@@ -290,6 +369,7 @@ async fn stream_inner(
     cancel: &mut oneshot::Receiver<()>,
     mut piece: impl FnMut(&str) -> bool,
 ) -> Result<StreamEnd, String> {
+    let body = for_local(http, s, body).await;
     let send = http.post(s.url("/completion")).json(&body).send();
     let r = tokio::select! {
         r = tokio::time::timeout(FIRST, send) => r.map_err(|_| "the model took too long to start".to_string())?.map_err(err)?,

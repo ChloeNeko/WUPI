@@ -92,6 +92,13 @@ const STEPS: Step[] = [
     target: ['[data-tour="card-name"]'],
   },
   {
+    id: "card-codex",
+    title: "Attach a Codex",
+    text: "Give the card your lorebooks, so the storyteller knows the places, people and history of its world.",
+    place: "editor",
+    target: ['[data-tour="card-codex"]'],
+  },
+  {
     id: "description",
     title: "The Description",
     text: "Everything the storyteller knows about them: how they look, talk and act, what they want, their past, and the world around them. The more vivid you make it, the more alive they feel.",
@@ -106,13 +113,6 @@ const STEPS: Step[] = [
     target: ['[data-tour="card-introductions"]'],
   },
   {
-    id: "card-codex",
-    title: "Attach a Codex",
-    text: "Give the card your lorebooks, so the storyteller knows the places, people and history of its world.",
-    place: "editor",
-    target: ['[data-tour="card-codex"]'],
-  },
-  {
     id: "save",
     title: "Save It",
     text: "Cards save with this button, not as you type. Then to play, hover any card on the Cards page and press its triangle.",
@@ -122,21 +122,21 @@ const STEPS: Step[] = [
   {
     id: "codex",
     title: "Codex",
-    text: "Lorebooks for your worlds. Each entry has keywords, and when one comes up in a story, that entry reaches the storyteller right when it matters.",
+    text: "Lorebooks for your worlds. Each entry has keywords, and when one comes up in a story, that entry reaches the storyteller right when it matters. The button at the top right brings in lorebooks from other apps.",
     place: "codex",
-    target: ['[aria-label="New Codex"]'],
+    target: ['[aria-label="Import Lorebooks"]', '[aria-label="New Codex"]'],
   },
   {
     id: "player",
     title: "Player",
-    text: "Who you play as. Give a Player Card your hero's looks, skills, gear and money, and WUPI asks who you are when a story starts.",
+    text: "Who you play as. Give a Player Card your hero's looks, skills, gear and money, and WUPI asks who you are when a story starts. The button at the top right brings in characters from other apps to play as.",
     place: "player",
     target: ['[aria-label="Import Player Cards"]', '[aria-label="Add Player"]'],
   },
   {
     id: "settings",
     title: "Settings",
-    text: "Your name, how stories are told, how WUPI looks, and where its AI runs. Everything saves the moment you change it.",
+    text: "Your name, how stories are told, how WUPI looks, the AI on your PC and the storyteller online. Everything saves the moment you change it.",
     place: "settings",
     target: ["main aside"],
   },
@@ -195,6 +195,30 @@ function union(boxes: Box[]): Box | null {
   const left = Math.min(...boxes.map((b) => b.left));
   const top = Math.min(...boxes.map((b) => b.top));
   return { left, top, width: Math.max(...boxes.map((b) => b.left + b.width)) - left, height: Math.max(...boxes.map((b) => b.top + b.height)) - top };
+}
+
+/** How close two lights may come before they become one: side by side buttons (Import and the
+    plus) share a single light instead of two that run into each other. */
+const JOIN = 12;
+
+/** The lights as drawn: any two that touch or nearly do become one around both. */
+function joined(boxes: Box[]): Box[] {
+  const out = [...boxes];
+  const near = (a: Box, b: Box) =>
+    !(a.left > b.left + b.width + JOIN || b.left > a.left + a.width + JOIN || a.top > b.top + b.height + JOIN || b.top > a.top + a.height + JOIN);
+  // Joined until no two are near: a bigger light can reach one that was apart before.
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (let i = 0; i < out.length && !changed; i++) {
+      for (let j = i + 1; j < out.length && !changed; j++) {
+        if (!near(out[i], out[j])) continue;
+        out[i] = union([out[i], out[j]])!;
+        out.splice(j, 1);
+        changed = true;
+      }
+    }
+  }
+  return out;
 }
 
 /** Nearly the same place, closer than `same`: for telling whether something has stopped moving. */
@@ -273,7 +297,8 @@ function useTarget(selectors: string[] | undefined, step: number, round: boolean
         } else {
           scrolled = true;
           shown = true;
-          setBoxes((b) => (same(b, next) ? b : next));
+          const lights = joined(next);
+          setBoxes((b) => (same(b, lights) ? b : lights));
         }
       }
       frame = window.requestAnimationFrame(tick);
@@ -399,7 +424,10 @@ export function Tour({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (asking) {
-        if (e.key === "Escape") setAsking(false);
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setAsking(false);
+        }
         return;
       }
       if (e.key === "ArrowRight" || e.key === "Enter") next();
@@ -415,7 +443,7 @@ export function Tour({
   const name = prefs.callName.trim();
   const text =
     step.id === "done"
-      ? `Have fun out there${name ? `, ${name}` : ""}. Make your first card, or ask WUPI for help anytime.${plan.running ? " The storyteller is still downloading; the bar at the top right shows how far along it is." : ""}`
+      ? `Have fun out there${name ? `, ${name}` : ""}. Make your first card, or ask WUPI for help anytime.${plan.running ? " WUPI's AI is still downloading; the bar at the top right shows how far along it is." : ""}`
       : step.text;
 
   let body: ReactNode;

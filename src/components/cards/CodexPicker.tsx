@@ -94,6 +94,7 @@ export function CodexPicker({ id, value, onChange }: CodexPickerProps) {
             } else if (e.key === "Backspace" && !query && value.length) {
               onChange(value.slice(0, -1));
             } else if (e.key === "Escape") {
+              e.preventDefault();
               inputRef.current?.blur();
             }
           }}

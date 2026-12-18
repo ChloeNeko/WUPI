@@ -1,11 +1,13 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
+import { NewsPrompt } from "@/components/onboarding/NewsPrompt";
 import { Setup } from "@/components/onboarding/Setup";
 import { REVEAL_ALL, REVEAL_NONE, Tour, type Reveal } from "@/components/onboarding/Tour";
 import { Backdrop } from "@/components/shell/Backdrop";
 import { Downloads } from "@/components/shell/Downloads";
 import { QuickHub } from "@/components/shell/QuickHub";
 import { AssistantChat } from "@/components/shell/AssistantChat";
+import { ApiNotice } from "@/components/shell/ApiNotice";
 import { LoadFailed } from "@/components/shell/LoadFailed";
 import { PawMenu } from "@/components/shell/PawMenu";
 import { UpdatePrompt } from "@/components/shell/UpdatePrompt";
@@ -14,9 +16,10 @@ import { startPhase } from "@/lib/setup";
 import { checkForUpdates } from "@/lib/update";
 import { NAV_BY_ID, type PageId } from "@/lib/nav";
 import { installLockdown } from "@/lib/lockdown";
-import { ChatsProvider } from "@/lib/chats";
-import { LibraryProvider } from "@/lib/library";
+import { ChatsProvider, useChats } from "@/lib/chats";
+import { LibraryProvider, useLibrary } from "@/lib/library";
 import { PrefsProvider, usePrefs } from "@/lib/prefs";
+import { openSettingsAt } from "@/lib/settingsSection";
 import { clockPhase, setSkyPhase, setSkyTint } from "@/lib/sky";
 import { CardsPage, type CardsIntent } from "@/pages/CardsPage";
 import { CodexPage } from "@/pages/CodexPage";
@@ -130,6 +133,12 @@ function Shell() {
   }, [page, playing]);
   // Background None: the plain matte everywhere, and the sky stops running.
   const noSky = prefs.background === "none";
+  // The story's own picture behind it: the story's, else its card's, unless the story has none.
+  const { chats } = useChats();
+  const { cards } = useLibrary();
+  const story = playing ? chats.find((c) => c.id === playing) : undefined;
+  const storyCard = story ? cards.find((c) => c.id === story.cardId) : undefined;
+  const scene = story ? (story.background === undefined ? (storyCard?.background ?? null) : story.background) : null;
 
   // The setup has the sky to itself: none of the app shows until it's done.
   if (phase === "loading" || phase === "setup") {
@@ -145,9 +154,9 @@ function Shell() {
 
   return (
     <>
-      <Backdrop matte={!!playing || noSky} reroll={playing ? `play-${playing}` : `${page}-${visit}`} />
+      <Backdrop matte={!!playing || noSky} reroll={playing ? `play-${playing}` : `${page}-${visit}`} image={scene} />
       {reveal.paw && <PawMenu />}
-      <QuickHub current={playing ? null : page} onNavigate={go} shown={reveal.hub} forceOpen={reveal.hubOpen} />
+      <QuickHub current={playing ? null : page} onNavigate={go} shown={reveal.hub} forceOpen={reveal.hubOpen} keys={phase === "app"} />
       {reveal.cat && <AssistantChat page={page} playing={playing} go={go} play={play} openCards={openCards} />}
 
       {playing ? (
@@ -167,8 +176,18 @@ function Shell() {
         </main>
       )}
       {phase === "tour" && <Tour onReveal={setReveal} go={go} openCards={openCards} onEnd={endTour} />}
+      {/* An install from before 0.2.1: what's new, and the local model it needs now. */}
+      {phase === "app" && <NewsPrompt />}
       <LoadFailed />
       <Downloads />
+      {phase === "app" && (
+        <ApiNotice
+          onSettings={() => {
+            openSettingsAt("online");
+            go("settings");
+          }}
+        />
+      )}
       <UpdatePrompt />
       <Updating />
     </>

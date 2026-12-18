@@ -11,13 +11,15 @@ interface ImageCropperProps {
   src: string;
   /** Width over height. Cards are 3:4. */
   aspect?: number;
+  /** The longest side the saved image keeps, in pixels. */
+  maxSide?: number;
   color: string;
   onCancel: () => void;
   onSave: (dataUrl: string) => void;
 }
 
 /** Pops over everything. Starts at the biggest crop that fits; drag to move, scroll or slide to zoom. */
-export function ImageCropper({ src, aspect = 3 / 4, color, onCancel, onSave }: ImageCropperProps) {
+export function ImageCropper({ src, aspect = 3 / 4, maxSide, color, onCancel, onSave }: ImageCropperProps) {
   const [crop, setCrop] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const [area, setArea] = useState<CropArea | null>(null);
@@ -27,7 +29,10 @@ export function ImageCropper({ src, aspect = 3 / 4, color, onCancel, onSave }: I
   useEffect(() => {
     const raf = requestAnimationFrame(() => setShown(true));
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCancel();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onCancel();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => {
@@ -40,7 +45,7 @@ export function ImageCropper({ src, aspect = 3 / 4, color, onCancel, onSave }: I
     if (!area) return;
     setSaving(true);
     try {
-      onSave(await cropImage(src, area));
+      onSave(await cropImage(src, area, maxSide));
     } finally {
       setSaving(false);
     }
