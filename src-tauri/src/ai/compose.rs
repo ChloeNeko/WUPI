@@ -15,10 +15,6 @@ pub struct CardIn {
     pub description: String,
     #[serde(default)]
     pub cast: Option<String>,
-    /// A Solo character's Feelings Toward the Player: one of world::minds::BONDS, or empty to
-    /// have the card read for it (prompt::BONDS).
-    #[serde(default)]
-    pub feelings: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -26,9 +22,6 @@ pub struct PersonIn {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    /// As CardIn's, for a member.
-    #[serde(default)]
-    pub feelings: String,
 }
 
 #[derive(Deserialize, Clone)]

@@ -6,8 +6,7 @@ import { ImagePicker } from "@/components/cards/ImagePicker";
 import { Introductions } from "@/components/cards/Introductions";
 import { Field, Input, Textarea } from "@/components/common/Field";
 import { Segmented } from "@/components/common/Segmented";
-import { Select } from "@/components/common/Select";
-import { FEELINGS, hasCast, KIND_BY_ID, type Card, type Feelings } from "@/lib/cards";
+import { hasCast, KIND_BY_ID, type Card } from "@/lib/cards";
 import { useEditing, useLibrary } from "@/lib/library";
 import { cn } from "@/lib/utils";
 
@@ -25,7 +24,6 @@ export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
   const color = meta.color;
 
   const isGroup = card.kind === "character" && card.cast === "group";
-  const isSolo = card.kind === "character" && !isGroup;
   // A Group's members, or the Characters a Scenario or World brings in: solo characters either way.
   const castLabel = card.kind === "character" ? "Members" : "Characters";
   const title = isNew ? `New ${isGroup ? "Group" : meta.label}` : card.name.trim() || meta.label;
@@ -36,9 +34,7 @@ export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
     const introductions = card.introductions.map((t) => t.trim()).filter(Boolean);
     // A Group switched back to Solo keeps no members.
     const members = hasCast(card) ? (card.members ?? []) : [];
-    // Only a Solo character has feelings toward the player; a Group's members have their own.
-    const feelings = isSolo ? (card.feelings ?? "") : "";
-    saveCard({ ...card, name: card.name.trim(), introductions, members, feelings });
+    saveCard({ ...card, name: card.name.trim(), introductions, members });
     onClose();
   };
 
@@ -54,19 +50,6 @@ export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
       onBack={onClose}
       belowImage={
         <>
-          {card.kind === "character" && (
-            <div className="glass flex flex-col items-center gap-3 rounded-3xl p-4">
-              <span className="font-display text-[13px] font-medium tracking-wide text-muted-foreground">Type</span>
-              <Segmented
-                value={card.cast ?? "solo"}
-                onChange={(cast) => patch({ cast })}
-                options={[
-                  { id: "solo", label: "Solo", color },
-                  { id: "group", label: "Group", color },
-                ]}
-              />
-            </div>
-          )}
           {/* The picture behind this card's stories. */}
           <div className="glass flex flex-col items-center gap-3 rounded-3xl p-4">
             <span className="font-display text-[13px] font-medium tracking-wide text-muted-foreground">Background</span>
@@ -80,6 +63,19 @@ export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
               className="rounded-2xl"
             />
           </div>
+          {card.kind === "character" && (
+            <div className="glass flex flex-col items-center gap-3 rounded-3xl p-4">
+              <span className="font-display text-[13px] font-medium tracking-wide text-muted-foreground">Type</span>
+              <Segmented
+                value={card.cast ?? "solo"}
+                onChange={(cast) => patch({ cast })}
+                options={[
+                  { id: "solo", label: "Solo", color },
+                  { id: "group", label: "Group", color },
+                ]}
+              />
+            </div>
+          )}
         </>
       }
       onDelete={
@@ -104,17 +100,6 @@ export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
         </Field>
       </div>
 
-      {isSolo && (
-        <Field label="Feelings Toward the Player">
-          <Select<Feelings>
-            value={card.feelings ?? ""}
-            options={FEELINGS.map((f) => ({ id: f.id, label: f.label }))}
-            onChange={(feelings) => patch({ feelings })}
-            label="Feelings Toward the Player"
-            color={color}
-          />
-        </Field>
-      )}
 
       {hasCast(card) && (
         <Field label={castLabel}>

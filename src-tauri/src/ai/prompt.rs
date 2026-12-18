@@ -555,9 +555,8 @@ Output compact single-line JSON."#;
 /// Input (compose::crafter_prompt): this text and the card (without its player); then
 /// <character name> and the story's <opening> when there is one. Output: build::sheet_schema();
 /// Rust clamps it, and "money", when it parses, is their starting purse.
-/// Where the people on a story's cards stand with the player character when it begins, for a
-/// Solo character whose card leaves Feelings Toward the Player to be read (world::minds::BONDS),
-/// and the name the story knows each by, for one whose card sets it.
+/// Where the people on a story's cards stand with the player character when it begins
+/// (world::minds::BONDS), and the name the story knows each by.
 /// User turn (compose::bonds_prompt): a <card> for each character to read, the <setting> when
 /// the story's card is a Scenario or World, the <player> and the <opening>. Output: JSON held by
 /// minds::bonds_schema().
@@ -640,7 +639,7 @@ pub const WUPI_HELP: &[(&str, &str, &str)] = &[
     (
         "Characters and Groups",
         "solo, group, member, cast, group chat, several characters, add characters, characters in a world, characters in a scenario, feelings, relationship, lover, partner, enemy, nemesis, rival, friend, how they feel about me",
-        "A Character is someone to talk to. Under the image, pick Solo (one character) or Group (several together). A Group picks its members from Solo characters, and the storyteller writes each member as their own person, talking to and about the others, agreeing and clashing. In a Group's story each reply comes member by member, every part under that member's own portrait and name (anyone else who speaks gets a part under their name too), so each of them answers in turn. Scenarios and Worlds can bring in Solo characters as well, from their Characters field. A character's own Codex comes along into every Group, Scenario or World it's in. Deleting a Solo character takes it out of every Group, Scenario and World it was in. A Solo character's Feelings Toward the Player sets where they stand with the player when a story starts: Stranger, Friend, Close Friend, Lover, Family, Admirer, Wary, Afraid, Rival, Enemy or Arch Nemesis. Read From the Card, the default, has the storyteller work it out from the cards and the opening (a card that says she's your wife starts her as a Lover). It holds in every story the character is in, Groups, Scenarios and Worlds too, and from there their feelings change with what happens. Changing it mid-story to another choice starts their feelings over from that choice.",
+        "A Character is someone to talk to. Under the image, pick Solo (one character) or Group (several together). A Group picks its members from Solo characters, and the storyteller writes each member as their own person, talking to and about the others, agreeing and clashing. In a Group's story each reply comes member by member, every part under that member's own portrait and name (anyone else who speaks gets a part under their name too), so each of them answers in turn. Scenarios and Worlds can bring in Solo characters as well, from their Characters field. A character's own Codex comes along into every Group, Scenario or World it's in. Deleting a Solo character takes it out of every Group, Scenario and World it was in. Where each character stands with the player when a story starts is read from the cards and the opening, with nothing to set: a card that says she's your wife starts her loving you, one that calls him your sworn enemy starts him hating you, and someone the cards don't tie to the player starts as a stranger. It holds in every story the character is in, Groups, Scenarios and Worlds too, and from there their feelings change with what happens. To change it, say it in the character's description.",
     ),
     (
         "Scenarios",
@@ -783,8 +782,8 @@ Refs: cards are card1, card2 and on; Codex codex1; Codex entries entry1; Player 
 App
 - list_cards {kind?}: every card with its ref, kind, and the start of its description.
 - read_card {card}: the whole card.
-- create_card {kind, name, description, introductions, codex?, cast?, members?, feelings?}: a new card. cast is solo or group, for Characters. members are Solo character cards: a Group's members, or the Characters in a Scenario or World. feelings, for a Solo character, is what they are to the player when a story starts (lover, nemesis, and so on); auto reads it from the card.
-- update_card {card, name?, description?, introductions?, add_introduction?, attach_codex?, detach_codex?, cast?, members?, feelings?}: changes only what's given. introductions and members replace them all.
+- create_card {kind, name, description, introductions, codex?, cast?, members?}: a new card. cast is solo or group, for Characters. members are Solo character cards: a Group's members, or the Characters in a Scenario or World. What a character is to the player (a lover, a sworn enemy) is read from the description, so say it there.
+- update_card {card, name?, description?, introductions?, add_introduction?, attach_codex?, detach_codex?, cast?, members?}: changes only what's given. introductions and members replace them all.
 - delete_card {card}
 - list_codex {}: every Codex with its entry count and the cards it's attached to.
 - read_codex {codex}: its entries, each with its ref, keywords and description.

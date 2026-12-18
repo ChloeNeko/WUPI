@@ -330,8 +330,7 @@ pub(super) fn tools(r: &RefsIn) -> Vec<Value> {
     let story = refs(&r.stories);
     let kind = choice(&["character", "scenario", "world"]);
     let cast = choice(&["solo", "group"]);
-    // Mirrors FEELINGS in src/lib/cards.ts ("auto" for Read From the Card).
-    let feelings = choice(&["auto", "stranger", "friend", "close_friend", "lover", "family", "admirer", "wary", "afraid", "rival", "enemy", "nemesis"]);
+
     let entry_new = json!({
         "type": "object",
         "properties": { "keywords": { "type": "array", "minItems": 1, "items": text() }, "description": text() },
@@ -347,7 +346,6 @@ pub(super) fn tools(r: &RefsIn) -> Vec<Value> {
             ("codex", ref_list(&r.codex), false),
             ("cast", o(cast.clone()), false),
             ("members", ref_list(&r.solo), false),
-            ("feelings", o(feelings.clone()), false),
         ]),
         tool("list_codex", vec![]),
         tool("create_codex", vec![
@@ -394,7 +392,6 @@ pub(super) fn tools(r: &RefsIn) -> Vec<Value> {
                 ("detach_codex", ref_list(&r.codex), false),
                 ("cast", o(cast.clone()), false),
                 ("members", ref_list(&r.solo), false),
-                ("feelings", o(feelings.clone()), false),
             ]),
             tool("delete_card", vec![("card", o(c.clone()), true)]),
             tool("open_card", vec![("card", o(c.clone()), true)]),

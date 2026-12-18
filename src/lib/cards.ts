@@ -3,24 +3,6 @@ import { BookMarked, Drama, Earth, ScrollText, UserRound, type LucideIcon } from
 export type CardKind = "character" | "scenario" | "world";
 export type CharacterCast = "solo" | "group";
 
-/** Where a Solo character stands with the player when a story starts. Each sets their trust,
- *  affection and fear (world/minds.rs BONDS); the story moves them from there. "" reads it from
- *  the cards. Mirrored in ai/wupi.rs ("auto" there for ""). */
-export const FEELINGS = [
-  { id: "", label: "Read From the Card" },
-  { id: "stranger", label: "Stranger" },
-  { id: "friend", label: "Friend" },
-  { id: "close_friend", label: "Close Friend" },
-  { id: "lover", label: "Lover" },
-  { id: "family", label: "Family" },
-  { id: "admirer", label: "Admirer" },
-  { id: "wary", label: "Wary" },
-  { id: "afraid", label: "Afraid" },
-  { id: "rival", label: "Rival" },
-  { id: "enemy", label: "Enemy" },
-  { id: "nemesis", label: "Arch Nemesis" },
-] as const;
-export type Feelings = (typeof FEELINGS)[number]["id"];
 
 export interface CardKindMeta {
   id: CardKind;
@@ -63,9 +45,7 @@ export interface Card {
   members?: string[];
   /** The picture behind this card's stories, as a data URL, cropped to 16:9. */
   background?: string | null;
-  /** A Solo character's Feelings Toward the Player when a story starts: one of FEELINGS, or
-   *  empty (or missing) to have the storyteller read it from the cards. */
-  feelings?: Feelings;
+
   createdAt: number;
   updatedAt: number;
 }

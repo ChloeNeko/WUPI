@@ -14,8 +14,7 @@ export interface NarratorContext {
   chatId: string;
   card: Card;
   /** Group characters: the solo characters in the group. */
-  /** Feelings: a Solo character card's Feelings Toward the Player (cards.ts FEELINGS). */
-  members: { name: string; description: string; feelings?: string }[];
+  members: { name: string; description: string }[];
   player: { name: string; description: string };
   /** Entries from every Codex attached to the card. */
   codex: CodexEntry[];
@@ -153,14 +152,8 @@ function story(ctx: NarratorContext) {
   const fill = (t: string, who = char) => fillNames(t, who, ctx.player.name);
   return {
     chatId: ctx.chatId,
-    card: {
-      kind: ctx.card.kind,
-      name: ctx.card.name,
-      description: fill(ctx.card.description),
-      cast: ctx.card.cast ?? null,
-      feelings: ctx.card.kind === "character" && ctx.card.cast !== "group" ? (ctx.card.feelings ?? "") : "",
-    },
-    members: ctx.members.map((m) => ({ name: m.name, description: fill(m.description, m.name.trim()), feelings: m.feelings ?? "" })),
+    card: { kind: ctx.card.kind, name: ctx.card.name, description: fill(ctx.card.description), cast: ctx.card.cast ?? null },
+    members: ctx.members.map((m) => ({ name: m.name, description: fill(m.description, m.name.trim()) })),
     player: { name: ctx.player.name, description: fill(ctx.player.description, ctx.player.name) },
     codex: ctx.codex.map((e) => ({ id: e.id, keywords: e.keywords, description: fill(e.description) })),
     profile: ctx.profile,

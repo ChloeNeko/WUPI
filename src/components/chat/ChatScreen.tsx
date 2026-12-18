@@ -402,7 +402,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       legacy,
       chatId,
       card,
-      members: castCards.map((c) => ({ name: c.name, description: c.description, feelings: c.feelings ?? "" })),
+      members: castCards.map((c) => ({ name: c.name, description: c.description })),
       player: { name: player.name, description: player.description },
       codex: codex.filter((x) => codexIds.has(x.id)).flatMap((x) => x.entries),
       profile: { pronouns, perspective, length },

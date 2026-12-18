@@ -1,5 +1,5 @@
 import { appHelp, worldTool, type Call, type Refs, type UndoStep } from "@/lib/assistant";
-import { blankCard, blankCodex, blankEntry, blankPlayer, FEELINGS, hasCast, KIND_BY_ID, type Card, type CardKind, type Codex, type CodexEntry, type Feelings, type PlayerCard } from "@/lib/cards";
+import { blankCard, blankCodex, blankEntry, blankPlayer, hasCast, KIND_BY_ID, type Card, type CardKind, type Codex, type CodexEntry, type PlayerCard } from "@/lib/cards";
 import { messageText, newChat, type Chat } from "@/lib/chats";
 import type { CardsIntent } from "@/pages/CardsPage";
 import type { PageId } from "@/lib/nav";
@@ -101,10 +101,6 @@ const named = (n: string) => n.trim() || "Untitled";
 
 const PAGES: Record<string, PageId> = { home: "home", explore: "explore", cards: "cards", codex: "codex", saves: "saves", player: "player", settings: "settings" };
 
-/** A feelings choice from a tool call: "auto" (or anything unknown) reads it from the card. */
-function feelingsOf(v: string): Feelings {
-  return FEELINGS.find((f) => f.id === v && v !== "")?.id ?? "";
-}
 
 function ago(ms: number): string {
   const m = Math.round((Date.now() - ms) / 60000);
@@ -167,7 +163,7 @@ export class ToolRunner {
       ...(hasCast(c)
         ? { members: (c.members ?? []).map((m) => env.cards.find((x) => x.id === m)).filter(Boolean).map((m) => ({ card: this.book.ref("card", m!.id), name: m!.name })) }
         : {}),
-      ...(c.kind === "character" && c.cast !== "group" ? { feelings: c.feelings || "auto" } : {}),
+
       description: c.description,
       introductions: c.introductions,
       codex: c.codex.map((k) => env.codex.find((x) => x.id === k)).filter(Boolean).map((x) => ({ codex: this.book.ref("codex", x!.id), name: x!.name })),
@@ -238,11 +234,6 @@ export class ToolRunner {
           // A Scenario's or World's Characters.
           c.members = this.cardRefs(env, strs(a, "members"), true);
         }
-        const feelings = str(a, "feelings");
-        if (feelings !== undefined) {
-          if (c.kind !== "character" || c.cast === "group") no("only a Solo character has feelings toward the player");
-          c.feelings = feelingsOf(feelings);
-        }
         if (!c.introductions.length) c.introductions = [""];
         env.saveCard(c);
         env.cards = [c, ...env.cards];
@@ -300,12 +291,7 @@ export class ToolRunner {
           c.members = this.cardRefs(env, members, true).filter((m) => m !== c.id);
           changed.push("members");
         }
-        const feelings = str(a, "feelings");
-        if (feelings !== undefined) {
-          if (c.kind !== "character" || c.cast === "group") no("only a Solo character has feelings toward the player");
-          c.feelings = feelingsOf(feelings);
-          changed.push("feelings");
-        }
+
         if (!changed.length) no("nothing to change: give at least one field");
         env.saveCard(c);
         env.cards = env.cards.map((x) => (x.id === c.id ? c : x));

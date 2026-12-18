@@ -199,8 +199,7 @@ pub fn seed_feelings(attitude: &str) -> (i32, i32, i32) {
     }
 }
 
-/// Where someone stands with the player when a story begins: what a Solo character's card sets
-/// (Feelings Toward the Player), or what the card makes plain when it's left to be read
+/// Where someone stands with the player when a story begins, as the cards make it plain
 /// (prompt::BONDS). Each starts their feelings as (trust, affection, fear); the story moves
 /// them from there as it always does.
 pub const BONDS: [(&str, i32, i32, i32); 11] = [
@@ -514,13 +513,11 @@ impl World {
         Ok(n)
     }
 
-    /// Gives the people a story's cards name their bond with the player (BONDS). Each wanted
-    /// bond is (names it goes by, bond, set): `set` when the card sets it outright, given again
-    /// whenever the card's setting changes; otherwise it's the storyteller's read of the card,
-    /// given once to someone who has no bond yet (people met in saves from before bonds keep how
-    /// they feel). Not journaled: it's where they start, like a place's people. Returns who got
-    /// one, as "name bond".
-    pub fn apply_bonds(&self, wanted: &[(Vec<String>, String, bool)]) -> Result<Vec<String>> {
+    /// Gives the people a story's cards name their bond with the player (BONDS), read from the
+    /// cards: each wanted bond is (names it goes by, bond). Given once, to someone who has no
+    /// bond yet (people met in saves from before bonds keep how they feel). Not journaled: it's
+    /// where they start, like a place's people. Returns who got one, as "name bond".
+    pub fn apply_bonds(&self, wanted: &[(Vec<String>, String)]) -> Result<Vec<String>> {
         let people: Vec<(i64, String, String, bool)> = {
             let mut stmt = self
                 .db
@@ -531,13 +528,12 @@ impl World {
         };
         let mut out = Vec::new();
         for (id, name, current, hostile) in people {
-            let Some((_, bond, set)) = wanted.iter().find(|(names, ..)| names.iter().any(|n| same_person(n, &name))) else { continue };
-            let Some((t, a, f)) = bond_feelings(bond) else { continue };
-            let mark = if *set { bond.clone() } else { format!("read:{bond}") };
-            let due = if *set { current != mark } else { current.is_empty() };
-            if !due {
+            if !current.is_empty() {
                 continue;
             }
+            let Some((_, bond)) = wanted.iter().find(|(names, _)| names.iter().any(|n| same_person(n, &name))) else { continue };
+            let Some((t, a, f)) = bond_feelings(bond) else { continue };
+            let mark = format!("read:{bond}");
             self.db.execute("INSERT OR IGNORE INTO npc_minds (entity_id) VALUES (?1)", params![id]).map_err(err)?;
             self.db
                 .execute(
@@ -907,33 +903,28 @@ mod tests {
     }
 
     #[test]
-    fn a_card_makes_a_lover_or_a_nemesis_and_the_story_moves_them_from_there() {
+    fn the_cards_make_a_lover_or_a_nemesis_and_the_story_moves_them_from_there() {
         let (w, town, _, oda) = town();
         let maddy = w.add_entity("npc", "Maddy Hale", Some(town), 2).unwrap();
         let feel = |id: i64| w.db.query_row("SELECT trust, affection, fear, attitude, bond FROM npc_minds WHERE entity_id = ?1", params![id], |r| Ok((r.get::<_, i32>(0)?, r.get::<_, i32>(1)?, r.get::<_, i32>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))).unwrap();
         // A card's own name finds the person by first name.
-        let set = vec![(vec!["Maddy".to_string()], "lover".to_string(), true)];
-        assert_eq!(w.apply_bonds(&set).unwrap(), vec!["Maddy Hale lover".to_string()]);
-        assert_eq!(feel(maddy), (8, 8, 0, "warm".into(), "lover".into()));
-        // The story moves her on, and the same setting never puts her back.
+        let lover = vec![(vec!["Maddy".to_string()], "lover".to_string())];
+        assert_eq!(w.apply_bonds(&lover).unwrap(), vec!["Maddy Hale lover".to_string()]);
+        assert_eq!(feel(maddy), (8, 8, 0, "warm".into(), "read:lover".into()));
+        // The story moves her on, and the same read never puts her back.
         w.db.execute("UPDATE npc_minds SET trust = 1 WHERE entity_id = ?1", params![maddy]).unwrap();
-        assert!(w.apply_bonds(&set).unwrap().is_empty());
+        assert!(w.apply_bonds(&lover).unwrap().is_empty());
         assert_eq!(feel(maddy).0, 1);
-        // A new setting on the card does.
-        let nemesis = vec![(vec!["Maddy".to_string()], "nemesis".to_string(), true)];
-        w.apply_bonds(&nemesis).unwrap();
-        assert_eq!(feel(maddy), (-9, -9, 0, "resentful".into(), "nemesis".into()));
-        // A read bond is given once, only to someone with none yet: Oda from an old save keeps hers.
+        // Oda from an old save keeps how she feels.
         w.db.execute("UPDATE npc_minds SET bond = 'kept' WHERE entity_id = ?1", params![oda]).unwrap();
-        let read = vec![(vec!["Oda".to_string()], "friend".to_string(), false)];
-        assert!(w.apply_bonds(&read).unwrap().is_empty());
+        assert!(w.apply_bonds(&[(vec!["Oda".to_string()], "friend".to_string())]).unwrap().is_empty());
+        // Someone met later gets theirs when they appear.
         let bram = w.add_entity("npc", "Bram", Some(town), 2).unwrap();
-        let read = vec![(vec!["Bram".to_string()], "friend".to_string(), false)];
-        w.apply_bonds(&read).unwrap();
-        assert_eq!(feel(bram), (3, 3, 0, "friendly".into(), "read:friend".into()));
+        w.apply_bonds(&[(vec!["Bram".to_string()], "nemesis".to_string())]).unwrap();
+        assert_eq!(feel(bram), (-9, -9, 0, "resentful".into(), "read:nemesis".into()));
         // A mind given later keeps the bond's feelings.
-        w.seed_mind(bram, "Big, slow to anger.", &[], "hostile").unwrap();
-        assert_eq!(feel(bram).0, 3);
+        w.seed_mind(bram, "Big, slow to anger.", &[], "warm").unwrap();
+        assert_eq!(feel(bram).0, -9);
         assert!(!same_person("Al", "Alma"));
         assert!(same_person("the Duke", "Duke"));
     }

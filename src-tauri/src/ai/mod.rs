@@ -2165,77 +2165,66 @@ impl Ai {
 
     /* NPC minds */
 
-    /// Where the people on the story's cards stand with the player (minds::BONDS): a Solo
-    /// character's Feelings Toward the Player when the card sets one, otherwise the storyteller's
-    /// read of the cards (prompt::BONDS), made once and kept in the world until the cards or the
-    /// opening change. Given to each of them in the world (minds.rs apply_bonds), so a lover
-    /// starts out loving the player and an arch nemesis hating them, never all neutral. Rust
-    /// applies it every turn, so someone met later gets theirs when they appear.
+    /// Where the people on the story's cards stand with the player (minds::BONDS), read from the
+    /// cards and the opening (prompt::BONDS) once and kept in the world until they change. Given
+    /// to each of them in the world (minds.rs apply_bonds), so a lover starts out loving the
+    /// player and a sworn enemy hating them, never all neutral. Rust applies it every turn, so
+    /// someone met later gets theirs when they appear.
     async fn bond_people(&self, s: &StoryIn) -> Result<(), String> {
+        if prompt::BONDS.trim().is_empty() {
+            return Ok(());
+        }
         let world = self.world(&s.chat_id)?;
         let solo = s.card.kind == "character" && s.card.cast.as_deref() != Some("group");
-        // (label, name, description, feelings)
-        let mut people: Vec<(String, String, String, String)> = Vec::new();
+        // (label, name, description): the label names the card in the answer.
+        let mut cards: Vec<(String, String, String)> = Vec::new();
         if solo {
-            people.push(("card".into(), compose::clean(&s.card.name), s.card.description.clone(), s.card.feelings.clone()));
+            cards.push(("card".into(), compose::clean(&s.card.name), s.card.description.clone()));
         }
         for (i, m) in s.members.iter().enumerate() {
-            people.push((format!("member{}", i + 1), compose::clean(&m.name), m.description.clone(), m.feelings.clone()));
+            cards.push((format!("member{}", i + 1), compose::clean(&m.name), m.description.clone()));
         }
         // A Group with no members of its own is read as one card for everyone it names.
         let whole_group = s.card.kind == "character" && !solo && s.members.is_empty();
         if whole_group {
-            people.push(("card".into(), String::new(), s.card.description.clone(), String::new()));
+            cards.push(("card".into(), String::new(), s.card.description.clone()));
         }
-        people.retain(|p| !p.2.trim().is_empty() || minds::bond_feelings(&p.3).is_some());
-        if people.is_empty() {
+        cards.retain(|c| !c.2.trim().is_empty());
+        if cards.is_empty() {
             return Ok(());
         }
-        let mut wanted: Vec<(Vec<String>, String, bool)> =
-            people.iter().filter(|p| minds::bond_feelings(&p.3).is_some() && !p.1.is_empty()).map(|p| (vec![p.1.clone()], p.3.clone(), true)).collect();
-        // Every card is read, set ones too: the read finds the name the story knows them by
-        // when the card's own name isn't it ("Your Girlfriend" for Maddy).
-        let unread: Vec<(String, String, String)> = people.iter().filter(|p| !p.2.trim().is_empty()).map(|p| (p.0.clone(), p.1.clone(), p.2.clone())).collect();
-        let set_of = |label: &str| people.iter().find(|p| p.0 == label).map(|p| p.3.clone()).filter(|f| minds::bond_feelings(f).is_some());
-        if !unread.is_empty() && !prompt::BONDS.trim().is_empty() {
-            let key = story::variant(&format!("{unread:?}|{}|{}", s.player.description.trim(), compose::opening_text(s).trim()));
-            let cached = lock(&world).meta("bonds")?.and_then(|c| serde_json::from_str::<(String, BondsRead)>(&c).ok()).filter(|(k, _)| *k == key).map(|(_, r)| r);
-            let read = match cached {
-                Some(r) => Some(r),
-                None => {
-                    let labels: Vec<String> = unread.iter().map(|p| p.0.clone()).collect();
-                    let prompt = compose::bonds_prompt(s, &unread);
-                    let schema = minds::bonds_schema(&labels);
-                    match self.ask::<BondsRead>(queue::PREP, "bonds", || profiles::data(SLOT_MISC, &prompt, 400, 0.2, schema.clone())).await {
-                        Ok(r) => {
-                            let w = lock(&world);
-                            w.set_meta("bonds", &serde_json::to_string(&(key, &r)).unwrap_or_default())?;
-                            eprintln!("[ai] read the cards' bonds: {}", r.people.iter().map(|p| format!("{} {}", p.name, p.bond)).collect::<Vec<_>>().join(", "));
-                            Some(r)
-                        }
-                        Err(e) => {
-                            eprintln!("[ai] couldn't read the cards' bonds: {e}");
-                            None
-                        }
+        let key = story::variant(&format!("{cards:?}|{}|{}", s.player.description.trim(), compose::opening_text(s).trim()));
+        let cached = lock(&world).meta("bonds")?.and_then(|c| serde_json::from_str::<(String, BondsRead)>(&c).ok()).filter(|(k, _)| *k == key).map(|(_, r)| r);
+        let read = match cached {
+            Some(r) => r,
+            None => {
+                let labels: Vec<String> = cards.iter().map(|c| c.0.clone()).collect();
+                let prompt = compose::bonds_prompt(s, &cards);
+                let schema = minds::bonds_schema(&labels);
+                match self.ask::<BondsRead>(queue::PREP, "bonds", || profiles::data(SLOT_MISC, &prompt, 400, 0.2, schema.clone())).await {
+                    Ok(r) => {
+                        lock(&world).set_meta("bonds", &serde_json::to_string(&(key, &r)).unwrap_or_default())?;
+                        eprintln!("[ai] read the cards' bonds: {}", r.people.iter().map(|p| format!("{} {}", p.name, p.bond)).collect::<Vec<_>>().join(", "));
+                        r
+                    }
+                    Err(e) => {
+                        eprintln!("[ai] couldn't read the cards' bonds: {e}");
+                        return Ok(());
                     }
                 }
-            };
-            for p in read.map(|r| r.people).unwrap_or_default() {
-                let Some(card) = unread.iter().find(|u| u.0 == p.card) else { continue };
-                let mut names = vec![compose::clean(&p.name)];
-                // A Solo card's own name finds them too, whatever the read called them.
-                if !card.1.is_empty() && !whole_group {
-                    names.push(card.1.clone());
-                }
-                names.retain(|n| !n.trim().is_empty());
-                if names.is_empty() {
-                    continue;
-                }
-                match set_of(&p.card) {
-                    Some(set) => wanted.push((names, set, true)),
-                    None if minds::bond_feelings(&p.bond).is_some() => wanted.push((names, p.bond, false)),
-                    None => {}
-                }
+            }
+        };
+        let mut wanted: Vec<(Vec<String>, String)> = Vec::new();
+        for p in read.people {
+            let Some(card) = cards.iter().find(|c| c.0 == p.card) else { continue };
+            let mut names = vec![compose::clean(&p.name)];
+            // A Solo card's own name finds them too, whatever the read called them.
+            if !card.1.is_empty() && !whole_group {
+                names.push(card.1.clone());
+            }
+            names.retain(|n| !n.trim().is_empty());
+            if !names.is_empty() && minds::bond_feelings(&p.bond).is_some() {
+                wanted.push((names, p.bond));
             }
         }
         if wanted.is_empty() {
@@ -2252,7 +2241,6 @@ impl Ai {
         }
         Ok(())
     }
-
     /// After a narrator message: the Performer says how it landed inside each named person who
     /// is here and came up in it (feelings, a memory of the player, what they mean to do). Rust
     /// caps every shift (minds.rs) and applies it under the message and its version, so deleting
