@@ -53,6 +53,7 @@ export function PlayerPage() {
             image={p.image}
             icon={PLAYER_META.icon}
             color={PLAYER_META.color}
+            caption={p.nickname?.trim() ? <span className="truncate text-[13px] text-muted-foreground">{p.nickname.trim()}</span> : undefined}
             onClick={() => setEditing({ player: p, isNew: false })}
           />
         ))}

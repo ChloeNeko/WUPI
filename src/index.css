@@ -1235,6 +1235,8 @@ html.reduce-motion *::after {
 .chat-msg:hover .chat-tools,
 .chat-tools:focus-within,
 .chat-msg.is-editing .chat-tools { opacity: 1; }
+/* Autocorrect's squiggle layer over the edit box scrolls with the message. */
+.chat-msg.is-editing { position: relative; }
 .chat-ib {
   width: 32px;
   height: 32px;
@@ -1611,6 +1613,89 @@ html.reduce-motion *::after {
   scrollbar-color: oklch(1 0 0 / 12%) transparent;
 }
 .chat-input::placeholder { color: var(--faint); }
+
+/* Autocorrect (components/common/Spell): an invisible copy of a text box over it, squiggling
+   the misspelled words in the app's magenta. */
+.spell-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  color: transparent;
+  pointer-events: none;
+  user-select: none;
+  scrollbar-width: none;
+}
+.spell-bad {
+  text-decoration: underline wavy var(--magenta);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+  text-decoration-skip-ink: none;
+}
+.spell-menu {
+  position: fixed;
+  z-index: 200;
+  min-width: 190px;
+  max-width: 280px;
+  padding: 6px;
+  border-radius: 18px;
+  display: flex;
+  flex-direction: column;
+  animation: spell-menu-in 160ms var(--ease-out);
+}
+@keyframes spell-menu-in {
+  from { opacity: 0; transform: scale(0.96); }
+}
+.spell-fix {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 12px;
+  text-align: left;
+  font-size: 14px;
+  color: color-mix(in oklch, var(--foreground) 88%, transparent);
+  outline: none;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+.spell-fix:hover,
+.spell-fix:focus-visible { background: color-mix(in oklch, var(--magenta) 18%, transparent); color: var(--foreground); }
+.spell-fix.is-first { font-weight: 600; color: var(--foreground); }
+.spell-fix svg { width: 15px; height: 15px; color: var(--magenta); }
+.spell-learn { font-size: 13px; color: var(--muted-foreground); }
+.spell-none { padding: 8px 12px; font-size: 13px; color: var(--faint); }
+.spell-sep { height: 1px; margin: 4px 8px; background: var(--border); }
+
+/* Phrase Prediction: five word chips above the message box. */
+.chat-predict {
+  display: flex;
+  gap: 6px;
+  padding: 10px 10px 0 20px;
+}
+.chat-predict.is-disabled { opacity: 0.45; }
+.chat-predict-chip {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: oklch(1 0 0 / 5%);
+  font-size: 13.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: color-mix(in oklch, var(--foreground) 82%, transparent);
+  outline: none;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 240ms var(--ease-spring);
+}
+.chat-predict-chip:hover:not(:disabled) { background: color-mix(in oklch, var(--magenta) 20%, transparent); color: var(--foreground); }
+.chat-predict-chip:active:not(:disabled) { transform: scale(0.96); }
+.chat-predict-chip.is-first:not(:disabled) { box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--magenta) 40%, transparent); color: var(--foreground); }
+.chat-predict-chip:disabled { cursor: default; }
 /* Locked while a sent message waits its turn behind the engine's work. */
 .chat-input:disabled { opacity: 0.45; cursor: default; transition: opacity 200ms var(--ease-out); }
 .chat-send {

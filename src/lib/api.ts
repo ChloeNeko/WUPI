@@ -8,19 +8,26 @@ import { listen } from "@tauri-apps/api/event";
  * ever sends that.
  */
 
-export type Provider = "openrouter" | "openai" | "deepseek" | "zai" | "custom";
+export type Provider = "claude" | "deepseek" | "gemini" | "nanogpt" | "openai" | "openrouter" | "zai" | "custom";
 /** The levels a model can take, as providers spell them. Settings offers Off, Low, Medium and
  *  High, and older versions saved Default too. */
 export type Thinking = "default" | "off" | "minimal" | "low" | "medium" | "high" | "max";
 export type ThinkingPick = "off" | "low" | "medium" | "high";
 
+/** One online storyteller profile. The one in use narrates (`narration` on); none in use, the
+    local model does. */
 export interface ApiConfig {
+  /** Empty until it's first saved. */
+  id: string;
+  /** Left empty, the provider's name. */
+  name: string;
   provider: Provider;
   baseUrl: string;
   key: string;
   model: string;
   narration: boolean;
-  /** When narration can't go online, the local model writes it (on), or the turn fails (off). */
+  /** Always on since 0.2.3; kept so older settings read. (A turn the online storyteller never
+      answers isn't written: ApiNotice asks whether the local model takes over.) */
   localBackup: boolean;
   tracking: boolean;
   thinking: Thinking;
@@ -48,10 +55,15 @@ export interface ApiStatus {
   caps: Caps | null;
 }
 
+/** Every provider, in alphabetical order, with Custom (any other address) last. Each takes
+    OpenAI's chat format at its address (Claude and Gemini through their compatibility layers). */
 export const PROVIDERS: { id: Provider; label: string; url: string }[] = [
-  { id: "openrouter", label: "OpenRouter", url: "https://openrouter.ai/api/v1" },
-  { id: "openai", label: "OpenAI", url: "https://api.openai.com/v1" },
+  { id: "claude", label: "Claude", url: "https://api.anthropic.com/v1" },
   { id: "deepseek", label: "DeepSeek", url: "https://api.deepseek.com/v1" },
+  { id: "gemini", label: "Gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai" },
+  { id: "nanogpt", label: "NanoGPT", url: "https://api.nano-gpt.com/api/v1" },
+  { id: "openai", label: "OpenAI", url: "https://api.openai.com/v1" },
+  { id: "openrouter", label: "OpenRouter", url: "https://openrouter.ai/api/v1" },
   { id: "zai", label: "Z.ai", url: "https://api.z.ai/api/paas/v4" },
   { id: "custom", label: "Custom", url: "" },
 ];
@@ -128,8 +140,44 @@ export async function getApi(): Promise<ApiConfig | null> {
   return invoke<ApiConfig>("ai_api_get").catch(() => null);
 }
 
-export async function setApi(config: ApiConfig): Promise<void> {
-  if (isTauri()) await invoke("ai_api_set", { config });
+/** Saves the profile (a new one when it has no id yet) and puts it in use when its narration is
+    on. Resolves with it as saved, its id and name filled in. */
+export async function setApi(config: ApiConfig): Promise<ApiConfig> {
+  if (!isTauri()) return config;
+  return invoke<ApiConfig>("ai_api_set", { config });
+}
+
+/** Every profile kept, and the one in use (none: the local model tells the story). */
+export interface ApiProfiles {
+  profiles: ApiConfig[];
+  active: string | null;
+}
+
+export async function getProfiles(): Promise<ApiProfiles | null> {
+  if (!isTauri()) return null;
+  return invoke<ApiProfiles>("ai_api_profiles").catch(() => null);
+}
+
+/** Puts a profile in use, or none (null). */
+export async function pickProfile(id: string | null): Promise<ApiProfiles> {
+  return invoke<ApiProfiles>("ai_api_profile_use", { id });
+}
+
+export async function deleteProfile(id: string): Promise<ApiProfiles> {
+  return invoke<ApiProfiles>("ai_api_profile_delete", { id });
+}
+
+/** A model the connected API offers: the id requests send, and its name when the provider gives one. */
+export interface ModelInfo {
+  id: string;
+  name: string;
+}
+
+/** The models the API at this address lists, asked with the address and key on screen (nothing
+    has to be saved first). Rejects with why, in plain words. */
+export async function listModels(baseUrl: string, key: string, provider: Provider): Promise<ModelInfo[]> {
+  if (!isTauri()) return [];
+  return invoke<ModelInfo[]>("ai_api_models", { baseUrl, key, provider });
 }
 
 export async function apiStatus(): Promise<ApiStatus | null> {

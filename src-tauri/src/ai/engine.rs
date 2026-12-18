@@ -252,15 +252,57 @@ pub struct Plan {
     /// and llama.cpp keeps the busiest ones on the GPU, picking the cache size, threads and load
     /// mode for this PC by itself (--moe-cache-fit).
     pub moe_fit: bool,
+    /// The most the MoE cache may take, in MiB, when the backend can't hold one big buffer.
+    pub moe_cap_mib: Option<u32>,
     /// Multi-token prediction from the model's own MTP head: a few tokens drafted per step and
     /// checked at once. A model without one fails to load with it, and is started again without.
     pub mtp: bool,
 }
 
+/// Which build of the engine runs: what the GPU code is written for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    Cuda,
+    Vulkan,
+    Cpu,
+}
+
+/// The MoE cache's limit on Vulkan, in MiB. Left to size itself there it asked one buffer of 7 GB
+/// and the driver refused it, so the model never loaded (a tester's AMD card, 2026-12-18); Vulkan
+/// drivers commonly allow about 4 GB in one buffer.
+pub const VULKAN_MOE_CACHE_MIB: u32 = 3072;
+
 impl Plan {
-    pub fn for_model(meta: &super::gguf::Meta, build: Option<u32>) -> Plan {
+    /// The MoE cache is for CUDA and, capped, Vulkan; on the CPU there's no GPU to cache on.
+    pub fn for_model(meta: &super::gguf::Meta, build: Option<u32>, backend: Backend) -> Plan {
         let new_engine = build.is_some_and(|b| b >= MOE_FIT_BUILD);
-        Plan { moe_fit: new_engine && meta.moe(), mtp: new_engine && meta.family() == super::gguf::Family::Qwen }
+        let moe_fit = new_engine && meta.moe() && backend != Backend::Cpu;
+        Plan {
+            moe_fit,
+            moe_cap_mib: (moe_fit && backend == Backend::Vulkan).then_some(VULKAN_MOE_CACHE_MIB),
+            mtp: new_engine && meta.family() == super::gguf::Family::Qwen,
+        }
+    }
+}
+
+/// The build of a llama-server.exe: by the folder it sits in (Engine\cuda, a dev checkout's
+/// engine\vulkan), else by the backend libraries beside it.
+fn backend_of(exe: &Path) -> Backend {
+    for d in exe.ancestors().skip(1).take(3) {
+        match d.file_name().map(|n| n.to_string_lossy().to_lowercase()).as_deref() {
+            Some("cuda") => return Backend::Cuda,
+            Some("vulkan") => return Backend::Vulkan,
+            Some("cpu") => return Backend::Cpu,
+            _ => {}
+        }
+    }
+    let libs: Vec<String> = exe.parent().and_then(|d| fs::read_dir(d).ok()).map(|e| e.flatten().map(|f| f.file_name().to_string_lossy().to_lowercase()).collect()).unwrap_or_default();
+    if libs.iter().any(|f| f.starts_with("ggml-cuda")) {
+        Backend::Cuda
+    } else if libs.iter().any(|f| f.starts_with("ggml-vulkan")) {
+        Backend::Vulkan
+    } else {
+        Backend::Cpu
     }
 }
 
@@ -318,11 +360,19 @@ fn narrator_args(p: &Paths, port: u16, plan: Plan) -> Vec<String> {
         // The MoE cache picks the threads and load mode itself; the big batches stay, since
         // every job reads a long prompt (they halve prompt reading for the cost of ~0.6 GB).
         // A wider margin than fit's default 1 GB leaves more for the cache.
-        let i = a.iter().position(|x| x == "--load-mode").expect("load mode is always set");
-        a.drain(i..i + 2);
+        // On Vulkan (the capped cache) the load mode stays none: fit's own pick, auto, maps the
+        // experts, and llama.cpp itself says none is faster there (pinned memory only helps CUDA).
+        if plan.moe_cap_mib.is_none() {
+            let i = a.iter().position(|x| x == "--load-mode").expect("load mode is always set");
+            a.drain(i..i + 2);
+        }
         let i = a.iter().position(|x| x == "-t").expect("threads are always set");
         a.drain(i..i + 2);
         a.extend(["-cmoe".into(), "--moe-cache-fit".into(), "-fitt".into(), "512".into()]);
+        // Given, the cache size is kept and fit picks only the rest.
+        if let Some(mib) = plan.moe_cap_mib {
+            a.extend(["--moe-cache-mib".into(), mib.to_string()]);
+        }
     }
     if plan.mtp {
         a.extend(["--spec-type".into(), "draft-mtp".into(), "--spec-draft-n-max".into(), "3".into()]);
@@ -481,6 +531,24 @@ fn drop_spec(args: &mut Vec<String>) -> bool {
     found
 }
 
+/// Takes the MoE cache out of a server's arguments, putting back the threads and load mode it
+/// would have picked, so the model loads the way it did before the cache. True when it was there.
+fn drop_moe_cache(args: &mut Vec<String>) -> bool {
+    let Some(i) = args.iter().position(|a| a == "--moe-cache-fit") else { return false };
+    args.remove(i);
+    args.retain(|a| a != "-cmoe");
+    for flag in ["-fitt", "--moe-cache-mib"] {
+        if let Some(i) = args.iter().position(|a| a == flag) {
+            args.drain(i..(i + 2).min(args.len()));
+        }
+    }
+    if !args.iter().any(|a| a == "--load-mode") {
+        args.extend(["--load-mode".into(), "none".into()]);
+    }
+    args.extend(["-t".into(), threads().to_string()]);
+    true
+}
+
 /// Starts a server and watches it. If it crashes (a GPU hiccup, a driver reset), it's restarted
 /// automatically, a few times, with requests waiting until it's back.
 fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result<Server, String> {
@@ -536,9 +604,12 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result
                     tokio::time::sleep(Duration::from_secs([3, 10, 25][(restarts - 1) as usize])).await;
                 }
                 // Died before it ever answered: multi-token prediction goes first (a model with
-                // no MTP head can't load with it), then the adapter.
+                // no MTP head can't load with it), then the MoE cache (a GPU that can't hold it),
+                // then the adapter.
                 if never_up && drop_spec(&mut args) {
                     eprintln!("[ai] {name} crashed with multi-token prediction on; starting it without");
+                } else if never_up && drop_moe_cache(&mut args) {
+                    eprintln!("[ai] {name} crashed with the MoE cache on; starting it without");
                 } else if never_up && drop_lora(&mut args) {
                     INTERPRETER_LORA.store(false, Ordering::SeqCst);
                     eprintln!("[ai] {name} crashed with the interpreter's adapter loaded; starting it without the adapter");
@@ -607,14 +678,19 @@ impl Engine {
         let family = meta.family();
         super::format::set(family);
         let build = build_of(&p.server_exe);
-        let plan = Plan::for_model(&meta, build);
+        let backend = backend_of(&p.server_exe);
+        let plan = Plan::for_model(&meta, build, backend);
         crate::logs::line(&format!(
-            "[ai] local model: {} ({}), {} experts; engine build {}; MoE cache {}, multi-token prediction {}",
+            "[ai] local model: {} ({}), {} experts; engine build {} ({backend:?}); MoE cache {}, multi-token prediction {}",
             meta.arch,
             if family == super::gguf::Family::Qwen { "ChatML" } else { "Gemma format" },
             meta.experts,
             build.map(|b| b.to_string()).unwrap_or_else(|| "unknown".into()),
-            if plan.moe_fit { "on" } else { "off" },
+            match (plan.moe_fit, plan.moe_cap_mib) {
+                (false, _) => "off".to_string(),
+                (true, None) => "on".to_string(),
+                (true, Some(mib)) => format!("on, at most {mib} MiB"),
+            },
             if plan.mtp { "on" } else { "off" },
         ));
         // The interpreter's adapter was trained on Gemma: another model can't load it.
@@ -675,16 +751,30 @@ mod lora_tests {
         use super::super::gguf::Meta;
         let qwen = Meta { arch: "qwen4exp".into(), experts: 256 };
         let dense = Meta { arch: "gemma4".into(), experts: 0 };
-        let p = Plan::for_model(&qwen, Some(13435));
-        assert!(p.moe_fit && p.mtp);
-        let old = Plan::for_model(&qwen, Some(12024));
+        let p = Plan::for_model(&qwen, Some(13435), Backend::Cuda);
+        assert!(p.moe_fit && p.mtp && p.moe_cap_mib.is_none());
+        let old = Plan::for_model(&qwen, Some(12024), Backend::Cuda);
         assert!(!old.moe_fit && !old.mtp, "an older engine doesn't know the flags");
-        let d = Plan::for_model(&dense, Some(13435));
+        let d = Plan::for_model(&dense, Some(13435), Backend::Cuda);
         assert!(!d.moe_fit && !d.mtp);
+        let vulkan = Plan::for_model(&qwen, Some(13435), Backend::Vulkan);
+        assert!(vulkan.moe_fit && vulkan.moe_cap_mib == Some(VULKAN_MOE_CACHE_MIB), "capped on Vulkan");
+        assert!(!Plan::for_model(&qwen, Some(13435), Backend::Cpu).moe_fit, "no GPU to cache on");
+        assert_eq!(backend_of(Path::new(r"C:\WUPI\Engine\cuda\llama-b13435\llama-server.exe")), Backend::Cuda);
+        assert_eq!(backend_of(Path::new(r"C:\WUPI\Engine\vulkan\llama-server.exe")), Backend::Vulkan);
+        let vargs = narrator_args(&Paths { server_exe: "s.exe".into(), narrator_model: "m.gguf".into(), embed_model: "e.gguf".into(), interpreter_lora: None, data: "D".into() }, 1, vulkan);
+        assert!(vargs.windows(2).any(|w| w[0] == "--moe-cache-mib" && w[1] == "3072"));
+        let mut vback = vargs.clone();
+        assert!(drop_moe_cache(&mut vback) && !vback.iter().any(|x| x == "--moe-cache-mib"));
         let paths = Paths { server_exe: "s.exe".into(), narrator_model: "m.gguf".into(), embed_model: "e.gguf".into(), interpreter_lora: None, data: "D".into() };
         let args = narrator_args(&paths, 1, p);
         assert!(args.iter().any(|x| x == "--moe-cache-fit") && args.iter().any(|x| x == "-cmoe"));
         assert!(!args.iter().any(|x| x == "-t" || x == "--load-mode"), "the MoE cache picks those");
         assert!(args.windows(2).any(|w| w[0] == "-ub" && w[1] == "2048"), "big batches stay");
+        let mut back = args.clone();
+        assert!(drop_moe_cache(&mut back));
+        assert!(!back.iter().any(|x| x == "--moe-cache-fit" || x == "-cmoe" || x == "-fitt"));
+        assert!(back.iter().any(|x| x == "--load-mode") && back.iter().any(|x| x == "-t"), "loads as it did before the cache");
+        assert!(!drop_moe_cache(&mut back));
     }
 }

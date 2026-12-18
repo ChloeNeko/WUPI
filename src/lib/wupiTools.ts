@@ -165,6 +165,7 @@ export class ToolRunner {
         : {}),
 
       description: c.description,
+      ...(c.kind === "scenario" ? { goal: c.goal ?? "" } : {}),
       introductions: c.introductions,
       codex: c.codex.map((k) => env.codex.find((x) => x.id === k)).filter(Boolean).map((x) => ({ codex: this.book.ref("codex", x!.id), name: x!.name })),
       has_image: !!c.image,
@@ -226,6 +227,11 @@ export class ToolRunner {
           codex: this.codexRefs(env, strs(a, "codex")),
         };
         if (!c.name) no("a card needs a name");
+        const goal = str(a, "goal");
+        if (goal !== undefined) {
+          if (kind !== "scenario") no("only Scenarios have a goal");
+          c.goal = goal.trim();
+        }
         if (kind === "character") {
           c.cast = str(a, "cast") === "group" ? "group" : "solo";
           c.members = c.cast === "group" ? this.cardRefs(env, strs(a, "members"), true) : [];
@@ -262,6 +268,12 @@ export class ToolRunner {
         if (intros) {
           c.introductions = intros.map((t) => t.trim()).filter(Boolean);
           changed.push("introductions");
+        }
+        const goal = str(a, "goal");
+        if (goal !== undefined) {
+          if (c.kind !== "scenario") no("only Scenarios have a goal");
+          c.goal = goal.trim();
+          changed.push("goal");
         }
         const more = str(a, "add_introduction");
         if (more?.trim()) {

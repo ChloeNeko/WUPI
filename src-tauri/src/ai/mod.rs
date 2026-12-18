@@ -2931,7 +2931,7 @@ pub fn ai_api_get() -> api::ApiConfig {
 
 /// Settings > Online: saves the settings and checks the connection again.
 #[tauri::command]
-pub fn ai_api_set(config: api::ApiConfig) -> Result<(), String> {
+pub fn ai_api_set(config: api::ApiConfig) -> Result<api::ApiConfig, String> {
     // Everything but the key.
     let mut shown = serde_json::to_value(&config).unwrap_or_default();
     if let Some(k) = shown.get_mut("key") {
@@ -2952,6 +2952,41 @@ pub fn ai_api_status() -> api::ApiStatus {
 #[tauri::command]
 pub fn ai_api_notice() -> Option<api::Notice> {
     api::last_notice()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiProfiles {
+    profiles: Vec<api::ApiConfig>,
+    /// The profile in use; none: the local model tells the story.
+    active: Option<String>,
+}
+
+/// Settings > Online: every online storyteller profile kept, and the one in use.
+#[tauri::command]
+pub fn ai_api_profiles() -> ApiProfiles {
+    ApiProfiles { profiles: api::profiles(), active: api::active_profile() }
+}
+
+/// Settings > Online: puts a profile to use, or none (the local model tells the story).
+#[tauri::command]
+pub fn ai_api_profile_use(id: Option<String>) -> Result<ApiProfiles, String> {
+    api::use_profile(id.as_deref())?;
+    Ok(ai_api_profiles())
+}
+
+/// Settings > Online: deletes a profile, its key with it.
+#[tauri::command]
+pub fn ai_api_profile_delete(id: String) -> Result<ApiProfiles, String> {
+    api::delete_profile(&id)?;
+    Ok(ai_api_profiles())
+}
+
+/// Settings > Online: the models the API at this address lists, for the model dropdown. The
+/// address and key are the ones on screen, so the list comes before anything is saved.
+#[tauri::command]
+pub async fn ai_api_models(base_url: String, key: String, provider: String) -> Result<Vec<api::ModelInfo>, String> {
+    api::models(&base_url, &key, &provider).await
 }
 
 /// Settings > Online: checks the connection again now.

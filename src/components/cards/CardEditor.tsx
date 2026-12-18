@@ -34,7 +34,8 @@ export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
     const introductions = card.introductions.map((t) => t.trim()).filter(Boolean);
     // A Group switched back to Solo keeps no members.
     const members = hasCast(card) ? (card.members ?? []) : [];
-    saveCard({ ...card, name: card.name.trim(), introductions, members });
+    const goal = card.kind === "scenario" ? (card.goal ?? "").trim() : undefined;
+    saveCard({ ...card, name: card.name.trim(), introductions, members, goal });
     onClose();
   };
 
@@ -153,6 +154,12 @@ export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
           <Textarea id="card-desc" className="min-h-44" value={card.description} onChange={(e) => patch({ description: e.target.value })} />
         </Field>
       </div>
+
+      {card.kind === "scenario" && (
+        <Field label="Goal" htmlFor="card-goal">
+          <Textarea id="card-goal" className="min-h-24" value={card.goal ?? ""} onChange={(e) => patch({ goal: e.target.value })} />
+        </Field>
+      )}
 
       <div data-tour="card-introductions">
         <Introductions id="card-intro" value={card.introductions} onChange={(introductions) => patch({ introductions })} color={color} />

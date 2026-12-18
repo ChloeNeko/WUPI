@@ -145,6 +145,14 @@ export async function restoreBackup(): Promise<Restored | null> {
   return invoke<Restored | null>("app_restore");
 }
 
+/** A Scenario's Goal field joins its description as a "# Goal" section, which the backend cuts out
+ *  of everything the storyteller AIs see and hands to the Scenarist (world/scenario.rs). A level 1
+ *  heading so nothing written inside the goal can end the section early. */
+function withGoal(card: NarratorContext["card"]): string {
+  const goal = card.kind === "scenario" ? (card.goal ?? "").trim() : "";
+  return goal ? `${card.description.trimEnd()}\n\n# Goal\n${goal}` : card.description;
+}
+
 /** The shape the backend expects. Name placeholders from imported cards ({{char}}, {{user}})
  *  are filled in here, so no AI ever reads one. */
 function story(ctx: NarratorContext) {
@@ -152,7 +160,7 @@ function story(ctx: NarratorContext) {
   const fill = (t: string, who = char) => fillNames(t, who, ctx.player.name);
   return {
     chatId: ctx.chatId,
-    card: { kind: ctx.card.kind, name: ctx.card.name, description: fill(ctx.card.description), cast: ctx.card.cast ?? null },
+    card: { kind: ctx.card.kind, name: ctx.card.name, description: fill(withGoal(ctx.card)), cast: ctx.card.cast ?? null },
     members: ctx.members.map((m) => ({ name: m.name, description: fill(m.description, m.name.trim()) })),
     player: { name: ctx.player.name, description: fill(ctx.player.description, ctx.player.name) },
     codex: ctx.codex.map((e) => ({ id: e.id, keywords: e.keywords, description: fill(e.description) })),

@@ -64,18 +64,26 @@ pub fn thinking_level(chosen: &str, offered: &[String]) -> String {
     pick.or_else(|| if has("off") { Some("off") } else { efforts.first().copied() }).unwrap_or("default").to_string()
 }
 
+/// One online storyteller the player has set up: a profile (Settings > Online), named so several
+/// can be kept and switched between. The one in use is `config()`; `narration` on means a profile
+/// is in use, off means none is and the local model tells the story.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ApiConfig {
-    /// openrouter, openai, deepseek, zai or custom.
+    /// The profile's own id, made when it's first saved.
+    pub id: String,
+    /// What the player calls it. Left empty, the provider's name.
+    pub name: String,
+    /// claude, custom, deepseek, gemini, nanogpt, openai, openrouter or zai.
     pub provider: String,
     pub base_url: String,
     pub key: String,
     pub model: String,
     pub narration: bool,
     pub tracking: bool,
-    /// When narration can't go online, the local model writes it (on), or nothing is written and
-    /// the turn fails with the reason (off). Either way the player is told (`notify`).
+    /// Always on since 0.2.3 (the switch was too confusing); kept so older settings read. A turn
+    /// the online storyteller never answers isn't written: the player is asked whether the local
+    /// model takes over (`notify`, ApiNotice). One it broke off partway, the local model finishes.
     pub local_backup: bool,
     /// off, low, medium or high (see `thinking_level`). Older versions also saved default,
     /// minimal and max.
@@ -95,6 +103,8 @@ impl Default for ApiConfig {
     /// as it can.
     fn default() -> Self {
         ApiConfig {
+            id: String::new(),
+            name: String::new(),
             provider: "openrouter".into(),
             base_url: "https://openrouter.ai/api/v1".into(),
             key: String::new(),
@@ -167,10 +177,53 @@ pub struct ApiStatus {
 struct Saved {
     config: ApiConfig,
     caps: Option<Caps>,
+    /// Every profile kept, the one in use among them.
+    profiles: Vec<ApiConfig>,
+}
+
+/// The provider's own name, for a profile left unnamed.
+pub fn provider_name(p: &str) -> &'static str {
+    match p {
+        "claude" => "Claude",
+        "deepseek" => "DeepSeek",
+        "gemini" => "Gemini",
+        "nanogpt" => "NanoGPT",
+        "openai" => "OpenAI",
+        "openrouter" => "OpenRouter",
+        "zai" => "Z.ai",
+        _ => "Custom",
+    }
+}
+
+/// A fresh profile id.
+fn new_id() -> String {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("p{t:x}")
+}
+
+/// Gives a profile an id and a name when it has none: the provider's name, numbered past any
+/// other profile already called that.
+fn fill_profile(c: &mut ApiConfig, others: &[ApiConfig]) {
+    if c.id.trim().is_empty() {
+        c.id = new_id();
+    }
+    if c.name.trim().is_empty() {
+        let base = provider_name(&c.provider);
+        let taken = |n: &str| others.iter().any(|o| o.id != c.id && o.name.trim().eq_ignore_ascii_case(n));
+        let mut name = base.to_string();
+        let mut i = 2;
+        while taken(&name) {
+            name = format!("{base} {i}");
+            i += 1;
+        }
+        c.name = name;
+    }
+    c.name = c.name.trim().chars().take(60).collect();
 }
 
 struct Api {
     file: PathBuf,
+    profiles: RwLock<Vec<ApiConfig>>,
     config: RwLock<ApiConfig>,
     caps: RwLock<Option<Caps>>,
     status: Mutex<(String, Option<String>)>,
@@ -186,10 +239,23 @@ pub fn init(data: &Path) {
     let mut saved: Saved = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     // Since 0.2.1 tracking always stays on the local model; older settings may still hand it over.
     saved.config.tracking = false;
+    saved.config.local_backup = true;
+    // Settings from before profiles: the one set up becomes the first profile.
+    let had = saved.config.ready() || !saved.config.key.trim().is_empty();
+    if saved.profiles.is_empty() && had {
+        let others = saved.profiles.clone();
+        fill_profile(&mut saved.config, &others);
+        saved.profiles.push(saved.config.clone());
+    }
+    for p in &mut saved.profiles {
+        p.tracking = false;
+        p.local_backup = true;
+    }
     // A dead address fails in seconds, so the local model takes over without a long wait.
     let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).pool_idle_timeout(Duration::from_secs(90)).build().unwrap_or_default();
     let loaded = API.set(Api {
         file,
+        profiles: RwLock::new(saved.profiles),
         config: RwLock::new(saved.config),
         caps: RwLock::new(saved.caps),
         status: Mutex::new(("off".into(), None)),
@@ -218,7 +284,7 @@ fn caps() -> Option<Caps> {
 
 fn save() {
     let Some(a) = api() else { return };
-    let saved = Saved { config: config(), caps: a.caps.read().ok().and_then(|c| c.clone()) };
+    let saved = Saved { config: config(), caps: a.caps.read().ok().and_then(|c| c.clone()), profiles: profiles() };
     if let Ok(t) = serde_json::to_string_pretty(&saved) {
         // Whole or not at all: a crash halfway through mustn't lose the key and settings.
         if let Err(e) = super::story::write_atomic(&a.file, &t) {
@@ -227,17 +293,88 @@ fn save() {
     }
 }
 
-pub fn set_config(mut c: ApiConfig) -> Result<(), String> {
+/// Every profile kept.
+pub fn profiles() -> Vec<ApiConfig> {
+    api().and_then(|a| a.profiles.read().ok().map(|p| p.clone())).unwrap_or_default()
+}
+
+/// The profile in use, if one is (its narration on and it's still kept).
+pub fn active_profile() -> Option<String> {
+    let c = config();
+    (c.narration && profiles().iter().any(|p| p.id == c.id)).then_some(c.id)
+}
+
+/// Puts a profile to use, or none (`None`: the local model tells the story). The settings of the
+/// one left stay in its profile.
+pub fn use_profile(id: Option<&str>) -> Result<(), String> {
+    match id {
+        Some(id) => {
+            let mut p = profiles().into_iter().find(|p| p.id == id).ok_or("there's no such profile")?;
+            p.narration = true;
+            crate::logs::line(&format!("[api] using the profile \"{}\"", p.name));
+            set_config(p).map(|_| ())
+        }
+        None => {
+            let mut c = config();
+            c.narration = false;
+            crate::logs::line("[api] no profile in use: the local model tells the story");
+            // Its profile, if it has one, keeps its own settings untouched.
+            set_config_only(c)
+        }
+    }
+}
+
+/// Deletes a profile. The one in use goes out of use first, and its key with it.
+pub fn delete_profile(id: &str) -> Result<(), String> {
+    let a = api().ok_or("the API settings aren't loaded")?;
+    let name = profiles().into_iter().find(|p| p.id == id).map(|p| p.name).unwrap_or_default();
+    if let Ok(mut list) = a.profiles.write() {
+        list.retain(|p| p.id != id);
+    }
+    crate::logs::line(&format!("[api] deleted the profile \"{name}\""));
+    if config().id == id {
+        // Out of use, and nothing of it kept: not even as the settings last in use.
+        let mut blank = ApiConfig { narration: false, ..ApiConfig::default() };
+        blank.id.clear();
+        set_config_only(blank)
+    } else {
+        save();
+        Ok(())
+    }
+}
+
+/// Saves the profile being set up or edited and puts it in use (`narration` says whether it's in
+/// use). One with no id yet is a new profile. Returns it as saved, with its id and name.
+pub fn set_config(mut c: ApiConfig) -> Result<ApiConfig, String> {
+    let a = api().ok_or("the API settings aren't loaded")?;
+    let others = profiles();
+    fill_profile(&mut c, &others);
+    c.tracking = false;
+    c.local_backup = true;
+    if let Ok(mut list) = a.profiles.write() {
+        match list.iter_mut().find(|p| p.id == c.id) {
+            Some(p) => *p = c.clone(),
+            None => list.push(c.clone()),
+        }
+    }
+    set_config_only(c.clone())?;
+    Ok(c)
+}
+
+/// Makes `c` the settings in use, without touching the profiles.
+fn set_config_only(mut c: ApiConfig) -> Result<(), String> {
     let a = api().ok_or("the API settings aren't loaded")?;
     // The local model always does the tracking: the online model only ever narrates.
     c.tracking = false;
+    c.local_backup = true;
     let before = config();
     // A new address, key or model is a new connection; a new setting is just a setting.
     let reconnect = before.target() != c.target() || before.key != c.key || before.provider != c.provider || (before.narration || before.tracking) != (c.narration || c.tracking);
     // Never the key itself: session logs get sent around.
     let on = |b: bool| if b { "on" } else { "off" };
     crate::logs::line(&format!(
-        "[api] settings: {} at {}, model {}, key {}, narration {}, local backup {}, tracking {}, thinking {}, sampler t {} top_p {} top_k {} min_p {} rep {} freq {} pres {}",
+        "[api] settings: profile \"{}\", {} at {}, model {}, key {}, narration {}, local backup {}, tracking {}, thinking {}, sampler t {} top_p {} top_k {} min_p {} rep {} freq {} pres {}",
+        c.name,
         c.provider,
         c.base_url.trim(),
         if c.model.trim().is_empty() { "not set" } else { c.model.trim() },
@@ -312,10 +449,27 @@ fn check(fresh: bool, tell: bool) {
     set_status("checking", None);
     let known = caps().filter(|_| !fresh);
     tauri::async_runtime::spawn(async move {
-        let r = match known {
-            Some(k) => probe(&c, &k, Map::new()).await.map(|_| k).map_err(Miss::text),
-            None => detect(&c).await,
-        };
+        // Up to TRIES times while it fails in a way trying again can fix. Settings changed
+        // meanwhile start their own check, so this one stops.
+        let mut r = Err(String::new());
+        for n in 1..=TRIES {
+            if n > 1 {
+                tokio::time::sleep(backoff(n)).await;
+            }
+            let now = config();
+            // The same test as the one above that started it, so Online Only isn't left "checking".
+            if now.target() != c.target() || now.key != c.key || !(now.narration || now.tracking || online_only()) {
+                return;
+            }
+            r = match &known {
+                Some(k) => probe(&c, k, Map::new()).await.map(|_| k.clone()).map_err(Miss::text),
+                None => detect(&c).await,
+            };
+            match &r {
+                Err(e) if retryable(e) && n < TRIES => crate::logs::line(&format!("[api] connecting, try {n} of {TRIES} failed: {e}")),
+                _ => break,
+            }
+        }
         match r {
             Ok(k) => {
                 crate::logs::line(&format!(
@@ -337,7 +491,7 @@ fn check(fresh: bool, tell: bool) {
                 bench(&e);
                 // Narration was meant to go online and can't: say so now, not only in Settings.
                 if tell && c.narration && !online_only() {
-                    notify("connect", &e, c.local_backup);
+                    notify("connect", &e, true);
                 }
             }
         }
@@ -382,12 +536,27 @@ pub fn notify(kind: &str, error: &str, local: bool) {
     let Ok(mut slot) = NOTICE.lock() else { return };
     let seq = slot.as_ref().map(|n| n.seq + 1).unwrap_or(1);
     let n = Notice { seq, kind: kind.into(), reason: plain(error), detail: error.chars().take(300).collect(), local };
-    crate::logs::line(&format!("[api] told the player: {} ({})", n.reason, if local { "the local model writes instead" } else { "nothing written, Local Backup is off" }));
+    crate::logs::line(&format!("[api] told the player: {} ({})", n.reason, if local { "the local model writes instead" } else { "nothing written, asked whether the local model takes over" }));
     *slot = Some(n.clone());
     drop(slot);
     if let Some(app) = APP.get() {
         let _ = app.emit("api-notice", n);
     }
+}
+
+/// How many times a turn, or the connection check, asks the online storyteller before giving up.
+pub const TRIES: u32 = 10;
+
+/// Whether trying again can help: a refused key, no credits, a model the provider doesn't have
+/// or one this key may not use fail the same way every time.
+pub fn retryable(e: &str) -> bool {
+    let p = plain(e);
+    !(p.contains("API key") || p.contains("out of credits") || p.contains("won't let") || p.contains("doesn't have that model"))
+}
+
+/// The wait before try `n` (from 2): half a second more each time, at most four.
+pub fn backoff(n: u32) -> Duration {
+    Duration::from_millis((500 * (n.saturating_sub(1)) as u64).min(4000))
 }
 
 /// What an API error means, in a sentence the player can act on.
@@ -400,8 +569,8 @@ pub fn plain(e: &str) -> String {
         "Your account with the provider is out of credits.".into()
     } else if code("403") {
         "The provider won't let this key use that model.".into()
-    } else if code("404") || l.contains("model not found") || l.contains("no endpoints") {
-        "The provider doesn't know that model. Check its name in Settings > Online.".into()
+    } else if code("404") || l.contains("model not found") || l.contains("no endpoints") || l.contains("model_not_supported") || l.contains("model_not_found") {
+        "The provider doesn't have that model. Pick another in Settings > Online.".into()
     } else if code("429") || l.contains("rate limit") {
         "The provider is limiting how often you can ask right now.".into()
     } else if l.starts_with("couldn't reach") || l.contains("dns") || l.contains("connection") {
@@ -443,7 +612,8 @@ fn thinking_fields(provider: &str, level: &str) -> Map<String, Value> {
         ("openrouter", l) => {
             m.insert("reasoning".into(), json!({ "effort": if l == "off" { "none" } else { l } }));
         }
-        ("zai" | "deepseek", "off") => {
+        // Claude's OpenAI layer takes Claude's own switch, as Z.ai and DeepSeek do.
+        ("zai" | "deepseek" | "claude", "off") => {
             m.insert("thinking".into(), json!({ "type": "disabled" }));
         }
         (_, l) => {
@@ -741,6 +911,102 @@ fn request(c: &ApiConfig, k: &Caps, body: &Value, stream: bool) -> Value {
     r
 }
 
+/// One model an API offers, for Settings' model list: its id (what requests send) and the name
+/// the provider gives it, when it gives one.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelInfo {
+    pub id: String,
+    pub name: String,
+}
+
+/// Ids that are never chat models, in providers that list everything together (OpenAI's list
+/// has its voices, image and embedding models beside the chat ones).
+const NOT_CHAT: [&str; 11] = ["embed", "whisper", "tts", "dall-e", "moderation", "transcribe", "speech", "rerank", "gpt-image", "imagen", "veo-"];
+
+/// The models an OpenAI compatible API lists at `/models`, read from any of the shapes providers
+/// use (`{data: [...]}`, `{models: [...]}` or a bare list). Models that say they don't write text
+/// (OpenRouter's `architecture.output_modalities`) and plainly non-chat ids are left out. Sorted by
+/// name, each id once.
+pub fn read_models(v: &Value) -> Vec<ModelInfo> {
+    let list = v.get("data").or_else(|| v.get("models")).unwrap_or(v).as_array().cloned().unwrap_or_default();
+    let mut out: Vec<ModelInfo> = Vec::new();
+    for m in &list {
+        let id = match m {
+            Value::String(s) => s.clone(),
+            _ => m.get("id").or_else(|| m.get("name")).and_then(Value::as_str).unwrap_or("").to_string(),
+        };
+        // Gemini lists "models/gemini-...", and takes the name without it.
+        let id = id.trim().trim_start_matches("models/").to_string();
+        if id.is_empty() || out.iter().any(|o| o.id == id) {
+            continue;
+        }
+        let lower = id.to_lowercase();
+        if NOT_CHAT.iter().any(|n| lower.contains(n)) {
+            continue;
+        }
+        if let Some(outputs) = m.pointer("/architecture/output_modalities").and_then(Value::as_array)
+            && !outputs.iter().any(|o| o.as_str() == Some("text"))
+        {
+            continue;
+        }
+        // Claude calls it display_name, the others name.
+        let name = m
+            .get("display_name")
+            .or_else(|| m.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty() && n.trim_start_matches("models/") != id)
+            .unwrap_or(&id)
+            .to_string();
+        out.push(ModelInfo { id, name });
+    }
+    out.sort_by_key(|m| m.name.to_lowercase());
+    out
+}
+
+/// Asks an API for its models (Settings > Online's model list). The address and key are the ones
+/// being typed, not yet saved; a key isn't sent when there's none (some providers list models to
+/// anyone).
+pub async fn models(base_url: &str, key: &str, provider: &str) -> Result<Vec<ModelInfo>, String> {
+    let base = base_url.trim().trim_end_matches('/');
+    if !(base.starts_with("https://") || base.starts_with("http://")) {
+        return Err("the address isn't a web address".into());
+    }
+    let http = match api() {
+        Some(a) => a.http.clone(),
+        None => reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).build().map_err(|e| e.to_string())?,
+    };
+    let mut rb = http.get(format!("{base}/models")).timeout(Duration::from_secs(30));
+    if !key.trim().is_empty() {
+        rb = rb.bearer_auth(key.trim());
+    }
+    if provider == "openrouter" {
+        rb = rb.header("HTTP-Referer", "https://github.com/wupi").header("X-Title", "WUPI");
+    }
+    // Claude's own model list wants its key and version headers; its chat answers to the bearer key.
+    if provider == "claude" {
+        rb = rb.header("x-api-key", key.trim()).header("anthropic-version", "2023-06-01");
+    }
+    let r = rb.send().await.map_err(|e| format!("couldn't reach {base}: {e}"))?;
+    let status = r.status();
+    let text = r.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        crate::logs::line(&format!("[api] model list at {base}: {status}: {}", text.chars().take(300).collect::<String>()));
+        return Err(match status.as_u16() {
+            404 | 405 => "That address doesn't list its models.".into(),
+            code => plain(&format!("{code}: {text}")),
+        });
+    }
+    let v: Value = serde_json::from_str(&text).map_err(|_| "That address doesn't list its models.".to_string())?;
+    let list = read_models(&v);
+    crate::logs::line(&format!("[api] {} model{} listed at {base}", list.len(), if list.len() == 1 { "" } else { "s" }));
+    if list.is_empty() {
+        return Err("That address lists no chat models.".into());
+    }
+    Ok(list)
+}
+
 fn auth(http: &reqwest::Client, c: &ApiConfig, url: &str, body: &Value) -> reqwest::RequestBuilder {
     let mut rb = http.post(url).bearer_auth(c.key.trim()).json(body);
     if c.provider == "openrouter" {
@@ -941,7 +1207,7 @@ mod tests {
     fn what_went_wrong_reads_as_something_to_do() {
         assert!(plain("401 Unauthorized: {\"error\":{\"message\":\"not an OpenRouter API key\"}}").contains("API key"));
         assert!(plain("402 Payment Required: Insufficient credits").contains("out of credits"));
-        assert!(plain("404 Not Found: model not found").contains("doesn't know that model"));
+        assert!(plain("404 Not Found: model not found").contains("doesn't have that model"));
         assert!(plain("429 Too Many Requests").contains("limiting"));
         assert!(plain("couldn't reach https://x: error sending request").contains("internet"));
         assert!(plain("the API took too long to start").contains("too long"));
@@ -1017,5 +1283,41 @@ mod tests {
         for bad in ["", "no json here", "} backwards {", "{\"a\":"] {
             assert_eq!(json_answer(bad), None, "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod model_list_tests {
+    use super::*;
+
+    #[test]
+    fn model_lists_are_read_in_every_shape_and_non_chat_models_go() {
+        let openai = json!({ "object": "list", "data": [
+            { "id": "gpt-5", "object": "model" },
+            { "id": "text-embedding-3-large" },
+            { "id": "whisper-1" },
+            { "id": "gpt-5" },
+        ]});
+        assert_eq!(read_models(&openai), vec![ModelInfo { id: "gpt-5".into(), name: "gpt-5".into() }]);
+        let openrouter = json!({ "data": [
+            { "id": "z/zeta", "name": "Zeta", "architecture": { "output_modalities": ["text"] } },
+            { "id": "a/alpha", "name": "Alpha" },
+            { "id": "p/painter", "name": "Painter", "architecture": { "output_modalities": ["image"] } },
+        ]});
+        let names: Vec<String> = read_models(&openrouter).into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["Alpha", "Zeta"], "sorted by name, image only models out");
+        assert_eq!(read_models(&json!({ "models": ["b", "a"] })).len(), 2);
+        let claude = read_models(&json!({ "data": [{ "id": "claude-opus-5-5", "display_name": "Claude Opus 5.5" }] }));
+        assert_eq!(claude[0].name, "Claude Opus 5.5");
+        let gemini = read_models(&json!({ "data": [{ "id": "models/gemini-3.8-flash" }, { "id": "models/imagen-5" }] }));
+        assert_eq!(gemini, vec![ModelInfo { id: "gemini-3.8-flash".into(), name: "gemini-3.8-flash".into() }]);
+        assert_eq!(read_models(&json!(["x"]))[0].id, "x");
+        assert!(read_models(&json!({ "error": "nope" })).is_empty());
+    }
+
+    #[test]
+    fn an_unknown_model_reads_as_one() {
+        let e = r#"400: {"error":{"message":"Model Test is not supported on /v1/chat/completions.","code":"model_not_supported"}}"#;
+        assert!(plain(e).contains("doesn't have that model"));
     }
 }

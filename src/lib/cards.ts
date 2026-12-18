@@ -43,6 +43,9 @@ export interface Card {
   cast?: CharacterCast;
   /** Ids of solo characters: a Group's members, or the Characters in a Scenario or World. */
   members?: string[];
+  /** Scenarios only: where the story is meant to end up, in the author's own words. Hidden from
+      every storyteller AI; the Scenarist reads it with the Milestones, Endings and Timeline. */
+  goal?: string;
   /** The picture behind this card's stories, as a data URL, cropped to 16:9. */
   background?: string | null;
 
@@ -54,12 +57,22 @@ export interface Card {
 export interface PlayerCard {
   id: string;
   name: string;
+  /** Optional, and only the player's own: a title or nickname to tell their Player Cards apart.
+      Never sent to the AI (narrator.ts sends the name and description alone). */
+  nickname?: string;
   image: string | null;
   description: string;
   /** Ids of the Codex attached to this persona: what the stories know about them, by keyword. */
   codex: string[];
   createdAt: number;
   updatedAt: number;
+}
+
+/** A Player Card as menus show it: its name, and its nickname beside it when it has one. */
+export function playerLabel(p: PlayerCard) {
+  const name = p.name.trim() || "Untitled";
+  const nick = p.nickname?.trim();
+  return nick ? `${name} · ${nick}` : name;
 }
 
 /** A lore entry: when a keyword comes up, the description is fed to the AI. */

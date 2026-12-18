@@ -24,7 +24,7 @@ export function PlayerEditor({ initial, isNew, onClose }: PlayerEditorProps) {
       onImage={(image) => patch({ image })}
       canSave={player.name.trim().length > 0}
       onSave={() => {
-        savePlayer({ ...player, name: player.name.trim() });
+        savePlayer({ ...player, name: player.name.trim(), nickname: player.nickname?.trim() || undefined });
         onClose();
       }}
       onBack={onClose}
@@ -39,6 +39,10 @@ export function PlayerEditor({ initial, isNew, onClose }: PlayerEditorProps) {
     >
       <Field label="Name" htmlFor="player-name">
         <Input id="player-name" value={player.name} maxLength={80} onChange={(e) => patch({ name: e.target.value })} autoFocus={isNew} />
+      </Field>
+      {/* Only for you, to tell your Player Cards apart; the story never sees it. */}
+      <Field label="Nickname" htmlFor="player-nickname">
+        <Input id="player-nickname" value={player.nickname ?? ""} maxLength={60} placeholder="Optional" onChange={(e) => patch({ nickname: e.target.value })} />
       </Field>
       {/* Their own lore (a past, a homeland, a power), told to the story only when it comes up,
           so the description can stay about who they are. */}

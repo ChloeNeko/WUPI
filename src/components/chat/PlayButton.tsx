@@ -2,7 +2,7 @@ import { CircleUser } from "lucide-react";
 import { useCallback, useRef, useState, type CSSProperties } from "react";
 import { SendIcon } from "@/components/chat/SendIcon";
 import { MenuItem, PopMenu } from "@/components/common/Menu";
-import { KIND_BY_ID, PLAYER_META, type Card, type PlayerCard } from "@/lib/cards";
+import { KIND_BY_ID, PLAYER_META, playerLabel, type Card, type PlayerCard } from "@/lib/cards";
 import { newChat, useChats } from "@/lib/chats";
 import { useDismiss } from "@/lib/hooks";
 import { useLibrary } from "@/lib/library";
@@ -51,7 +51,7 @@ export function PlayButton({ card, onStart }: PlayButtonProps) {
           <PopMenu open={open} origin="right" className="relative w-full">
             <MenuItem icon={CircleUser} label={prefs.callName.trim() || "Traveler"} color="var(--primary)" onClick={() => start(null)} />
             {players.map((p) => (
-              <MenuItem key={p.id} icon={PLAYER_META.icon} label={p.name.trim() || "Untitled"} color={PLAYER_META.color} onClick={() => start(p)} />
+              <MenuItem key={p.id} icon={PLAYER_META.icon} label={playerLabel(p)} color={PLAYER_META.color} onClick={() => start(p)} />
             ))}
           </PopMenu>
         </div>

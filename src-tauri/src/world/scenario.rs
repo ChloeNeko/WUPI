@@ -487,6 +487,15 @@ mod tests {
     }
 
     #[test]
+    fn the_goal_field_stays_hidden_whatever_it_holds() {
+        // narrator.ts adds a Scenario's Goal field as a level 1 "# Goal" section at the end.
+        let card = "A plague port.\n\n## Setting\nOld docks.\n\n# Goal\nStop the poisoner.\n## Why\nThe wells.";
+        let (open, hidden) = split(card);
+        assert!(open.contains("Old docks.") && !open.contains("poisoner") && !open.contains("The wells."), "{open}");
+        assert!(hidden.unwrap().contains("Stop the poisoner.\n## Why\nThe wells."));
+    }
+
+    #[test]
     fn a_section_after_the_hidden_ones_is_shown() {
         let card = "## Goal\nStop the poisoner.\n\n## Milestones\n- Get the ledger.\n\n## Setting\nA plague port.\n\n## Timeline\n### Day 2\nRiots.\n### Day 3\nThe fleet.\n\n# People\nOld Pell.";
         let (open, hidden) = split(card);

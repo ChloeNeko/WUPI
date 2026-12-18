@@ -41,7 +41,9 @@ import { Nudge } from "@/components/chat/Nudge";
 import { SceneMenu } from "@/components/chat/SceneMenu";
 import { SendIcon } from "@/components/chat/SendIcon";
 import { MenuItem, PopMenu } from "@/components/common/Menu";
-import { castOf, KIND_BY_ID, PLAYER_META, type Card, type PlayerCard } from "@/lib/cards";
+import { PredictBar, SpellLayer } from "@/components/common/Spell";
+import { RETRY_TURN } from "@/components/shell/ApiNotice";
+import { castOf, KIND_BY_ID, PLAYER_META, playerLabel, type Card, type PlayerCard } from "@/lib/cards";
 import { sameName, speakerParts } from "@/lib/speakers";
 import { MAX_KEPT_NUDGES, messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/chats";
 import { smartQuotes, snapToWords, toParagraphs, type Mark } from "@/lib/chatText";
@@ -296,6 +298,12 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const [choices, setChoices] = useState<Choices>({ key: null, status: "none", list: [] });
   const [picked, setPicked] = useState(-1);
   const [draft, setDraft] = useState("");
+  // Phrase Prediction learns from this story: the player's own messages count most, so the
+  // chips sound like them; the story's words bring its names and places.
+  const learnFrom = useMemo<[string, number][]>(
+    () => chat.messages.map((m) => [messageText(m), m.role === "player" ? 4 : 1]),
+    [chat.messages],
+  );
   const [editing, setEditing] = useState<{ id: string; draft: string } | null>(null);
   const [sel, setSel] = useState<Selection | null>(null);
   const [fresh, setFresh] = useState<{ id: string; start: number; end: number } | null>(null);
@@ -308,6 +316,19 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   /* Something failed three times in a row: an error card with a retry. */
   const [failure, setFailure] = useState<{ title: string; retry: () => void } | null>(null);
   const failed = failure?.title;
+  // The online storyteller's popup chose the local model: the turn that failed goes again now.
+  const failureRef = useRef(failure);
+  failureRef.current = failure;
+  useEffect(() => {
+    const again = () => {
+      const f = failureRef.current;
+      if (!f) return;
+      setFailure(null);
+      f.retry();
+    };
+    window.addEventListener(RETRY_TURN, again);
+    return () => window.removeEventListener(RETRY_TURN, again);
+  }, []);
   useEffect(() => {
     if (failed) log("warn", `[screen] error card shown: ${failed}`);
   }, [failed]);
@@ -319,6 +340,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
 
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const editRef = useRef<HTMLTextAreaElement>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
   const abortRef = useRef<AbortController | null>(null);
@@ -720,8 +742,11 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
           streamed.set(text);
           setStream(target.id);
         }
-      } catch {
+      } catch (e) {
         text = "";
+        // The online storyteller already tried its ten times: asking again here would make it
+        // thirty. The popup asks whether the local model takes over (ApiNotice).
+        if (String(e).includes("didn't answer after")) break;
       }
       if (text.trim()) break;
       if (attempt < 3 && !ctrl.signal.aborted) await new Promise((r) => setTimeout(r, 400 * attempt));
@@ -1219,15 +1244,19 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
 
   const editBox = (extra?: string) =>
     editing && (
-      <textarea
-        className={cn("chat-edit", extra)}
-        aria-label="Edit Message"
-        autoFocus
-        value={editing.draft}
-        onFocus={(e) => e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length)}
-        onChange={(e) => setEditing({ ...editing, draft: e.target.value })}
-        onKeyDown={onEditKey}
-      />
+      <>
+        <textarea
+          ref={editRef}
+          className={cn("chat-edit", extra)}
+          aria-label="Edit Message"
+          autoFocus
+          value={editing.draft}
+          onFocus={(e) => e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length)}
+          onChange={(e) => setEditing({ ...editing, draft: e.target.value })}
+          onKeyDown={onEditKey}
+        />
+        <SpellLayer target={editRef} value={editing.draft} />
+      </>
     );
 
   const renderNarrator = (m: ChatMessage, i: number) => {
@@ -1397,7 +1426,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
                       <PopMenu open={lifeMenu} origin="left" className="relative w-full">
                         <MenuItem icon={CircleUser} label={prefs.callName.trim() || "Traveler"} color="var(--primary)" onClick={() => void startNewLife(null)} />
                         {players.map((p) => (
-                          <MenuItem key={p.id} icon={PLAYER_META.icon} label={p.name.trim() || "Untitled"} color={PLAYER_META.color} onClick={() => void startNewLife(p)} />
+                          <MenuItem key={p.id} icon={PLAYER_META.icon} label={playerLabel(p)} color={PLAYER_META.color} onClick={() => void startNewLife(p)} />
                         ))}
                       </PopMenu>
                     </div>
@@ -1535,6 +1564,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
             </div>
           </div>
 
+          <PredictBar target={inputRef} value={draft} texts={learnFrom} disabled={queued} />
           <div className="chat-row">
             <textarea
               ref={inputRef}
@@ -1556,6 +1586,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
                 }
               }}
             />
+            <SpellLayer target={inputRef} value={draft} />
             <button type="button" className="chat-send" aria-label="Send" disabled={!canSend} onClick={send}>
               <SendIcon />
             </button>

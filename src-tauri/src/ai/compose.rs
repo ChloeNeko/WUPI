@@ -527,7 +527,9 @@ pub fn bonds_prompt(s: &StoryIn, cards: &[(String, String, String)]) -> String {
         user += &format!("<card id=\"{}\" name=\"{}\">\n{}\n</card>\n", attr(label), attr(&clean(name)), cut(description, 1500));
     }
     if s.card.kind != "character" {
-        user += &format!("<setting name=\"{}\">\n{}\n</setting>\n", attr(&clean(&s.card.name)), cut(&s.card.description, 800));
+        // Only what the story sees: a Scenario's Goal, Milestones, Endings and Timeline stay hidden.
+        let story = crate::world::scenario::split(&s.card.description).0;
+        user += &format!("<setting name=\"{}\">\n{}\n</setting>\n", attr(&clean(&s.card.name)), cut(&story, 800));
     }
     user += &format!("<player name=\"{}\">\n{}\n</player>", attr(&clean(&s.player.name)), cut(&s.player.description, 800));
     let opening = opening_text(s);

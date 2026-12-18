@@ -162,6 +162,12 @@ export interface Prefs extends Profile {
   background: Background;
   /** Play screen: a small notice of what the engine read from each reply, with Undo. */
   changeNotices: boolean;
+  /** Text boxes: misspelled words get a magenta squiggle, right click lists fixes (lib/spell). */
+  autocorrect: boolean;
+  /** Play screen: five next-word chips above the message box, like a phone keyboard (lib/predict). */
+  prediction: boolean;
+  /** Words the player added to the dictionary from the right click menu. */
+  dictionary: string[];
   /** A new version found at launch installs quietly when WUPI closes (auto), asks what to do
    *  (ask, shell/UpdatePrompt), or isn't looked for at all (manual: Settings > About and the paw
    *  menu still check). */
@@ -183,6 +189,9 @@ const DEFAULTS: Prefs = {
   asterisk: "gray",
   background: "vivid",
   changeNotices: true,
+  autocorrect: true,
+  prediction: false,
+  dictionary: [],
   updateMode: "ask",
   systems: SYSTEMS_ON,
 };
@@ -264,6 +273,7 @@ function clean(raw: unknown): Prefs {
         background: oneOf(background, BACKGROUNDS, DEFAULTS.background),
         updateMode: oneOf(saved.updateMode ?? (askUpdates === false ? "auto" : undefined), UPDATE_MODES, DEFAULTS.updateMode),
         systems: { ...SYSTEMS_OFF, ...saved.systems },
+        dictionary: Array.isArray(saved.dictionary) ? saved.dictionary.filter((w): w is string => typeof w === "string") : [],
       };
     }
   } catch {

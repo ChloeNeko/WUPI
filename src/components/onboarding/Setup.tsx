@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { PawLogo } from "@/components/brand/PawLogo";
 import { Button } from "@/components/common/Button";
 import { Input } from "@/components/common/Field";
-import { Segmented } from "@/components/common/Segmented";
+import { ModelSelect } from "@/components/common/ModelSelect";
+import { Select } from "@/components/common/Select";
 import { LocalPlan } from "@/components/onboarding/LocalPlan";
 import { PROVIDERS, apiStatus, getApi, setApi, type ApiConfig, type ApiStatus, type Provider } from "@/lib/api";
 import { usePrefs } from "@/lib/prefs";
@@ -156,9 +157,12 @@ const CONN: Record<ApiStatus["state"], { label: string; color: string }> = {
 
 /** Where each provider hands out keys. */
 export const KEY_PAGES: Partial<Record<Provider, string>> = {
-  openrouter: "https://openrouter.ai/keys",
-  openai: "https://platform.openai.com/api-keys",
+  claude: "https://platform.claude.com/settings/keys",
   deepseek: "https://platform.deepseek.com/api_keys",
+  gemini: "https://aistudio.google.com/apikey",
+  nanogpt: "https://nano-gpt.com/api",
+  openai: "https://platform.openai.com/api-keys",
+  openrouter: "https://openrouter.ai/keys",
 };
 
 const PINK = "var(--pastel-pink)";
@@ -211,11 +215,13 @@ export function StorytellerStep({ config, setConfig, required = false }: { confi
       {heading}
       <div className="glass rounded-3xl px-6 py-1">
         <Line label="Provider">
-          <Segmented
-            size="sm"
+          <Select<Provider>
+            className="w-full max-w-sm"
+            label="Provider"
             value={config.provider}
-            onChange={(provider) => set({ provider, baseUrl: PROVIDERS.find((p) => p.id === provider)?.url || config.baseUrl })}
-            options={PROVIDERS.map((p) => ({ id: p.id, label: p.label, color: PINK }))}
+            color={PINK}
+            options={PROVIDERS.map((p) => ({ id: p.id, label: p.label }))}
+            onChange={(provider) => set({ provider, model: "", baseUrl: PROVIDERS.find((p) => p.id === provider)?.url || config.baseUrl })}
           />
         </Line>
         {config.provider === "custom" && (
@@ -241,7 +247,7 @@ export function StorytellerStep({ config, setConfig, required = false }: { confi
           )}
         </Line>
         <Line label="Model">
-          <Input className="max-w-sm" aria-label="Model" value={config.model} placeholder="Model Name" spellCheck={false} onChange={(e) => set({ model: e.target.value })} />
+          <ModelSelect className="max-w-sm" value={config.model} onChange={(model) => set({ model })} baseUrl={config.baseUrl} apiKey={config.key} provider={config.provider} color={PINK} />
         </Line>
         <Line label="Status">
           <span className="flex items-center gap-2 font-display text-[14px] font-medium tracking-wide" style={{ color: s.color }}>
@@ -269,20 +275,24 @@ export function useStoryteller() {
     void getApi().then(setConfig);
   }, []);
 
+  // The first save makes the profile and gives it its id: kept, so the next saves update that
+  // profile instead of making another.
+  const adopt = useCallback((saved: ApiConfig) => setConfig((c) => (c && !c.id ? { ...c, id: saved.id, name: c.name || saved.name } : c)), []);
+
   useEffect(() => {
     if (!config || !changed.current) return;
-    const t = window.setTimeout(() => void setApi(config).catch(() => {}), 600);
+    const t = window.setTimeout(() => void setApi(config).then(adopt).catch(() => {}), 600);
     return () => window.clearTimeout(t);
-  }, [config]);
+  }, [config, adopt]);
 
   const edit = useCallback((c: ApiConfig) => {
     changed.current = true;
-    setConfig({ ...c, narration: apiReady(c), tracking: false });
+    setConfig({ ...c, narration: apiReady(c), tracking: false, localBackup: true });
   }, []);
 
   const flush = useCallback(async () => {
-    if (config && changed.current) await setApi(config).catch(() => {});
-  }, [config]);
+    if (config && changed.current) await setApi(config).then(adopt).catch(() => {});
+  }, [config, adopt]);
 
   return { config, edit, flush, ready: apiReady(config) };
 }

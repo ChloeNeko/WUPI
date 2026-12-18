@@ -109,6 +109,16 @@ export function GeneralForm({ color }: { color: string }) {
         <Toggle label="Story Notifications" checked={prefs.changeNotices} onChange={(changeNotices) => setPrefs({ changeNotices })} />
       </Row>
 
+      {/* A magenta squiggle under misspelled words; right click one for fixes (SpellLayer). */}
+      <Row label="Autocorrect">
+        <Toggle label="Autocorrect" checked={prefs.autocorrect} onChange={(autocorrect) => setPrefs({ autocorrect })} />
+      </Row>
+
+      {/* Five word chips above the message box, like a phone keyboard (PredictBar). */}
+      <Row label="Phrase Prediction">
+        <Toggle label="Phrase Prediction" checked={prefs.prediction} onChange={(prediction) => setPrefs({ prediction })} />
+      </Row>
+
       <Divider>Systems</Divider>
       <SystemsForm />
     </>

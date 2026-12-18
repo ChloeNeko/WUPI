@@ -644,7 +644,7 @@ pub const WUPI_HELP: &[(&str, &str, &str)] = &[
     (
         "Scenarios",
         "scenario, plot, goal, milestone, ending, timeline, quest, deadline",
-        "A Scenario is a situation already in motion, on its own schedule, that the player finds their own way through. Its description can hold sections headed Goal, Milestones, Endings and Timeline (a line starting with the heading and a colon, or the heading on its own line). Those sections are hidden from every storyteller AI and turned into conditions the game checks against the world itself, so nothing rushes the player toward the goal. Milestones complete only from real facts (holding an item, someone dead, being somewhere, someone's trust) and each is a checkpoint for Try Again; the timeline happens whether the player acts or not. The Characters field brings Solo characters into it, each with a stake in how it goes. An ending card and separate scenario fields are still to come.",
+        "A Scenario is a situation already in motion, on its own schedule, that the player finds their own way through. Its Goal field is where the story is meant to end up. Its description can also hold sections headed Goal, Milestones, Endings and Timeline (a line starting with the heading and a colon, or the heading on its own line). Those sections are hidden from every storyteller AI and turned into conditions the game checks against the world itself, so nothing rushes the player toward the goal. Milestones complete only from real facts (holding an item, someone dead, being somewhere, someone's trust) and each is a checkpoint for Try Again; the timeline happens whether the player acts or not. The Characters field brings Solo characters into it, each with a stake in how it goes. An ending card and separate fields for Milestones, Endings and Timeline are still to come.",
     ),
     (
         "Worlds",
@@ -782,8 +782,8 @@ Refs: cards are card1, card2 and on; Codex codex1; Codex entries entry1; Player 
 App
 - list_cards {kind?}: every card with its ref, kind, and the start of its description.
 - read_card {card}: the whole card.
-- create_card {kind, name, description, introductions, codex?, cast?, members?}: a new card. cast is solo or group, for Characters. members are Solo character cards: a Group's members, or the Characters in a Scenario or World. What a character is to the player (a lover, a sworn enemy) is read from the description, so say it there.
-- update_card {card, name?, description?, introductions?, add_introduction?, attach_codex?, detach_codex?, cast?, members?}: changes only what's given. introductions and members replace them all.
+- create_card {kind, name, description, introductions, goal?, codex?, cast?, members?}: a new card. goal is where a Scenario is meant to end up, for Scenarios only. cast is solo or group, for Characters. members are Solo character cards: a Group's members, or the Characters in a Scenario or World. What a character is to the player (a lover, a sworn enemy) is read from the description, so say it there.
+- update_card {card, name?, description?, introductions?, add_introduction?, goal?, attach_codex?, detach_codex?, cast?, members?}: changes only what's given. introductions and members replace them all.
 - delete_card {card}
 - list_codex {}: every Codex with its entry count and the cards it's attached to.
 - read_codex {codex}: its entries, each with its ref, keywords and description.

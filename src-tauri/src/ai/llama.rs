@@ -83,54 +83,65 @@ async fn post(http: &reqwest::Client, url: String, body: &Value, limit: Duration
     Ok(v)
 }
 
-/// Why narration meant for the online storyteller wasn't written, with Local Backup off.
-fn unwritten(e: &str) -> String {
-    format!("{} Local Backup is off, so the local model didn't write it instead.", super::api::plain(e))
+use super::api::{backoff, retryable, TRIES as API_TRIES};
+
+/// What a turn fails with once the online storyteller gave up. The play screen knows it by
+/// "didn't answer after" and doesn't ask again itself (ChatScreen); the popup asks the player
+/// whether the local model takes over (ApiNotice).
+fn gave_up(e: &str, tries: u32) -> String {
+    let times = if tries == 1 { "1 try".to_string() } else { format!("{tries} tries") };
+    format!("The online storyteller didn't answer after {times}. {}", super::api::plain(e))
 }
 
 /// Every whole completion goes through here, so each one is in the session log (logs.rs). A
-/// job the online API takes (api.rs) goes there first; if that fails, the local model answers,
-/// unless Local Backup is off. Narration that doesn't reach the API is told to the player.
+/// job the online API takes (api.rs) goes there first, up to API_TRIES times; when it never
+/// answers, narration fails and the player is asked whether the local model takes over. With no
+/// online storyteller connected, the local model answers.
 async fn completion(http: &reqwest::Client, s: &Server, body: &Value) -> Result<Value, String> {
-    let mut api_error = None;
     let wanted = super::api::wanted(body);
-    let backup = !wanted || super::api::config().local_backup;
     let routed = super::api::route(body);
     if routed.is_none() && wanted {
-        let why = super::api::why_not();
-        super::api::notify("turn", &why, backup);
-        if !backup {
-            return Err(unwritten(&why));
-        }
-        crate::logs::line(&format!("[api] the local model takes this call ({why})"));
+        crate::logs::line(&format!("[api] not connected, the local model takes this call ({})", super::api::why_not()));
     }
     if let Some(c) = routed {
-        let started = std::time::Instant::now();
-        let r = super::api::complete(&c, body).await;
-        let ms = started.elapsed().as_millis();
-        match r {
-            Ok(v) => {
-                crate::logs::call(body, v["content"].as_str().unwrap_or(""), v.get("timings"), ms, false, None, Some(&c.model));
-                return Ok(v);
+        let mut last = String::new();
+        let mut tries = 0;
+        for n in 1..=API_TRIES {
+            if n > 1 {
+                tokio::time::sleep(backoff(n)).await;
             }
-            Err(e) => {
-                crate::logs::call(body, "", None, ms, false, Some(&e), Some(&c.model));
-                if wanted {
-                    super::api::notify("turn", &e, backup);
-                    if !backup {
-                        return Err(unwritten(&e));
+            tries = n;
+            let started = std::time::Instant::now();
+            let r = super::api::complete(&c, body).await;
+            let ms = started.elapsed().as_millis();
+            match r {
+                Ok(v) => {
+                    crate::logs::call(body, v["content"].as_str().unwrap_or(""), v.get("timings"), ms, false, None, Some(&c.model));
+                    return Ok(v);
+                }
+                Err(e) => {
+                    crate::logs::call(body, "", None, ms, false, Some(&e), Some(&c.model));
+                    crate::logs::line(&format!("[api] try {n} of {API_TRIES} failed: {e}"));
+                    let again = retryable(&e);
+                    last = e;
+                    if !again {
+                        break;
                     }
                 }
-                if !s.is_offline() {
-                    crate::logs::line("[api] the local model takes this call");
-                }
-                api_error = Some(e);
             }
         }
+        if s.is_offline() {
+            // Online Only (from before 0.2.1): there's no local model to take over.
+            return Err(last);
+        }
+        if wanted {
+            super::api::notify("turn", &last, false);
+            return Err(gave_up(&last, tries));
+        }
+        crate::logs::line("[api] the local model takes this call");
     }
     if s.is_offline() {
-        // Online Only: the API's own reason is the one worth showing and retrying on.
-        return Err(api_error.unwrap_or_else(|| super::engine::OFFLINE.into()));
+        return Err(super::engine::OFFLINE.into());
     }
     let started = std::time::Instant::now();
     let local = for_local(http, s, body).await;
@@ -240,103 +251,124 @@ pub async fn stream(
 ) -> Result<StreamEnd, String> {
     body["stream"] = json!(true);
     let wanted = super::api::wanted(&body);
-    let backup = !wanted || super::api::config().local_backup;
     let routed = super::api::route(&body);
     if routed.is_none() && wanted {
-        let why = super::api::why_not();
-        super::api::notify("turn", &why, backup);
-        if !backup {
-            return Err(unwritten(&why));
-        }
-        crate::logs::line(&format!("[api] the local model takes this call ({why})"));
+        crate::logs::line(&format!("[api] not connected, the local model takes this call ({})", super::api::why_not()));
     }
-    // The online API first, when it takes this job. If it fails before writing anything, the
-    // local model answers instead; if it fails partway, the local model carries on from the
-    // words already shown (the prompt ends inside the model's turn, so they continue it). The
+    // The online API first, when it takes this job, up to API_TRIES times while it fails before
+    // writing anything. If it never answers, narration fails and the player is asked whether the
+    // local model takes over (api::notify). If it fails partway, the local model carries on from
+    // the words already shown (the prompt ends inside the model's turn, so they continue it). The
     // opening is held back until it's clear it isn't a refusal (refusal.rs): a reply that is one
     // is dropped unseen and the local model writes the turn.
     if let Some(c) = routed {
         use super::refusal::{Gate, Step};
-        let started = std::time::Instant::now();
-        // Everything the API wrote, for the log, and what of it reached the player.
-        let mut text = String::new();
-        let mut shown = String::new();
-        let mut gate = Gate::default();
+        let mut partial = String::new();
         let mut refused = false;
-        let mut stopped = false;
-        let r = super::api::stream(&c, &body, cancel, |t| {
-            text.push_str(t);
-            match gate.push(t) {
-                Step::Hold => true,
-                Step::Pass(p) => {
-                    if p.is_empty() {
-                        return true;
-                    }
-                    shown.push_str(&p);
-                    let go = piece(&p);
-                    stopped |= !go;
-                    go
-                }
-                Step::Refused => {
-                    refused = true;
-                    false
+        let mut last = String::new();
+        let mut tries = 0;
+        for n in 1..=API_TRIES {
+            if n > 1 {
+                tokio::select! {
+                    _ = tokio::time::sleep(backoff(n)) => {}
+                    _ = &mut *cancel => return Ok(StreamEnd { timings: None }),
                 }
             }
-        })
-        .await;
-        let ms = started.elapsed().as_millis();
-        // Whatever is still held back once the API is done (or broke off) is shown now, unless
-        // it's a refusal. Not after a cancel: the player stopped the reply.
-        let ended = match &r {
-            Ok(end) => end.timings.is_some(),
-            Err(_) => true,
-        };
-        if ended && !refused && !stopped {
-            match gate.finish() {
-                Step::Refused => refused = true,
-                Step::Pass(p) if !p.is_empty() => {
-                    shown.push_str(&p);
-                    let _ = piece(&p);
+            tries = n;
+            let started = std::time::Instant::now();
+            // Everything the API wrote, for the log, and what of it reached the player.
+            let mut text = String::new();
+            let mut shown = String::new();
+            let mut gate = Gate::default();
+            let mut refused_now = false;
+            let mut stopped = false;
+            let r = super::api::stream(&c, &body, cancel, |t| {
+                text.push_str(t);
+                match gate.push(t) {
+                    Step::Hold => true,
+                    Step::Pass(p) => {
+                        if p.is_empty() {
+                            return true;
+                        }
+                        shown.push_str(&p);
+                        let go = piece(&p);
+                        stopped |= !go;
+                        go
+                    }
+                    Step::Refused => {
+                        refused_now = true;
+                        false
+                    }
                 }
-                _ => {}
+            })
+            .await;
+            let ms = started.elapsed().as_millis();
+            // Whatever is still held back once the API is done (or broke off) is shown now, unless
+            // it's a refusal. Not after a cancel: the player stopped the reply.
+            let ended = match &r {
+                Ok(end) => end.timings.is_some(),
+                Err(_) => true,
+            };
+            if ended && !refused_now && !stopped {
+                match gate.finish() {
+                    Step::Refused => refused_now = true,
+                    Step::Pass(p) if !p.is_empty() => {
+                        shown.push_str(&p);
+                        let _ = piece(&p);
+                    }
+                    _ => {}
+                }
+            }
+            match r {
+                Ok(end) if !refused_now => {
+                    let note = if end.timings.is_none() { "\n[stopped early or cancelled]" } else { "" };
+                    crate::logs::call(&body, &format!("{text}{note}"), end.timings.as_ref(), ms, true, None, Some(&c.model));
+                    return Ok(end);
+                }
+                Ok(_) => {
+                    crate::logs::call(&body, &format!("{text}\n[refused in its reply, dropped unseen]"), None, ms, true, None, Some(&c.model));
+                    refused = true;
+                    break;
+                }
+                Err((_, e)) => {
+                    crate::logs::call(&body, &text, None, ms, true, Some(&e), Some(&c.model));
+                    crate::logs::line(&format!("[api] try {n} of {API_TRIES} failed: {e}"));
+                    let again = retryable(&e) && !refused_now;
+                    refused = refused_now;
+                    last = e;
+                    if refused {
+                        break;
+                    }
+                    // Words already shown: the turn is underway, so the local model finishes it.
+                    if !shown.is_empty() {
+                        partial = shown;
+                        break;
+                    }
+                    if !again {
+                        break;
+                    }
+                }
             }
         }
-        let partial = match r {
-            Ok(end) if !refused => {
-                let note = if end.timings.is_none() { "\n[stopped early or cancelled]" } else { "" };
-                crate::logs::call(&body, &format!("{text}{note}"), end.timings.as_ref(), ms, true, None, Some(&c.model));
-                return Ok(end);
+        // Online Only (from before 0.2.1): there's no local model to take over.
+        if s.is_offline() {
+            return Err(if refused { "the online model refused to write this turn".into() } else { last });
+        }
+        if refused {
+            crate::logs::line("[api] the online model refused this turn in its reply; the local model writes it");
+        } else if !partial.is_empty() {
+            if wanted {
+                super::api::notify("turn", &last, true);
             }
-            Ok(_) => {
-                crate::logs::call(&body, &format!("{text}\n[refused in its reply, dropped unseen]"), None, ms, true, None, Some(&c.model));
-                if s.is_offline() || !backup {
-                    return Err("the online model refused to write this turn".into());
-                }
-                crate::logs::line("[api] the online model refused this turn in its reply; the local model writes it");
-                String::new()
-            }
-            Err((_, e)) => {
-                crate::logs::call(&body, &text, None, ms, true, Some(&e), Some(&c.model));
-                // Online Only: there is no local model to carry on, so the API's reason stands.
-                if s.is_offline() {
-                    return Err(if refused { "the online model refused to write this turn".into() } else { e });
-                }
-                if wanted && !refused {
-                    super::api::notify("turn", &e, backup);
-                }
-                if !backup {
-                    return Err(if refused { "the online model refused to write this turn".into() } else { unwritten(&e) });
-                }
-                if refused { String::new() } else { shown }
-            }
-        };
-        if !partial.is_empty() {
             crate::logs::line("[api] the local model carries on from where the API stopped");
             let prompt = body["prompt"].as_str().unwrap_or("").to_string();
             body["prompt"] = json!(format!("{prompt}{partial}"));
             let left = body["n_predict"].as_u64().unwrap_or(512).saturating_sub((partial.chars().count() / 4) as u64).max(32);
             body["n_predict"] = json!(left);
-        } else if !refused {
+        } else if wanted {
+            super::api::notify("turn", &last, false);
+            return Err(gave_up(&last, tries));
+        } else {
             crate::logs::line("[api] the local model takes this call");
         }
     }

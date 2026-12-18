@@ -23,12 +23,17 @@ type Step = "local" | "storyteller";
 
 const STEPS: Step[] = ["local", "storyteller"];
 
+/** Anything the local AI runs on missing (deleted, never downloaded, an engine for an older
+    llama.cpp), or a WUPI still running online only from before 0.2.1. */
+const missingLocal = (s: SetupStatus) => !s.engine.ok || !s.embed.ok || !s.narrator.ok || s.mode === "online";
+
 /**
- * What's new in 0.2.1, for a WUPI set up by an older version: the local model is a must now
- * (it keeps track of everything, and tells the story unless an online storyteller does), the
- * engines and memory come by themselves, and the storyteller is recommended. It walks through the
- * same two steps as the first-run setup: what this PC needs (Gemma E4B, or the model already
- * there), then the storyteller. Shown once: the X puts it off until WUPI opens again.
+ * The local model WUPI must have: it keeps track of everything and holds the memory, and tells the
+ * story unless an online storyteller does. Shown at launch whenever any of it is missing, and
+ * then it can't be put off: it closes once the downloads are going (they carry on in the
+ * background) and the storyteller step is done. Also What's New in 0.2.1, once, for a WUPI set up
+ * by an older version, which the X can put off. The same two steps as the first-run setup: what
+ * this PC needs, then the storyteller.
  */
 export function NewsPrompt() {
   const plan = usePlan();
@@ -39,6 +44,8 @@ export function NewsPrompt() {
   const [step, setStep] = useState<Step>("local");
   const [shown, setShown] = useState(false);
   const [finishing, setFinishing] = useState(false);
+  /** Something the local AI needs is missing: the popup can't be put off. */
+  const [required, setRequired] = useState(false);
   /** The downloads this popup started hold a part the AI runs on, so they restart it themselves. */
   const [startedAi, setStartedAi] = useState(false);
   /** The local model when the popup opened, to tell whether another file was chosen since. */
@@ -49,7 +56,8 @@ export function NewsPrompt() {
 
   useEffect(() => {
     void setupStatus().then((s) => {
-      if (!s?.news) return;
+      if (!s || !(s.news || missingLocal(s))) return;
+      setRequired(missingLocal(s));
       setStatus(s);
       setPick(startingPick(s));
       setFirstModel(s.narrator.path);
@@ -73,7 +81,9 @@ export function NewsPrompt() {
   const at = STEPS.indexOf(step);
   const jobs = jobsFor(status, backend, pick);
   const needsDownload = step === "local" && jobs.length > 0 && !plan.running && !plan.finished;
-  const canNext = !finishing && (step !== "local" || (!looking && pickReady(status, pick)));
+  // Required, the local step only moves on once everything is in or downloading.
+  const covered = !required || plan.running || plan.finished || jobs.length > 0 || (status.engine.ok && status.embed.ok && status.narrator.ok);
+  const canNext = !finishing && (step !== "local" || (!looking && pickReady(status, pick) && covered));
 
   const next = () => {
     if (needsDownload) {
@@ -97,18 +107,24 @@ export function NewsPrompt() {
   };
 
   return (
-    <div className="setup-screen fixed inset-0 z-[84] grid place-items-center p-8" role="dialog" aria-modal="true" aria-label="What's New in WUPI 0.2.1">
+    <div className="setup-screen fixed inset-0 z-[84] grid place-items-center p-8" role="dialog" aria-modal="true" aria-label={required ? "WUPI Needs a Local Model" : "What's New in WUPI 0.2.1"}>
       <div className="welcome-panel glass-strong relative flex h-[50rem] max-h-full w-[60rem] max-w-full flex-col rounded-[2.25rem]">
-        <Button variant="ghost" size="icon" className="absolute top-5 right-5 z-10" aria-label="Later" disabled={finishing} onClick={() => setShown(false)}>
-          <X />
-        </Button>
+        {!required && (
+          <Button variant="ghost" size="icon" className="absolute top-5 right-5 z-10" aria-label="Later" disabled={finishing} onClick={() => setShown(false)}>
+            <X />
+          </Button>
+        )}
 
         <div key={step} className="page-enter scroll-area flex min-h-0 flex-1 flex-col overflow-y-auto px-14 pt-10 pb-2">
           <div className="my-auto">
             {step === "local" && (
               <LocalStep
-                title="What's New in 0.2.1"
-                sub="WUPI now runs one local model that keeps track of everything in your stories, and it sets up the rest by itself. Here's what your PC needs; it downloads in the background."
+                title={required ? "WUPI Needs a Local Model" : "What's New in 0.2.1"}
+                sub={
+                  required
+                    ? "Your local model keeps track of everything in your stories and remembers them, even when an online storyteller writes them. Pick one and it downloads in the background."
+                    : "WUPI now runs one local model that keeps track of everything in your stories, and it sets up the rest by itself. Here's what your PC needs; it downloads in the background."
+                }
                 status={status}
                 system={system}
                 looking={looking}
