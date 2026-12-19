@@ -1,6 +1,8 @@
 import { CodexPicker } from "@/components/cards/CodexPicker";
 import { EditorShell } from "@/components/cards/EditorShell";
+import { Assist } from "@/components/common/Assist";
 import { Field, Input, Textarea } from "@/components/common/Field";
+import { assistPerson } from "@/lib/designer";
 import { PLAYER_META, type PlayerCard } from "@/lib/cards";
 import { useEditing, useLibrary } from "@/lib/library";
 
@@ -49,7 +51,22 @@ export function PlayerEditor({ initial, isNew, onClose }: PlayerEditorProps) {
       <Field label="Codex" htmlFor="player-codex">
         <CodexPicker id="player-codex" value={player.codex ?? []} onChange={(codex) => patch({ codex })} />
       </Field>
-      <Field label="Description" htmlFor="player-desc">
+      <Field
+        label="Description"
+        htmlFor="player-desc"
+        action={
+          <Assist
+            label="Write Description"
+            color={PLAYER_META.color}
+            run={async (instructions) => {
+              const before = player.description;
+              const text = await assistPerson("player", player.name, player.description, instructions);
+              patch({ description: text });
+              return () => patch({ description: before });
+            }}
+          />
+        }
+      >
         <Textarea
           id="player-desc"
           className="min-h-64"

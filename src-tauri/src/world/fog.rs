@@ -94,6 +94,12 @@ impl World {
             .map_err(err)
     }
 
+    /// Whether the player character has at least noticed this already: learning it again
+    /// changes nothing.
+    pub fn noticed(&self, subject: &str, id: i64) -> Result<bool> {
+        Ok(self.knowledge(subject, id)?.as_deref().map(rank).unwrap_or(0) >= rank(NOTICED))
+    }
+
     /// Records that the player knows something. Knowledge only ever grows.
     pub fn learn(&self, subject: &str, id: i64, state: &str) -> Result<bool> {
         let old = self.knowledge(subject, id)?;

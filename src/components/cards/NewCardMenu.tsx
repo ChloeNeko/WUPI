@@ -1,3 +1,4 @@
+import { WandSparkles } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import { BubblyPlus } from "@/components/common/BubblyPlus";
 import { MenuItem, PopMenu } from "@/components/common/Menu";
@@ -7,6 +8,8 @@ import { cn } from "@/lib/utils";
 
 interface NewCardMenuProps {
   onPick: (kind: CardKind) => void;
+  /** Opens the Card Wizard, from the menu's last item. */
+  onWizard?: () => void;
   /** When set, the plus creates this kind straight away instead of opening the menu. */
   kind?: CardKind;
   /** Where the menu opens: centered under the plus, or aligned to its right edge. */
@@ -15,7 +18,7 @@ interface NewCardMenuProps {
 }
 
 /** Bubbly plus that opens a Character / Scenario / World menu. */
-export function NewCardMenu({ onPick, kind, align = "right", size = 48 }: NewCardMenuProps) {
+export function NewCardMenu({ onPick, onWizard, kind, align = "right", size = 48 }: NewCardMenuProps) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
@@ -51,6 +54,17 @@ export function NewCardMenu({ onPick, kind, align = "right", size = 48 }: NewCar
                 }}
               />
             ))}
+            {onWizard && (
+              <MenuItem
+                icon={WandSparkles}
+                label="Card Wizard"
+                color="var(--pastel-sky)"
+                onClick={() => {
+                  close();
+                  onWizard();
+                }}
+              />
+            )}
           </PopMenu>
         </div>
       )}

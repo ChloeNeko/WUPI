@@ -7,6 +7,7 @@ import {
   Feather,
   Flag,
   History,
+  LoaderCircle,
   Pencil,
   Play,
   RefreshCw,
@@ -37,6 +38,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
+import { CastRow, CueLine, type CastPerson } from "@/components/chat/CastRow";
 import { Nudge } from "@/components/chat/Nudge";
 import { SceneMenu } from "@/components/chat/SceneMenu";
 import { SendIcon } from "@/components/chat/SendIcon";
@@ -44,9 +46,10 @@ import { MenuItem, PopMenu } from "@/components/common/Menu";
 import { PredictBar, SpellLayer } from "@/components/common/Spell";
 import { RETRY_TURN } from "@/components/shell/ApiNotice";
 import { castOf, KIND_BY_ID, PLAYER_META, playerLabel, type Card, type PlayerCard } from "@/lib/cards";
-import { sameName, speakerParts } from "@/lib/speakers";
+import { partsOf, sameName, tintOf } from "@/lib/speakers";
 import { MAX_KEPT_NUDGES, messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/chats";
-import { smartQuotes, snapToWords, toParagraphs, type Mark } from "@/lib/chatText";
+import { fillNames, smartQuotes, snapToWords, toParagraphs, type Mark } from "@/lib/chatText";
+import { assistCard, draftOf, fromDraft, quickStart } from "@/lib/designer";
 import { useLibrary } from "@/lib/library";
 import { log } from "@/lib/log";
 import {
@@ -60,6 +63,7 @@ import {
   recap,
   rewritePassage,
   storyClosed,
+  storyToCard,
   suggestChoices,
   untrack,
   type Fate,
@@ -190,29 +194,55 @@ function StreamedParagraphs({ store, marks, onGrow }: { store: StreamStore; mark
   return <Paragraphs text={text} speech="chat-speech" marks={marks} />;
 }
 
-/* A Group's replies come member by member (lib/speakers.ts): each part under its speaker's own
-   portrait and name, as if each of them answered in turn. The scene before the first name goes
-   under the group's card. */
-type Face = { name: string; image: string | null };
-/** The Group, its members, and the names a reply can open a part with (the members first). */
-type Cast = { card: Card; members: Card[]; names: string[] };
+/* A Group's, a World's and a Scenario's replies come person by person (lib/speakers.ts): each
+   part under its speaker's own portrait and name, as if each of them answered in turn. The
+   scene (before the first name, or after [Scene]) goes under the card, badged with its kind so
+   the card's own narration is told apart. Someone with a name but no card (a guard captain the
+   story just met) gets a face of their own: their initial, in their own pastel. */
+type Face = { name: string; image: string | null; kind: "scene" | "member" | "npc" };
+/** The card, its characters, the names a reply can open a part with (the characters first), and
+ *  the people a reply with no name lines is split among (its characters and who matters here). */
+type Cast = { card: Card; members: Card[]; names: string[]; people: string[] };
 
 function faceOf(name: string | null, cast: Cast): Face {
-  const group = { name: cast.card.name.trim() || "Untitled", image: cast.card.image };
-  if (name === null) return group;
+  const scene: Face = { name: cast.card.name.trim() || "Untitled", image: cast.card.image, kind: "scene" };
+  if (name === null) return scene;
   const member = cast.members.find((c) => sameName(c.name, name));
-  if (member) return { name: member.name.trim() || name, image: member.image };
-  if (sameName(cast.card.name, name)) return group;
-  return { name, image: null };
+  if (member) return { name: member.name.trim() || name, image: member.image, kind: "member" };
+  if (sameName(cast.card.name, name)) return scene;
+  return { name, image: null, kind: "npc" };
+}
+
+/** A face's portrait: a character's picture, the card's with its kind's badge for the scene, or
+ *  the initial of anyone with no picture, in their own pastel. */
+function FaceAvatar({ face, icon: Icon }: { face: Face; icon: LucideIcon }) {
+  if (face.kind === "npc" || (face.kind === "member" && !face.image)) {
+    return (
+      <div className="chat-av is-narrator is-npc" style={{ "--tint": tintOf(face.name) } as CSSProperties} aria-hidden>
+        {(face.name.trim()[0] ?? "?").toUpperCase()}
+      </div>
+    );
+  }
+  if (face.kind === "member") return <Portrait image={face.image} icon={KIND_BY_ID.character.icon} className="is-narrator" />;
+  // A card with no picture already shows its kind's icon, so only a picture gets the badge.
+  if (!face.image) return <Portrait image={null} icon={Icon} className="is-narrator" />;
+  return (
+    <div className="chat-av-wrap">
+      <Portrait image={face.image} icon={Icon} className="is-narrator" />
+      <span className="chat-av-badge" aria-hidden>
+        <Icon strokeWidth={2.2} />
+      </span>
+    </div>
+  );
 }
 
 /** The portrait and name at the top of a reply: whoever leads its first part. */
 function GroupFace({ text, cast, icon, tools }: { text: string; cast: Cast; icon: LucideIcon; tools: ReactNode }) {
-  const first = useMemo(() => speakerParts(text, cast.names)[0], [text, cast.names]);
+  const first = useMemo(() => partsOf(text, cast.names, cast.people)[0], [text, cast.names, cast.people]);
   const face = faceOf(first?.name ?? null, cast);
   return (
     <>
-      <Portrait image={face.image} icon={icon} className="is-narrator" />
+      <FaceAvatar face={face} icon={icon} />
       <div className="chat-head">
         <div className="chat-name">{face.name}</div>
         <div className="chat-tools">{tools}</div>
@@ -228,7 +258,7 @@ function StreamedGroupFace({ store, ...rest }: { store: StreamStore; cast: Cast;
 
 /** The reply's parts, each after the first opening on its speaker's portrait and name. */
 function GroupParagraphs({ text, cast, icon, marks }: { text: string; cast: Cast; icon: LucideIcon; marks?: Mark[] }) {
-  const parts = useMemo(() => speakerParts(text, cast.names), [text, cast.names]);
+  const parts = useMemo(() => partsOf(text, cast.names, cast.people), [text, cast.names, cast.people]);
   return (
     <>
       {parts.map((p, i) => {
@@ -237,7 +267,7 @@ function GroupParagraphs({ text, cast, icon, marks }: { text: string; cast: Cast
           <Fragment key={`${i}:${p.name ?? ""}`}>
             {face && (
               <div className="chat-part-head">
-                <Portrait image={face.image} icon={icon} className="is-narrator" />
+                <FaceAvatar face={face} icon={icon} />
                 <span className="chat-name">{face.name}</span>
               </div>
             )}
@@ -267,19 +297,24 @@ function ToolButton({ label, onClick, className, children }: { label: string; on
 export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const { prefs } = usePrefs();
   const { saveChat } = useChats();
-  const { cards, codex, players } = useLibrary();
+  const { cards, codex, players, saveCard } = useLibrary();
   const kind = KIND_BY_ID[card.kind];
+  /* Quick Play: the story's card is written from the player's first message (the premise),
+     which stays on screen but is never part of the story the AIs read. */
+  const quick = !!card.quick;
   const narratorName = card.name.trim() || "Untitled";
   // The solo characters the card brings: a Group's members, or a Scenario's or World's Characters.
   const castCards = useMemo(() => castOf(card, cards), [card, cards]);
-  // A Group's replies are shown member by member.
+  // A Group's, a World's and a Scenario's replies are shown person by person (the backend writes
+  // them that way: compose::has_cast).
   const group = useMemo<Cast | null>(
     () =>
-      card.kind === "character" && card.cast === "group"
-        ? { card, members: castCards, names: [...castCards.map((c) => c.name), card.name].filter((n) => n.trim()) }
+      card.kind !== "character" || card.cast === "group"
+        ? { card, members: castCards, names: [...castCards.map((c) => c.name), card.name].filter((n) => n.trim()), people: castCards.map((c) => c.name).filter((n) => n.trim()) }
         : null,
     [card, castCards],
   );
+
   // The story's Codex: the card's, its characters' own, and the Player Card's, each once.
   const playerCodex = (player.codex ?? []).join("\n");
   const codexIds = useMemo(() => {
@@ -313,6 +348,47 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const [replayHot, setReplayHot] = useState(false);
   const [armed, setArmed] = useState<string | null>(null);
   const [fate, setFate] = useState<Fate | null>(null);
+  /** Who answers the next turn, in the order picked (CastRow). Sent with the next message. */
+  const [cue, setCue] = useState<string[]>([]);
+  /** The cast's people the world knows to be elsewhere or dead: dimmed, and out of any cue. A
+   *  sync that didn't read it (Undo on a change notice) leaves the last one standing. */
+  const [away, setAway] = useState<string[]>([]);
+  /** The people who matter the player character can see now, besides the cast (an important NPC). */
+  const [here, setHere] = useState<string[]>([]);
+  const fateAway = fate?.away;
+  const fateHere = fate?.here;
+  useEffect(() => {
+    const same = (a: string[], b: string[]) => a.length === b.length && a.every((n, i) => n === b[i]);
+    if (fateAway) setAway((a) => (same(a, fateAway) ? a : fateAway));
+    if (fateHere) setHere((h) => (same(h, fateHere) ? h : fateHere));
+  }, [fateAway, fateHere]);
+  // The portraits beside the message box (CastRow): the card's characters who are here (or whom
+  // the world hasn't placed yet), then anyone else who matters and is here. Nobody away shows.
+  const castPeople = useMemo<CastPerson[]>(() => {
+    if (!group) return [];
+    const people: CastPerson[] = castCards
+      .map((c) => ({ name: c.name.trim() || "Untitled", image: c.image }))
+      .filter((p) => !away.some((n) => sameName(n, p.name)));
+    for (const n of here) if (n.trim()) people.push({ name: n.trim(), image: null });
+    return people.filter((p, i, all) => all.findIndex((q) => sameName(q.name, p.name)) === i);
+  }, [group, castCards, away, here]);
+  // The cast as replies are read: with who matters here, so a reply written with no name lines
+  // still shows an important newcomer under their own face (speakers.ts partsOf).
+  const speaking = useMemo<Cast | null>(() => (group ? { ...group, people: [...group.people, ...here.filter((n) => !group.people.some((c) => sameName(c, n)))] } : null), [group, here]);
+  // Faces for the cue lines under older turns: every character's, here or not.
+  const castFaces = useMemo<CastPerson[]>(() => castCards.map((c) => ({ name: c.name.trim() || "Untitled", image: c.image })), [castCards]);
+  // Someone who left the room leaves the order too.
+  useEffect(() => {
+    setCue((c) => {
+      const left = c.filter((n) => castPeople.some((p) => sameName(p.name, n)));
+      return left.length === c.length ? c : left;
+    });
+  }, [castPeople]);
+  const toggleCue = (name: string) => {
+    const next = cue.some((n) => sameName(n, name)) ? cue.filter((n) => !sameName(n, name)) : [...cue, name];
+    act(next.length ? `picked who answers next: ${next.join(", then ")}` : "cleared who answers next");
+    setCue(next);
+  };
   /* Something failed three times in a row: an error card with a retry. */
   const [failure, setFailure] = useState<{ title: string; retry: () => void } | null>(null);
   const failed = failure?.title;
@@ -430,8 +506,11 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       profile: { pronouns, perspective, length },
       systems,
       history: history
-        .map((m) => ({ id: m.id, role: m.role, text: messageText(m), afterword: m.afterword, epilogue: m.epilogue, finale: m.finale, opening: m.opening, nudge: m.nudge }))
-        .filter((h) => h.text.trim()),
+        // Quick Play's premise made the card: the story itself opens on the introduction.
+        .filter((m) => !m.premise)
+        .map((m) => ({ id: m.id, role: m.role, text: messageText(m), afterword: m.afterword, epilogue: m.epilogue, finale: m.finale, opening: m.opening, nudge: m.nudge, cue: m.cue }))
+        // A cue with no words is still the player's turn: the moment passed to who they picked.
+        .filter((h) => h.text.trim() || (h.role === "player" && h.cue?.length)),
       // Read as the story stands when it's sent, without remaking every job that holds ctxFor.
       kept: latest.current.kept ?? [],
     }),
@@ -461,7 +540,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
           if (f.changes?.lines.length && noticesOn.current && tail?.id === f.changes.reply) {
             setNotice({ reply: f.changes.reply, lines: f.changes.lines, state: "shown" });
           }
-          if (resume && !f.dead && !running.current && now === history && tail?.role === "player" && !tail.intro) actions.current.send();
+          if (resume && !f.dead && !running.current && now === history && tail?.role === "player" && !tail.intro && !tail.premise) actions.current.send();
         })
         .catch(() => setFailure({ title: "Couldn't Update the World", retry: () => actions.current.resync() }));
     },
@@ -469,12 +548,17 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   );
 
   /* Retry buttons always act on the story as it is now, not as it was when something failed. */
-  const actions = useRef({ resync: () => {}, send: () => {}, reroll: () => {}, rewrite: () => {}, newLife: () => {}, opening: () => {} });
+  const actions = useRef({ resync: () => {}, send: () => {}, reroll: () => {}, rewrite: () => {}, newLife: () => {}, opening: () => {}, design: (_premise: string) => {} });
 
   /* Opening the story warms its cache; closing it stops its jobs and saves the cache. */
   useEffect(() => {
+    const opened0 = latest.current.messages;
+    // A Quick Play premise left without its card (the screen closed while it was being written)
+    // gets one now.
+    const waiting = opened0.length === 1 && opened0[0].premise ? messageText(opened0[0]) : "";
     // A New Life story starts by having the narrator open it.
     if (latest.current.legacy && latest.current.messages.length === 0) actions.current.opening();
+    else if (waiting.trim()) actions.current.design(waiting);
     else resync(latest.current.messages, true);
     // Back after time away: a short recap, for the player only.
     setPreviously(null);
@@ -786,20 +870,145 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     return final ? { text: final, list: next } : null;
   };
 
+  /* Quick Play. Until its card is written, the first message is the premise: the Designer writes
+     the card (kind, name, description, a Scenario's goal) and its introduction from it, and the
+     story goes on from that introduction like any card's. */
+  const designing = quick && messages.every((m) => m.premise);
+  const premiseText = messageText(messages.find((m) => m.premise) ?? { id: "", role: "player", versions: [""], current: 0 });
+  // The world is set up for the introduction once the new card has reached ctxFor.
+  const designed = useRef(false);
+  const cardDescription = card.description;
+  useEffect(() => {
+    if (!designed.current) return;
+    designed.current = false;
+    resync(latest.current.messages);
+  }, [cardDescription, resync]);
+
+  const designFrom = async (premise: string) => {
+    if (running.current) return;
+    act(`Quick Play: started a story from ${quote(premise, 400)}`);
+    const was = latest.current.messages.find((m) => m.premise);
+    const first: ChatMessage = { id: was?.id ?? crypto.randomUUID(), role: "player", versions: [premise], current: 0, premise: true };
+    setChat((c) => ({ ...c, messages: [first] }));
+    // Saved at once, so a screen closed meanwhile still has it to start from.
+    saveChat({ ...latest.current, messages: [first] });
+    setDraft("");
+    stopMimic();
+    clearTransient();
+    running.current = true;
+    const target = { id: crypto.randomUUID(), fresh: true };
+    setFailure(null);
+    setPending(target);
+    setThinking(true);
+    try {
+      const d = await quickStart(premise, { name: player.name, description: player.description }, { pronouns, perspective, length });
+      const intro = smartQuotes(fillNames(d.introductions[0] ?? "", d.name, player.name).trim());
+      if (!intro) throw new Error("no introduction came back");
+      log("info", `[player] Quick Play wrote a ${d.kind} called "${d.name}"`);
+      designed.current = true;
+      saveCard({ ...card, ...fromDraft(d), introductions: d.introductions, quick: true });
+      const next: ChatMessage[] = [first, { id: target.id, role: "narrator", versions: [intro], current: 0, intro: true }];
+      setChat((c) => ({ ...c, messages: next }));
+      saveChat({ ...latest.current, messages: next });
+    } catch (e) {
+      log("warn", `[designer] Quick Play couldn't start: ${String(e)}`);
+      setFailure({ title: "Couldn't Start the Story", retry: () => void designFrom(premise) });
+    } finally {
+      running.current = false;
+      setThinking(false);
+      setPending(null);
+    }
+  };
+
+  /* Quick Play's introduction, written again: a new version, and one more for its card. */
+  const rerollIntro = async () => {
+    const m = latest.current.messages.find((x) => x.intro);
+    if (!m || running.current) return;
+    act(`rerolled Quick Play's introduction (${m.id}), now version ${m.versions.length + 1}`);
+    running.current = true;
+    clearTransient();
+    setFailure(null);
+    setPending({ id: m.id, fresh: false });
+    setThinking(true);
+    try {
+      const text = await assistCard("introduction", draftOf(card), {
+        player: { name: player.name, description: player.description },
+        premise: premiseText,
+        profile: { pronouns, perspective, length },
+      });
+      const intro = smartQuotes(fillNames(text, card.name.trim(), player.name).trim());
+      if (!intro) throw new Error("no introduction came back");
+      const next = latest.current.messages.map((x) => (x.id === m.id ? { ...x, versions: [...x.versions, intro], current: x.versions.length } : x));
+      setChat((c) => ({ ...c, messages: next }));
+      saveCard({ ...card, introductions: [...card.introductions.filter((t) => t.trim()), text] });
+      resync(next);
+    } catch (e) {
+      log("warn", `[designer] Quick Play's introduction couldn't be written again: ${String(e)}`);
+      setFailure({ title: "Couldn't Write a New Opening", retry: () => void rerollIntro() });
+    } finally {
+      running.current = false;
+      setThinking(false);
+      setPending(null);
+    }
+  };
+
+  /* Save as Card: the Designer turns the Quick Play story into a card of its own (what the story
+     has established, written to be played fresh), and the story carries on under it. */
+  const [keeping, setKeeping] = useState(false);
+  const [keptNote, setKeptNote] = useState(false);
+  useEffect(() => {
+    if (!keptNote) return;
+    const t = window.setTimeout(() => setKeptNote(false), 3200);
+    return () => window.clearTimeout(t);
+  }, [keptNote]);
+  const keepAsCard = async () => {
+    if (busy || keeping || !quick) return;
+    act("Quick Play: saved the story as a card");
+    setKeeping(true);
+    setFailure(null);
+    try {
+      const d = await storyToCard(ctxFor(latest.current.messages));
+      const now = Date.now();
+      const { quick: _quick, ...base } = card;
+      const kept: Card = { ...base, ...fromDraft(d), id: crypto.randomUUID(), members: [], createdAt: now, updatedAt: now };
+      saveCard(kept);
+      // The story is the new card's now; the Quick Play card goes with nothing left using it (App).
+      setChat((c) => ({ ...c, cardId: kept.id }));
+      saveChat({ ...latest.current, cardId: kept.id });
+      setKeptNote(true);
+    } catch (e) {
+      log("warn", `[designer] the story couldn't be saved as a card: ${String(e)}`);
+      setFailure({ title: "Couldn't Save as a Card", retry: () => void keepAsCard() });
+    } finally {
+      setKeeping(false);
+    }
+  };
+
   const send = () => {
     if (busy || dead) return;
+    if (designing) {
+      const premise = smartQuotes(draft.trim());
+      if (premise) void designFrom(premise);
+      return;
+    }
     // Sent while a picked choice is still typing itself in: the whole choice goes, not the part
     // typed so far (a half-typed "I'll take the deal. I" once went out on its own).
     const text = smartQuotes((mimicRef.current !== null && mimicFull.current ? mimicFull.current : draft).trim());
     const flags = ended ? { afterword: true } : {};
     const chosen = picked >= 0 && choices.list[picked] !== undefined ? (smartQuotes(choices.list[picked].trim()) === text ? ", a choice sent as it was" : ", a choice edited first") : "";
-    act(text ? `sent ${quote(text, 400)}${chosen}${ended ? ", after the epilogue" : ""}` : "sent with an empty box: the moment carries on");
+    // Who they picked to answer, in order, minus anyone who has since left the scene.
+    const order = ended ? [] : cue.filter((n) => castPeople.some((p) => sameName(p.name, n)));
+    const cued = order.length ? { cue: order } : {};
+    const to = order.length ? `, answered by ${order.join(", then ")}` : "";
+    act(text ? `sent ${quote(text, 400)}${chosen}${to}${ended ? ", after the epilogue" : ""}` : order.length ? `passed the moment to ${order.join(", then ")}` : "sent with an empty box: the moment carries on");
     let history = messages;
-    if (text) {
-      // Nudges waiting for this message go with it, and stay with it through rerolls.
+    if (text || order.length) {
+      // Nudges waiting for this message go with it, and stay with it through rerolls. So does
+      // its cue: a reroll asks the same people again.
       const waiting = ended ? [] : (latest.current.nudges ?? []);
       const nudge = waiting.length ? { nudge: waiting.join("\n") } : {};
-      history = [...messages, { id: crypto.randomUUID(), role: "player", versions: [text], current: 0, ...flags, ...nudge }];
+      history = [...messages, { id: crypto.randomUUID(), role: "player", versions: [text], current: 0, ...flags, ...nudge, ...cued }];
+      setCue([]);
       setChat((c) => ({ ...c, messages: history, nudges: waiting.length ? undefined : c.nudges }));
       // Saved at once, not after the reply: if the screen reloads mid reply, the message is
       // still there to be answered when the story opens again.
@@ -861,7 +1070,10 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   };
 
   const reroll = () => {
-    if (busy || !last || last.role !== "narrator" || last.intro) return;
+    if (busy || !last || last.role !== "narrator") return;
+    // Quick Play's introduction is the Designer's, not one of a card's ready-made ones.
+    if (last.intro && quick) return void rerollIntro();
+    if (last.intro) return;
     act(`rerolled the newest reply (${last.id}), now version ${last.versions.length + 1}`);
     const history = messages.slice(0, -1);
     setChat((c) => ({
@@ -876,9 +1088,9 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   };
 
   /* Cycling versions of the newest message swaps the world to that version's state too. Flipping
-     through a card's introductions before the first turn sets the world up again for the one on
-     screen, a long job, so it waits until the player stops on one: flipping quickly through
-     five of them once set up a world for each in turn while the first reply waited. */
+     through a card's introductions before the first turn syncs the story again for the one on
+     screen (the narrator's cache and memory; the world itself is only built once the player
+     answers one, ai_prewarm), so it waits until the player stops on one. */
   const setVersion = (id: string, j: number) => {
     if (busy) return;
     act(`showed version ${j + 1} of ${messages.find((m) => m.id === id)?.versions.length ?? "?"} of message ${id}`);
@@ -887,7 +1099,9 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     clearTransient();
     if (next[next.length - 1]?.id !== id) return;
     cancelIntroSettle();
-    if (next.length === 1 && next[0].intro) {
+    // Quick Play's premise isn't part of the story: the introduction still opens it.
+    const story = next.filter((m) => !m.premise);
+    if (story.length === 1 && story[0].intro) {
       introSettle.current = window.setTimeout(() => {
         introSettle.current = null;
         if (!running.current) resync(latest.current.messages);
@@ -909,7 +1123,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     }
     if (i < 0) i = lastIndexWhere(messages, (m) => m.role === "player");
     while (i > 0 && messages[i].role !== "player") i--;
-    if (i < 0 || messages[i].intro || messages[i].role !== "player") return;
+    if (i < 0 || messages[i].intro || messages[i].premise || messages[i].role !== "player") return;
     const text = messageText(messages[i]);
     act(`Try Again: rewound to before ${messages[i].id}, ${quote(text)} back in the box`);
     setFate(null);
@@ -1008,6 +1222,15 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     const before = messages[i];
     if (!text || !before || text === messageText(before)) {
       setEditing(null);
+      return;
+    }
+    // Quick Play's premise, changed before the story got past its introduction: the card and
+    // the introduction are written again from the new words. Once the story is going, the
+    // premise is only words on the screen.
+    if (before.premise) {
+      setEditing(null);
+      if (quick && messages.every((m) => m.premise || m.intro)) void designFrom(text);
+      else keepWording(before.id, text);
       return;
     }
     // A move of the player's the story already answered: the story after it was written from
@@ -1200,12 +1423,13 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     rewrite: () => void rewrite(),
     newLife: () => {},
     opening: startOpening,
+    design: (premise: string) => void designFrom(premise),
   };
 
   const lastIsNarrator = last?.role === "narrator";
   const showShimmer = busy || choices.status === "loading";
   const showChoices = !showShimmer && lastIsNarrator && choices.status === "ready" && choices.key === lastKey;
-  const canSend = !busy && !dead && (draft.trim().length > 0 || last?.role === "player");
+  const canSend = !busy && !dead && (designing ? draft.trim().length > 0 : draft.trim().length > 0 || (cue.length > 0 && !ended) || last?.role === "player");
   // The narrator as prose, the player in bubbles (the Bubbles style for both is retired).
   const mode = "is-story";
 
@@ -1225,14 +1449,16 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     if (busy) return null;
     return (
       <>
-        {m.role === "narrator" && i === messages.length - 1 && !m.intro && (
+        {m.role === "narrator" && i === messages.length - 1 && (!m.intro || quick) && (
           <ToolButton label="Reroll" onClick={reroll}>
             <RefreshCw />
           </ToolButton>
         )}
-        <ToolButton label="Edit" onClick={() => startEdit(m)}>
-          <Pencil />
-        </ToolButton>
+        {!(m.role === "player" && m.cue?.length && !messageText(m).trim()) && (
+          <ToolButton label="Edit" onClick={() => startEdit(m)}>
+            <Pencil />
+          </ToolButton>
+        )}
         {!m.intro && (
           <ToolButton label="Delete" className={cn("chat-trash", armed === m.id && "is-armed")} onClick={() => trash(i, m.id)}>
             <Trash2 />
@@ -1274,17 +1500,17 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
         key={m.id}
         className={cn("chat-msg chat-ai", mode, settled.current.has(m.id) && "is-settled", doomed(i) && "is-doomed", isEditing && "is-editing")}
       >
-        {group ? (
+        {speaking ? (
           streaming ? (
-            <StreamedGroupFace store={streamed} cast={group} icon={kind.icon} tools={tools(m, i)} />
+            <StreamedGroupFace store={streamed} cast={speaking} icon={kind.icon} tools={tools(m, i)} />
           ) : (
-            <GroupFace text={messageText(m)} cast={group} icon={kind.icon} tools={tools(m, i)} />
+            <GroupFace text={messageText(m)} cast={speaking} icon={kind.icon} tools={tools(m, i)} />
           )
         ) : (
           <Portrait image={card.image} icon={kind.icon} className="is-narrator" />
         )}
         <div className="chat-body">
-          {!group && (
+          {!speaking && (
             <div className="chat-head">
               <div className="chat-name">{narratorName}</div>
               <div className="chat-tools">{tools(m, i)}</div>
@@ -1298,13 +1524,13 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
             <div className="chat-textwrap" ref={newest ? wrapRef : undefined}>
               <div className={cn("chat-text", selectable && "chat-selectable")} onMouseUp={selectable ? (e) => onSelect(e, m) : undefined}>
                 {streaming ? (
-                  group ? (
-                    <StreamedGroupParagraphs store={streamed} cast={group} icon={kind.icon} marks={marks} onGrow={keepInView} />
+                  speaking ? (
+                    <StreamedGroupParagraphs store={streamed} cast={speaking} icon={kind.icon} marks={marks} onGrow={keepInView} />
                   ) : (
                     <StreamedParagraphs store={streamed} marks={marks} onGrow={keepInView} />
                   )
-                ) : group ? (
-                  <GroupParagraphs text={messageText(m)} cast={group} icon={kind.icon} marks={marks} />
+                ) : speaking ? (
+                  <GroupParagraphs text={messageText(m)} cast={speaking} icon={kind.icon} marks={marks} />
                 ) : (
                   <Paragraphs text={messageText(m)} speech="chat-speech" marks={marks} />
                 )}
@@ -1365,10 +1591,19 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
 
   const renderPlayer = (m: ChatMessage, i: number) => {
     const isEditing = editing?.id === m.id;
+    // The moment passed to who they picked, with no words: only who, small, on the player's side.
+    if (m.cue?.length && !messageText(m).trim() && !isEditing) {
+      return (
+        <article key={m.id} className={cn("chat-msg chat-player chat-passed", mode, settled.current.has(m.id) && "is-settled", doomed(i) && "is-doomed")}>
+          <div className="chat-tools">{tools(m, i)}</div>
+          <CueLine cue={m.cue} people={castFaces} />
+        </article>
+      );
+    }
     return (
       <article
         key={m.id}
-        className={cn("chat-msg chat-player", mode, settled.current.has(m.id) && "is-settled", doomed(i) && "is-doomed", isEditing && "is-editing")}
+        className={cn("chat-msg chat-player", mode, m.premise && "is-premise", settled.current.has(m.id) && "is-settled", doomed(i) && "is-doomed", isEditing && "is-editing")}
       >
         <div className="chat-tools">{tools(m, i)}</div>
         {isEditing ? (
@@ -1376,6 +1611,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
         ) : (
           <div className="chat-pb chat-text">
             <Paragraphs text={messageText(m)} speech="chat-speech-p" />
+            {!!m.cue?.length && <CueLine cue={m.cue} people={castFaces} className="is-under" />}
           </div>
         )}
         <div className="chat-pav" aria-hidden>
@@ -1388,6 +1624,20 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   return (
     <div className="chat-root" style={{ "--c": kind.color, "--chat-scale": TEXT_SCALE[prefs.textSize] ?? 1 } as CSSProperties}>
       <SceneMenu value={chat.background} cardImage={card.background ?? null} color={kind.color} onChange={setBackground} />
+      {/* Quick Play, once its card is written: keep the story as a card of its own. */}
+      {quick && !designing && (
+        <div className="chat-scene chat-keep" style={{ "--c": kind.color } as CSSProperties}>
+          <button type="button" aria-label="Save as Card" data-open={keeping} className="chat-scene-btn" disabled={busy || keeping} onClick={() => void keepAsCard()}>
+            {keeping ? <LoaderCircle className="animate-spin" strokeWidth={2} /> : <Save strokeWidth={1.9} />}
+          </button>
+        </div>
+      )}
+      {keptNote && (
+        <aside className="chat-kept glass-strong" role="status">
+          <Save strokeWidth={2.2} aria-hidden />
+          Saved to Cards
+        </aside>
+      )}
       <div
         ref={listRef}
         className="chat-scroll"
@@ -1535,7 +1785,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       )}
 
       <div className="chat-dock">
-        <span aria-hidden />
+        <CastRow people={castPeople} picked={cue} disabled={dead || ended || !!ending} onToggle={toggleCue} />
         <div className={cn("chat-unit", drawerOpen && "is-open")}>
           <button type="button" className="chat-tab" aria-label="Choices" aria-expanded={drawerOpen} onClick={toggleDrawer}>
             <ChevronUp strokeWidth={2.8} />
@@ -1571,7 +1821,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
               className="chat-input"
               rows={1}
               aria-label="Message"
-              placeholder="Type a Message..."
+              placeholder={designing ? "What Do You Want to Play?" : "Type a Message..."}
               disabled={queued}
               value={draft}
               onChange={(e) => {
@@ -1595,7 +1845,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
         <Nudge
           pending={chat.nudges ?? []}
           kept={chat.kept ?? []}
-          disabled={dead || ended || !!ending}
+          disabled={dead || ended || !!ending || designing}
           onAdd={addNudge}
           onDropPending={dropNudge}
           onDropKept={dropKept}

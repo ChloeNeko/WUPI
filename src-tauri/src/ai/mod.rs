@@ -22,6 +22,7 @@
 pub mod engine;
 pub mod api;
 mod compose;
+pub mod designer;
 pub mod format;
 pub mod gguf;
 mod interpret;
@@ -240,7 +241,16 @@ pub struct Ai {
     queued: StdMutex<std::collections::HashSet<(String, i64)>>,
     /// Places partway through being built, by story and place (see Building).
     building: StdMutex<HashMap<(String, i64), Building>>,
+    /// Document vectors already made this session, by the exact text the embedder read. Each
+    /// story keeps its own Codex index, so every new chat with a card embedded its whole Codex
+    /// again: 41 entries, half a minute of the CPU each time, four times in one session of the
+    /// friend's logs (Dec 2026), with the player's own searches waiting behind it. A new engine
+    /// (another memory model) starts with none.
+    doc_vecs: StdMutex<HashMap<String, Vec<f32>>>,
 }
+
+/// The most document vectors `doc_vecs` holds before it starts over.
+const DOC_VECS_MAX: usize = 4096;
 
 /// One finished stage of a place being built: the request that asked for it, the answer as the
 /// model wrote it (the next stage's request carries on from both), and the answer parsed.
@@ -295,12 +305,13 @@ fn kv_file(chat: &str) -> String {
     format!("{id}.bin")
 }
 
-/// Token ids prose may never use (dashes, "<"), read from the model's vocab once and cached on disk.
-fn load_bans(p: &Paths) -> Vec<u32> {
+/// Token ids prose may never use (dashes, "<"), and the ones structured jobs may never use (line
+/// breaks and tabs, gguf::layout_token_ids), read from the model's vocab once and cached on disk.
+fn load_bans(p: &Paths) -> (Vec<u32>, Vec<u32>) {
     // Online Only: no local vocab, and the API's own tokens are its business (the dash filter
     // still cleans what it writes).
     if p.is_online() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let meta = fs::metadata(&p.narrator_model).ok();
     let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
@@ -309,20 +320,27 @@ fn load_bans(p: &Paths) -> Vec<u32> {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // "bans2": dashes and "<" (v1 was dashes only).
-    let cache = p.kv_dir().join(format!("bans2-{len}-{mtime}.json"));
-    if let Some(v) = fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str::<Vec<u32>>(&t).ok()) {
-        return v;
+    // "bans5": dashes, "<" (a SentencePiece "<" byte token too), and other scripts' characters
+    // (sanitize::foreign; bans4 missed the "<" byte token, bans3 had dashes and "<", v2 missed a
+    // byte-level vocab's dashes, v1 was dashes only). "layout2": line breaks and tabs, a
+    // SentencePiece vocab's byte tokens for them too (layout1 missed those).
+    let cache = p.kv_dir().join(format!("bans5-{len}-{mtime}.json"));
+    let layout_cache = p.kv_dir().join(format!("layout2-{len}-{mtime}.json"));
+    let read = |path: &std::path::Path| fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Vec<u32>>(&t).ok());
+    if let (Some(bans), Some(layout)) = (read(&cache), read(&layout_cache)) {
+        return (bans, layout);
     }
     match gguf::read_tokens(&p.narrator_model) {
         Ok(tokens) => {
             let ids = gguf::banned_token_ids(&tokens);
+            let layout = gguf::layout_token_ids(&tokens);
             let _ = story::write_atomic(&cache, &serde_json::to_string(&ids).unwrap_or_default());
-            ids
+            let _ = story::write_atomic(&layout_cache, &serde_json::to_string(&layout).unwrap_or_default());
+            (ids, layout)
         }
         Err(e) => {
             eprintln!("[ai] could not read the vocab for dash bans: {e}");
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
     }
 }
@@ -429,8 +447,12 @@ impl Ai {
             gpu: queue::Gpu::new(),
             queued: StdMutex::new(std::collections::HashSet::new()),
             building: StdMutex::new(HashMap::new()),
+            doc_vecs: StdMutex::new(HashMap::new()),
         });
-        // Read the vocab while the model loads.
+        // Read the vocab while the model loads. Until it's read, no other model's token ids
+        // (a model switched in Settings) are banned in this one.
+        profiles::set_bans(&[]);
+        profiles::set_layout(&[]);
         let a = ai.clone();
         tauri::async_runtime::spawn(async move {
             a.bans().await;
@@ -447,8 +469,9 @@ impl Ai {
         self.bans
             .get_or_init(|| async {
                 let p = self.paths.clone();
-                let bans = tauri::async_runtime::spawn_blocking(move || load_bans(&p)).await.unwrap_or_default();
+                let (bans, layout) = tauri::async_runtime::spawn_blocking(move || load_bans(&p)).await.unwrap_or_default();
                 profiles::set_bans(&bans);
+                profiles::set_layout(&layout);
                 bans
             })
             .await
@@ -794,6 +817,42 @@ impl Ai {
         w.fate()
     }
 
+    /// The fate with who of the story's cast is away (World::away_of) and who else who matters is
+    /// here (World::people_here), for the play screen's portraits. Never fails: with no world to
+    /// ask, nobody is away and nobody else is here.
+    fn with_away(&self, s: &StoryIn, fate: Fate) -> Fate {
+        self.away_among(&s.chat_id, cast_names(s).as_deref(), fate)
+    }
+
+    /// with_away for a story already handed on: its chat and cast_names.
+    fn away_among(&self, chat: &str, names: Option<&[String]>, mut fate: Fate) -> Fate {
+        let Some(names) = names else { return fate };
+        let (away, here) = match self.world(chat) {
+            Ok(w) => {
+                let w = lock(&w);
+                let away = w.away_of(names).unwrap_or_else(|e| {
+                    eprintln!("[ai] couldn't tell who of the cast is away: {e}");
+                    Vec::new()
+                });
+                // The cast are there already; anyone else who matters and is here joins them.
+                let here: Vec<String> = w
+                    .people_here()
+                    .unwrap_or_else(|e| {
+                        eprintln!("[ai] couldn't tell who is here: {e}");
+                        Vec::new()
+                    })
+                    .into_iter()
+                    .filter(|n| !names.iter().any(|c| crate::world::party::same_person(n, c)))
+                    .collect();
+                (away, here)
+            }
+            Err(_) => (Vec::new(), Vec::new()),
+        };
+        fate.away = Some(away);
+        fate.here = Some(here);
+        fate
+    }
+
     /// Brings the world in line with the messages on screen: undoes deleted turns, stashes the
     /// version being rerolled, swaps versions when the player cycles, forgets deleted memories.
     /// Only call while holding the narrator slot lock.
@@ -823,7 +882,8 @@ impl Ai {
     async fn index_turn(&self, s: &StoryIn, seq: u64) -> Result<(), String> {
         let Some(reply) = s.history.last().filter(|m| m.role == "narrator") else { return Ok(()) };
         let name = compose::clean(&s.player.name);
-        let player = s.history.iter().rev().nth(1).filter(|m| m.role == "player" && !m.afterword).map(|p| compose::clean(&p.text));
+        // A turn the player only cued has no words of theirs to keep.
+        let player = s.history.iter().rev().nth(1).filter(|m| m.role == "player" && !m.afterword && !m.text.trim().is_empty()).map(|p| compose::clean(&p.text));
         let parts = memory::passages(player.as_deref().map(|t| (name.as_str(), t)), &compose::clean(&reply.text));
         let world = self.world(&s.chat_id)?;
         // Where it happened, read now: this runs right after the prewarm, before the next turn
@@ -898,7 +958,7 @@ impl Ai {
             if !self.is_current(&s.chat_id, seq) {
                 break;
             }
-            let player = i.checked_sub(1).map(|j| &s.history[j]).filter(|p| p.role == "player" && !p.afterword).map(|p| compose::clean(&p.text));
+            let player = i.checked_sub(1).map(|j| &s.history[j]).filter(|p| p.role == "player" && !p.afterword && !p.text.trim().is_empty()).map(|p| compose::clean(&p.text));
             let parts = memory::passages(player.as_deref().map(|t| (name.as_str(), t)), &compose::clean(&m.text));
             if parts.is_empty() {
                 continue;
@@ -1214,19 +1274,32 @@ impl Ai {
         if s.legacy.is_some() {
             return None;
         }
-        let first = s.history.first().filter(|m| m.role == "narrator" && !m.opening && !m.epilogue && !m.text.trim().is_empty())?;
+        s.history.first().filter(|m| m.role == "narrator" && !m.opening && !m.epilogue && !m.text.trim().is_empty())?;
         let rest = &s.history[1..];
         let unplayed = rest.is_empty() || (rest.len() == 1 && rest[0].role == "player");
-        unplayed.then(|| story::variant(&first.text))
+        unplayed.then(|| Self::opening_mark(s))
+    }
+
+    /// What a world was set up from: the introduction, and the player's first turn answering it
+    /// when there is one (the Cartographer reads both, compose::cartographer_start_prompt), so
+    /// editing that first turn before its reply builds the world again from the new words. Just
+    /// the introduction reads as it always did, so worlds set up before this keep their mark.
+    fn opening_mark(s: &StoryIn) -> String {
+        let Some(first) = s.history.first().filter(|m| m.role == "narrator") else { return String::new() };
+        match s.history.get(1).filter(|m| m.role == "player" && !m.afterword && !m.text.trim().is_empty()) {
+            Some(reply) => story::variant(&format!("{}\u{1}{}", first.text, reply.text)),
+            None => story::variant(&first.text),
+        }
     }
 
     /// A card can open several ways, and the player may flip between its introductions (or edit
-    /// one) before their first turn. The world was set up from whichever was on screen first: its
-    /// starting place, the people there, what the character carries. When the story now opens
-    /// differently and nothing has been played yet, that world is dropped, and setup builds it
-    /// again from the opening that's really there. Without this the engine stood the player in
-    /// the first introduction's tavern while the story began on the second one's forest road.
-    /// Only call while holding the narrator slot lock. True when the world was started over.
+    /// one, or their first turn) before the first reply. The world is only set up once the player
+    /// answers (ai_prewarm), from the opening and answer on screen then; one set up from another
+    /// (a first turn edited and sent again, or a world set up before the introduction was
+    /// answered, as WUPI once did) is dropped here, and setup builds it again from what's really
+    /// there. Without this the engine stood the player in the first introduction's tavern while
+    /// the story began on the second one's forest road. Only call while holding the narrator
+    /// slot lock. True when the world was started over.
     fn restart_if_reopened(&self, s: &StoryIn) -> Result<bool, String> {
         let Some(mark) = Self::fresh_opening(s) else { return Ok(false) };
         let world = self.world(&s.chat_id)?;
@@ -1335,8 +1408,7 @@ impl Ai {
             }
             // Which opening this world was built from, so picking another one before the first
             // turn can start it over (restart_if_reopened).
-            let mark = s.history.first().filter(|m| m.role == "narrator").map(|m| story::variant(&m.text)).unwrap_or_default();
-            w.set_meta("opening", &mark)?;
+            w.set_meta("opening", &Self::opening_mark(s))?;
             // A new world starts at the hour its opening is set at.
             if w.meta("clock")?.is_none() && let Some(at) = crate::world::clock::opening_time(compose::opening_text(s)) {
                 w.set_now(at)?;
@@ -1407,10 +1479,12 @@ impl Ai {
         // has, are asked again once.
         if st.people.is_none() {
             let (p1, a1, _) = st.place.as_ref().expect("stage one is done");
-            let p = compose::cartographer_next(p1, a1, "<people/>");
+            let existing = lock(&world).people_names()?;
+            let taken = build::names_taken(&existing, 40);
+            let tag = if taken.is_empty() { "<people/>".to_string() } else { format!("<people/>\n<names_taken>{}</names_taken>", taken.iter().map(|n| compose::clean(n)).collect::<Vec<_>>().join(", ")) };
+            let p = compose::cartographer_next(p1, a1, &tag);
             let (mut x, mut a): (build::BuildIn, String) = self.ask_text(prio, "cartographer people", || data(&p, budget.people_tokens(), build::build_people_schema(&budget))).await?;
             let mut asked = p.clone();
-            let existing = lock(&world).people_names()?;
             let mut avoid = build::overused(x.people.iter().map(|p| p.name.as_str()));
             avoid.extend(build::taken_names(&x.people, &existing));
             if !avoid.is_empty() {
@@ -1668,6 +1742,16 @@ impl Ai {
         };
         if needs_setup {
             self.setup(s, queue::TURN).await?;
+            // The first turn is where a story's world is set up (ai_prewarm builds nothing
+            // before the player answers the introduction), so the people the cards bond to the
+            // player get those feelings now, before the first reply is written about them.
+            if sys.performer {
+                match tokio::time::timeout(PREP_LIMIT, self.bond_people(s)).await {
+                    Ok(Err(e)) => eprintln!("[ai] bonds failed: {e}"),
+                    Err(_) => eprintln!("[ai] reading the bonds took too long, skipped this turn"),
+                    Ok(Ok(())) => {}
+                }
+            }
         }
         // The narration took the player somewhere that isn't built yet: build it and look around.
         let unbuilt_here = {
@@ -2073,6 +2157,8 @@ impl Ai {
                     continue;
                 }
             };
+            // What it's shown of this attempt if it has to try again.
+            let mut attempt = text.clone();
             let refused = match crate::world::delta::parse(&text) {
                 Err(r) => {
                     last = None;
@@ -2086,6 +2172,12 @@ impl Ai {
                     // them here (as this once did) lost every change of a reply the player
                     // answered quickly, since only the newest reply is ever tracked.
                     let mut w = lock(&world);
+                    let proposed = deltas.len();
+                    let deltas = w.without_noops(deltas)?;
+                    // The refusals count the changes that are left, so a retry is shown those.
+                    if deltas.len() != proposed {
+                        attempt = json!({ "changes": deltas }).to_string();
+                    }
                     let rested = w.meta("rested")?.as_deref() == Some("1");
                     let from = w.journal_end()?;
                     w.set_turn(&reply.id, &variant)?;
@@ -2116,7 +2208,7 @@ impl Ai {
             // copy, and the player's next turn is waiting on this.
             let same = reasons == told;
             told = reasons.clone();
-            retry = Some((text, reasons));
+            retry = Some((attempt, reasons));
             if same {
                 break;
             }
@@ -2285,7 +2377,10 @@ impl Ai {
         happened += &format!("Narration: {}\n</happened>", compose::clean(&reply.text));
         let prompt = compose::performer_prompt(s, &format!("<react/>\n<time>{time}</time>\n{cast}\n{happened}"));
         let schema = minds::react_schema(&ids);
-        let budget = 120 + 150 * ids.len() as u32;
+        // A reaction with what they learned and how they now see the others runs to 200 to 240
+        // tokens even written on one line: at 150 each, the Performer ran out of room on most
+        // turns (friend's logs, Dec 2026), and every cut cost a second call.
+        let budget = 120 + 220 * ids.len() as u32;
         let started = std::time::Instant::now();
         let out: CastOut<minds::Reaction> = self.ask(queue::PREP, "performer", || profiles::data(engine::SLOT_PERFORMER, &prompt, budget, 0.4, schema.clone())).await?;
         let n = retry_busy(|| {
@@ -2587,11 +2682,20 @@ impl Ai {
         })
         .await?;
         let Some((changed, opened)) = r else { return Ok(()) };
-        if changed + opened > 0 {
+        // Only what the world took: new threads that repeat an open one aren't opened, and once
+        // were listed here as if they had been.
+        if !changed.is_empty() || !opened.is_empty() {
             eprintln!(
-                "[ai] archivist ({}ms): {changed} moved, {opened} opened: {}",
+                "[ai] archivist ({}ms): {} moved, {} opened: {}",
                 started.elapsed().as_millis(),
-                out.update.iter().map(|u| format!("#{} {}", u.id, u.status)).chain(out.open.iter().map(|t| format!("+{} {}", t.kind, t.text))).collect::<Vec<_>>().join("; ")
+                changed.len(),
+                opened.len(),
+                changed
+                    .iter()
+                    .map(|&i| format!("#{} {}", out.update[i].id, out.update[i].status))
+                    .chain(opened.iter().map(|&i| format!("+{} {}", out.open[i].kind, out.open[i].text)))
+                    .collect::<Vec<_>>()
+                    .join("; ")
             );
         }
         Ok(())
@@ -2734,7 +2838,8 @@ impl Ai {
         self.embed_raw(&input).await
     }
 
-    /// Documents with a title: a Codex entry's keywords are its title.
+    /// Documents with a title: a Codex entry's keywords are its title. Ones already embedded
+    /// earlier this session (another chat with the same Codex) come from `doc_vecs`.
     pub async fn embed_docs(&self, docs: &[(String, String)]) -> Result<Vec<Vec<f32>>, String> {
         let input: Vec<String> = docs
             .iter()
@@ -2744,7 +2849,28 @@ impl Ai {
                 format!("title: {title} | text: {}", memory::clip(text.trim(), EMBED_CHARS))
             })
             .collect();
-        self.embed_raw(&input).await
+        let mut out: Vec<Option<Vec<f32>>> = {
+            let known = lock(&self.doc_vecs);
+            input.iter().map(|t| known.get(t).cloned()).collect()
+        };
+        let missing: Vec<String> = input.iter().zip(&out).filter(|(_, v)| v.is_none()).map(|(t, _)| t.clone()).collect();
+        if !missing.is_empty() {
+            let made = self.embed_raw(&missing).await?;
+            if made.len() != missing.len() {
+                return Err("the embedding model returned the wrong number of vectors".into());
+            }
+            let mut known = lock(&self.doc_vecs);
+            if known.len() + made.len() > DOC_VECS_MAX {
+                known.clear();
+            }
+            let mut fresh = missing.into_iter().zip(made);
+            for slot in out.iter_mut().filter(|v| v.is_none()) {
+                let (text, v) = fresh.next().expect("one vector per missing text");
+                known.insert(text, v.clone());
+                *slot = Some(v);
+            }
+        }
+        Ok(out.into_iter().map(|v| v.expect("every text has its vector")).collect())
     }
 
     async fn embed_raw(&self, input: &[String]) -> Result<Vec<Vec<f32>>, String> {
@@ -2803,6 +2929,9 @@ impl Ai {
             ));
             if let Some(m) = story.history.last().filter(|m| open == Open::Reply && m.role == "player") {
                 crate::logs::block(&format!("[chat] PLAYER {} ({})", story.player.name, m.id), &m.text);
+                if !m.cue.is_empty() {
+                    crate::logs::line(&format!("[chat] CUE {}", m.cue.join(", then ")));
+                }
                 if !m.nudge.trim().is_empty() {
                     crate::logs::block("[chat] NUDGE", &m.nudge);
                 }
@@ -2892,6 +3021,12 @@ impl Ai {
         }
         result
     }
+}
+
+/// The names of the story's cast the play screen shows portraits for, or None when it has no cast
+/// (compose::has_cast).
+fn cast_names(s: &StoryIn) -> Option<Vec<String>> {
+    compose::has_cast(s).then(|| s.members.iter().map(|m| compose::clean(&m.name)).filter(|n| !n.is_empty()).collect())
 }
 
 /* Commands */
@@ -3046,7 +3181,9 @@ pub fn ai_local_set(config: local::LocalConfig) -> Result<(), String> {
 /// the player die) once the message is done.
 #[tauri::command]
 pub async fn ai_narrate(ai: State<'_, AiState>, story: StoryIn, job: String, on_text: Channel<String>) -> Result<Fate, String> {
-    ai.get()?.narrate_job(&story, &job, Open::Reply, &on_text).await
+    let ai = ai.get()?;
+    let fate = ai.narrate_job(&story, &job, Open::Reply, &on_text).await?;
+    Ok(ai.with_away(&story, fate))
 }
 
 /// The player gave up after dying: streams the epilogue of what happens after their death.
@@ -3133,8 +3270,13 @@ pub async fn ai_new_life(ai: State<'_, AiState>, story: StoryIn, new_chat_id: St
 /// If a newer request arrives while this one waits, this one does nothing.
 #[tauri::command]
 pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, String> {
-    let ai = ai.get()?;
+    prewarm_story(ai.get()?, story).await
+}
+
+/// ai_prewarm's work, callable without the app (the lab tests drive a whole story with it).
+async fn prewarm_story(ai: Arc<Ai>, story: StoryIn) -> Result<Fate, String> {
     let chat = story.chat_id.clone();
+    let cast = cast_names(&story);
     crate::logs::line(&format!(
         "[story] sync \"{}\" (chat {chat}): {} messages, newest {}",
         story.card.name,
@@ -3145,7 +3287,7 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
     ai.engine.narrator.ready().await?;
     let mut slot = ai.slot0.lock().await;
     if !ai.is_current(&chat, seq) {
-        return ai.fate(&chat);
+        return ai.fate(&chat).map(|f| ai.with_away(&story, f));
     }
     // The next turn needs everything from here to the tracker; idle work waits for it.
     let prep = ai.gpu.hold(queue::PREP);
@@ -3168,10 +3310,17 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
     }
     // Each switch is read once here, so a turn's background work agrees with itself.
     let sys = story.systems.clone();
-    let world_on = sys.world;
+    // Nothing of the world is built or read until the player has answered the introduction:
+    // the player flipping between a card's introductions, or editing one, once had its world
+    // set up again for each (story setup, the Cartographer building the places around it, the
+    // Archivist and the bonds read from it), half a minute to several minutes of the GPU every
+    // time (friend's logs, Dec 2026). The first turn sets the world up from the opening it
+    // answers (resolve_turn). A New Life carries on in the last life's world.
+    let underway = story.legacy.is_some() || story.history.iter().any(|m| m.role == "player" && !m.afterword);
+    let world_on = sys.world && underway;
     // The interpreter's instructions never change: process them into its own slot once, in the
     // background, so even the first turn of a session only pays for the new part.
-    if world_on && sys.referee && !prompt::INTERPRETER.trim().is_empty() && !ai.interpreter_warm.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if sys.world && sys.referee && !prompt::INTERPRETER.trim().is_empty() && !ai.interpreter_warm.swap(true, std::sync::atomic::Ordering::SeqCst) {
         let a = ai.clone();
         tauri::async_runtime::spawn(async move {
             let mut body = json!({ "prompt": compose::interpreter_prefix(), "id_slot": engine::SLOT_INTERPRETER, "cache_prompt": true, "n_predict": 0 });
@@ -3182,14 +3331,15 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
             }
         });
     }
-    // A new story gets its player's sheet and its opening place before the first turn. A card
-    // with no introduction opens on the player's first turn instead, so its world waits for it
-    // (the turn sets it up): built now, it could only be guessed from the cards.
-    let opens = !story.history.is_empty() || story.legacy.is_some();
-    if world_on && opens && let Err(e) = retry_busy_job(|| ai.setup(&story, queue::PREP)).await {
+    // The player's sheet and the opening place, once the story is under way (the first turn
+    // normally made them already). A card with no introduction opens on the player's first turn
+    // the same way: built from the cards alone, its world could only be guessed.
+    if world_on && let Err(e) = retry_busy_job(|| ai.setup(&story, queue::PREP)).await {
         eprintln!("[ai] story setup failed: {e}");
     }
-    if world_on && sys.scenario && let Err(e) = ai.compile_scenario(&story).await {
+    // A Scenario's sections come from its card alone, the same whichever introduction opens it,
+    // so they're read before the first turn.
+    if sys.world && sys.scenario && let Err(e) = ai.compile_scenario(&story).await {
         eprintln!("[ai] scenario failed: {e}");
     }
     // Tracking happens before the slot is let go, so the next turn always sees its changes.
@@ -3263,6 +3413,32 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
     }
     drop(prep);
     drop(slot);
+    // The tracker's and the Performer's slots end each sync holding that sync's own request, and
+    // a model that keeps a running state (Qwen 4's linear layers) can't take back just the end
+    // of it: every sync read its 2,000 unchanging tokens again (lab, Dec 2026: 0 of 1,840
+    // cached), about four seconds the next turn waits behind, and a turn from the portraits
+    // comes a second after the last. Each is put back to its unchanging start while the player
+    // reads, ahead of the places built ahead (a second or two each, where a place is half a
+    // minute and a quick next turn would leave the slots cold behind it).
+    if world_on && !ai.engine.narrator.is_offline() {
+        let warm: Vec<(u32, &str, String)> = [
+            (sys.tracker, engine::SLOT_TRACKER, "tracker warmup", compose::tracker_prefix(&story)),
+            (sys.performer, engine::SLOT_PERFORMER, "performer warmup", compose::performer_prefix(&story)),
+        ]
+        .into_iter()
+        .filter(|w| w.0)
+        .map(|(_, slot, label, prefix)| (slot, label, prefix))
+        .collect();
+        let a = ai.clone();
+        tauri::async_runtime::spawn(async move {
+            for (slot, label, prefix) in warm {
+                let body = json!({ "prompt": prefix, "id_slot": slot, "cache_prompt": true, "n_predict": 0 });
+                if let Err(e) = a.gpu.run(queue::THREADS, label, || llama::complete(&a.http, &a.engine.narrator, body.clone())).await {
+                    eprintln!("[ai] {label} failed: {e}");
+                }
+            }
+        });
+    }
     // The places the player could walk into next get built while they read and type.
     if world_on {
         tauri::async_runtime::spawn(ai.clone().prefetch(story.clone()));
@@ -3298,7 +3474,7 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
             Err(e) => eprintln!("[ai] memory catch up failed: {e}"),
         }
     });
-    tracked.map(|_| fate)
+    tracked.map(|_| ai.away_among(&chat, cast.as_deref(), fate))
 }
 
 /// The change notice's Undo: takes back what the tracker read from the newest reply (the batch
@@ -3930,7 +4106,10 @@ mod opening_tests {
         let mark = story::variant("Rain hammers the shutters.");
         // Just the introduction, or the introduction and a first turn not yet answered.
         assert_eq!(Ai::fresh_opening(&story(json!([intro]), Value::Null)), Some(mark.clone()));
-        assert_eq!(Ai::fresh_opening(&story(json!([intro, p1]), Value::Null)), Some(mark));
+        // The first turn is part of what the world is built from (compose::cartographer_start_prompt).
+        let answered = Ai::fresh_opening(&story(json!([intro, p1]), Value::Null));
+        assert_eq!(answered, Some(story::variant("Rain hammers the shutters.\u{1}I sit.")));
+        assert_ne!(answered, Some(mark));
         // Another introduction on screen is another mark.
         let other = json!({ "id": "i", "role": "narrator", "text": "The forest road is empty." });
         assert_ne!(Ai::fresh_opening(&story(json!([other]), Value::Null)), Ai::fresh_opening(&story(json!([intro]), Value::Null)));
@@ -4054,5 +4233,194 @@ mod recall_tests {
             }
         }
         assert!(misses.is_empty(), "{misses:#?}");
+    }
+}
+
+/// A short story with a cast, played through the real engine and every system (the referee,
+/// tracker, performer, archivist and the rest), on whatever model is named. For checking a
+/// model or a change to the narration by hand, never in the normal test run:
+///   WUPI_LAB_EXE=...\llama-server.exe WUPI_LAB_MODEL=...\model.gguf WUPI_LAB_EMBED=...\embed.gguf
+///   cargo test --lib lab_cast_live -- --ignored --nocapture
+/// Its world and caches go to a temporary folder, so no real story or setting is touched.
+#[cfg(test)]
+mod lab_tests {
+    use super::*;
+
+    const INTRO: &str = "Rain hammers the shutters of the Gilded Hound, a cramped harbor tavern that smells of tar and wet wool. Fishermen crowd the long tables, and a fire spits in the hearth.\n\nIn the corner booth, Mira Solis turns a copper coin over her knuckles, watching the door. Across from her, Kaito leans back with his boots on the bench, a half-finished cider at his elbow. By the fire, a broad man in a salt-stained captain's coat sits alone, his eyes on the two of them.";
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore]
+    async fn lab_cast_live() {
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let data = std::env::temp_dir().join(format!("wupi-lab-{}", unix_now()));
+        let paths = Paths::resolve(data.clone(), None, Some((var("WUPI_LAB_EXE").into(), var("WUPI_LAB_MODEL").into(), var("WUPI_LAB_EMBED").into()))).unwrap();
+        // A session log in the temporary folder holds llama.cpp's own output (memory, drafts),
+        // copied out at the end when WUPI_LAB_LOG names where.
+        crate::logs::init(&data);
+        let began = std::time::Instant::now();
+        let ai = Ai::start(paths).unwrap();
+        ai.engine.narrator.ready().await.unwrap();
+        ai.engine.embedder.ready().await.unwrap();
+        println!("\n=== LAB: engine ready in {:.0}s ({:?} format)\n", began.elapsed().as_secs_f32(), format::family());
+
+        let mut story = lab_story();
+        let t = std::time::Instant::now();
+        let fate = prewarm_story(ai.clone(), story.clone()).await.unwrap();
+        println!("=== LAB: story set up in {:.0}s, away {:?}\n", t.elapsed().as_secs_f32(), fate.away);
+        lab_turns(&ai, &mut story).await;
+        {
+            let world = ai.world("lab-cast").unwrap();
+            let w = lock(&world);
+            let p = w.player().unwrap().unwrap();
+            let here = w.entity_location(p).unwrap().unwrap();
+            println!("=== LAB WORLD: the player is at {:?}; here: {:?}", w.location_name(here).unwrap(), w.present_names(here).unwrap());
+        }
+        println!("=== LAB: all done in {:.0}s", began.elapsed().as_secs_f32());
+        ai.engine.stop();
+        std::thread::sleep(Duration::from_millis(500));
+        if let Ok(to) = std::env::var("WUPI_LAB_LOG")
+            && let Some(log) = fs::read_dir(data.join("Logs")).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "log")))
+        {
+            let _ = fs::copy(log, to);
+        }
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    /// Harrowmere with Mira Solis and Kaito, at its introduction.
+    fn lab_story() -> StoryIn {
+        serde_json::from_value(json!({
+            "chatId": "lab-cast",
+            "card": { "kind": "world", "name": "Harrowmere", "description": "Harrowmere is a rain-soaked harbor city of smugglers, guild houses and old debts, ruled in name by a merchant council and in fact by whoever holds the docks. Copper buys a drink, silver buys silence." },
+            "members": [
+                { "name": "Mira Solis", "description": "A sharp-tongued smuggler in her late twenties, quick with a coin trick and quicker with a lie. Loyal to the few she trusts, suspicious of everyone else. Speaks fast and dry." },
+                { "name": "Kaito", "description": "A lanky, easygoing swordsman who drifted in from the east. Jokes when he's nervous, notices more than he lets on, and hates captains on principle." }
+            ],
+            "player": { "name": "Wren", "description": "A young courier with a sealed letter she was told never to open." },
+            "profile": { "pronouns": "she/her", "perspective": "second", "length": "medium" },
+            "history": [{ "id": "intro", "role": "narrator", "text": INTRO }]
+        }))
+        .unwrap()
+    }
+
+    /// The lab's four turns, each followed by its sync.
+    async fn lab_turns(ai: &Arc<Ai>, story: &mut StoryIn) {
+        let turns: [(&str, &[&str]); 4] = [
+            ("I slide into the booth across from them and shake the rain off my hood. \"So. Who's buying the first round?\"", &[]),
+            ("\"What do you two make of the captain by the fire? He hasn't stopped staring.\"", &["Mira Solis", "Kaito"]),
+            ("", &["Kaito"]),
+            ("I get up, walk to the bar and quietly ask the barkeep whether anyone has been asking after a courier.", &[]),
+        ];
+        for (i, (words, cue)) in turns.iter().enumerate() {
+            let pid = format!("p{i}");
+            let mut m: compose::MessageIn = serde_json::from_value(json!({ "id": pid, "role": "player", "text": words })).unwrap();
+            m.cue = cue.iter().map(|s| s.to_string()).collect();
+            story.history.push(m);
+            let told = Arc::new(StdMutex::new(String::new()));
+            let sink = told.clone();
+            let channel = Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Json(j) = body
+                    && let Ok(t) = serde_json::from_str::<String>(&j)
+                {
+                    sink.lock().unwrap().push_str(&t);
+                }
+                Ok(())
+            });
+            let t = std::time::Instant::now();
+            let fate = ai.narrate_job(story, &format!("lab{i}"), Open::Reply, &channel).await.unwrap();
+            let turn_s = t.elapsed().as_secs_f32();
+            let reply = told.lock().unwrap().clone();
+            println!("=== LAB TURN {} (cue {:?}) in {turn_s:.1}s, dead {}\n--- PLAYER: {words}\n--- REPLY:\n{reply}\n", i + 1, cue, fate.dead);
+            story.history.push(serde_json::from_value(json!({ "id": format!("n{i}"), "role": "narrator", "text": reply })).unwrap());
+            let t = std::time::Instant::now();
+            let fate = prewarm_story(ai.clone(), story.clone()).await.unwrap();
+            println!(
+                "=== LAB SYNC {} in {:.1}s: tracked {:?}; away {:?}; others here {:?}\n",
+                i + 1,
+                t.elapsed().as_secs_f32(),
+                fate.changes.as_ref().map(|c| c.lines.clone()).unwrap_or_default(),
+                fate.away,
+                fate.here
+            );
+            // The player reading before the next turn (WUPI_LAB_READ seconds), so the work done
+            // while they read is in the lab too.
+            if let Some(secs) = std::env::var("WUPI_LAB_READ").ok().and_then(|v| v.parse::<u64>().ok()) {
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+            }
+        }
+    }
+
+    /// Runs of four words a reply says twice ("he hasn't stopped staring" ... "he hasn't stopped
+    /// staring"), once each.
+    fn echoes(text: &str) -> Vec<String> {
+        let words: Vec<String> = text.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '’')).filter(|w| !w.is_empty()).map(|w| w.to_lowercase()).collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut out: Vec<String> = Vec::new();
+        for w in words.windows(4) {
+            let k = w.join(" ");
+            if !seen.insert(k.clone()) && !out.contains(&k) {
+                out.push(k);
+            }
+        }
+        out
+    }
+
+    /// The narrator's writing speed and repeated phrasing on whatever model is named, for tuning
+    /// by hand: replies to the lab's first turn on the running model's own sampler, each with its
+    /// speed and drafts kept. WUPI_BENCH_DRY=1 also writes them on each DRY setting tried and
+    /// counts the runs of words each repeats. Engine knobs as for the lab (WUPI_LLAMA_EXTRA,
+    /// WUPI_MTP_DRAFT).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore]
+    async fn lab_speed_live() {
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let data = std::env::temp_dir().join(format!("wupi-lab-speed-{}", unix_now()));
+        let paths = Paths::resolve(data.clone(), None, Some((var("WUPI_LAB_EXE").into(), var("WUPI_LAB_MODEL").into(), var("WUPI_LAB_EMBED").into()))).unwrap();
+        crate::logs::init(&data);
+        let ai = Ai::start(paths).unwrap();
+        ai.engine.narrator.ready().await.unwrap();
+        let mut story = lab_story();
+        story.history.push(serde_json::from_value(json!({ "id": "p0", "role": "player", "text": "I slide into the booth across from them and shake the rain off my hood. \"So. Who's buying the first round?\"" })).unwrap());
+        let prompt = ai.narrator_prompt(&story, Open::Reply, None, &Query::default()).await;
+        let bans = ai.bans().await.clone();
+        let own = local::defaults_for(format::family());
+        let settings: Vec<(&str, f64, u32)> =
+            if std::env::var("WUPI_BENCH_DRY").is_ok() { vec![("dry 0.8 from 4", 0.8, 4), ("dry 1.0 from 3", 1.0, 3), ("dry 1.5 from 4", 1.5, 4)] } else { vec![("dry 0.8 from 4", 0.8, 4)] };
+        let per = if settings.len() > 1 { 8 } else { 4 };
+        for (name, dry, from) in settings {
+            let (mut speeds, mut found, mut drafted, mut kept) = (Vec::new(), Vec::new(), 0u64, 0u64);
+            for i in 0..per {
+                let mut b = profiles::narrator(SLOT_NARRATOR, &prompt, 400, own.temperature as f32, &bans, &own);
+                b["seed"] = json!(7000 + i);
+                b["dry_multiplier"] = json!(dry);
+                b["dry_allowed_length"] = json!(from);
+                let v = llama::completion(&ai.http, &ai.engine.narrator, &b).await.unwrap();
+                let t = &v["timings"];
+                speeds.push(t["predicted_per_second"].as_f64().unwrap_or(0.0));
+                drafted += t["draft_n"].as_u64().unwrap_or(0);
+                kept += t["draft_n_accepted"].as_u64().unwrap_or(0);
+                let text = v["content"].as_str().unwrap_or("").to_string();
+                let e = echoes(&text);
+                if i == 0 {
+                    println!("--- {name}, reply 1:\n{text}\n");
+                }
+                found.extend(e);
+            }
+            // The first reply reads the whole prompt; the speed that matters is the writing.
+            println!(
+                "=== BENCH {name}: writing {:?} t/s (mean {:.1}); drafts kept {kept}/{drafted}; repeated runs in {per} replies: {} {:?}",
+                speeds.iter().map(|s| (s * 10.0).round() / 10.0).collect::<Vec<_>>(),
+                speeds.iter().sum::<f64>() / speeds.len() as f64,
+                found.len(),
+                found
+            );
+        }
+        ai.engine.stop();
+        std::thread::sleep(Duration::from_millis(500));
+        if let Ok(to) = std::env::var("WUPI_LAB_LOG")
+            && let Some(log) = fs::read_dir(data.join("Logs")).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "log")))
+        {
+            let _ = fs::copy(log, to);
+        }
+        let _ = fs::remove_dir_all(&data);
     }
 }

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Card, Codex, PlayerCard } from "@/lib/cards";
 import { onDisk, readAll, writer } from "@/lib/disk";
 
@@ -15,7 +15,10 @@ interface LibraryCtx {
   /** The library couldn't be read: nothing shows and nothing saves until a retry works. */
   failed: boolean;
   retry: () => void;
+  /** The cards to list and pick from: every card but Quick Play's own. */
   cards: Card[];
+  /** Every card, Quick Play's included: for finding a story's card. */
+  allCards: Card[];
   players: PlayerCard[];
   codex: Codex[];
   saveCard: (card: Card) => void;
@@ -123,9 +126,11 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     setPlayers((l) => l.map((p) => ((p.codex ?? []).includes(id) ? { ...p, codex: p.codex.filter((k) => k !== id) } : p)));
   }, []);
 
+  const listed = useMemo(() => cards.filter((c) => !c.quick), [cards]);
+
   return (
     <Ctx.Provider
-      value={{ ready, failed, retry, cards, players, codex, saveCard, deleteCard, savePlayer, deletePlayer, saveCodex, deleteCodex }}
+      value={{ ready, failed, retry, cards: listed, allCards: cards, players, codex, saveCard, deleteCard, savePlayer, deletePlayer, saveCodex, deleteCodex }}
     >
       {children}
     </Ctx.Provider>

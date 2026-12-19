@@ -158,6 +158,11 @@ pub fn call(body: &Value, output: &str, timings: Option<&Value>, ms: u128, strea
     std::eprintln!("{summary}");
     let mut settings = body.clone();
     let prompt = settings.as_object_mut().and_then(|o| o.remove("prompt")).map(|p| p.as_str().map(str::to_string).unwrap_or_else(|| p.to_string())).unwrap_or_default();
+    // The banned token ids are the same thousands of numbers on every call (most of a long
+    // session's log once): how many there are says all a reader needs.
+    if let Some(bans) = settings.get("logit_bias").and_then(Value::as_array).map(Vec::len) {
+        settings["logit_bias"] = Value::String(format!("{bans} tokens banned"));
+    }
     let mut out = format!("[{}] {summary}\n", now());
     out += &format!("  ┌─ call #{n} settings\n{settings}\n");
     if warmup {
@@ -183,7 +188,7 @@ mod tests {
     #[test]
     fn a_session_writes_one_file_with_everything_and_keeps_only_the_newest() {
         let root = std::env::temp_dir().join(format!("wupi-logs-{}", std::process::id()));
-        let logs = root.join("logs");
+        let logs = root.join("Logs");
         fs::create_dir_all(&logs).unwrap();
         for i in 0..KEEP + 3 {
             fs::write(logs.join(format!("2000-01-01 00-00-{i:02}.log")), "old").unwrap();
@@ -192,13 +197,13 @@ mod tests {
         line("[test] hello");
         block("[chat] PLAYER", "I open the door.\nThen I wait.");
         quiet("[narrator server] slot 0 ready");
-        call(&serde_json::json!({ "id_slot": 2, "prompt": "the prompt", "n_predict": 50 }), "the answer", Some(&serde_json::json!({ "prompt_n": 10, "cache_n": 5, "prompt_per_second": 900.0, "predicted_n": 3, "predicted_per_second": 30.0 })), 120, false, None, None);
+        call(&serde_json::json!({ "id_slot": 2, "prompt": "the prompt", "n_predict": 50, "logit_bias": [[11, false], [12, false]] }), "the answer", Some(&serde_json::json!({ "prompt_n": 10, "cache_n": 5, "prompt_per_second": 900.0, "predicted_n": 3, "predicted_per_second": 30.0 })), 120, false, None, None);
         let files: Vec<PathBuf> = fs::read_dir(&logs).unwrap().flatten().map(|e| e.path()).collect();
         assert_eq!(files.len(), KEEP);
         assert!(files.iter().all(|p| p.is_file()));
         let newest = files.iter().max().unwrap();
         let text = fs::read_to_string(newest).unwrap();
-        for want in ["[test] hello", "    Then I wait.", "slot 0 ready", "tracker: read 10 new (5 cached)", "the prompt", "the answer"] {
+        for want in ["[test] hello", "    Then I wait.", "slot 0 ready", "tracker: read 10 new (5 cached)", "the prompt", "the answer", "\"logit_bias\":\"2 tokens banned\""] {
             assert!(text.contains(want), "missing {want}");
         }
         let _ = fs::remove_dir_all(&root);

@@ -21,7 +21,7 @@ export interface NarratorContext {
   profile: Pick<Profile, "pronouns" | "perspective" | "length">;
   /** Which systems run beyond the narrator (Settings > General). */
   systems: Systems;
-  history: { id: string; role: ChatRole; text: string; afterword?: boolean; epilogue?: boolean; finale?: boolean; opening?: boolean; nudge?: string }[];
+  history: { id: string; role: ChatRole; text: string; afterword?: boolean; epilogue?: boolean; finale?: boolean; opening?: boolean; nudge?: string; cue?: string[] }[];
   /** Nudges the player keeps, sent with every turn until cleared. */
   kept?: string[];
   /** The life before this one, for a New Life story. */
@@ -49,6 +49,12 @@ export interface Fate {
   /** What the engine just read from the newest reply, in words, for the change notice. Only on
    *  the sync that read it. */
   changes?: { reply: string; lines: string[] } | null;
+  /** The cast's people the world knows to be elsewhere, or dead: their portraits dim. Only on
+   *  the syncs and turns that read it; left out, the last one stands. */
+  away?: string[];
+  /** The people who matter the player character can see now, besides the cast: their
+   *  portraits join the cast's. Read with `away`. */
+  here?: string[];
 }
 
 /** The change notice's Undo: takes back what the engine read from that reply. Throws when the
@@ -175,6 +181,7 @@ function story(ctx: NarratorContext) {
       finale: !!h.finale,
       opening: !!h.opening,
       nudge: fill(h.nudge ?? ""),
+      cue: (h.cue ?? []).map((n) => n.trim()).filter(Boolean),
     })),
     kept: (ctx.kept ?? []).map((k) => fill(k)),
     legacy: ctx.legacy ? { previousName: ctx.legacy.previousName, epilogue: ctx.legacy.epilogue, elapsed: ctx.legacy.elapsed } : null,
@@ -317,6 +324,12 @@ export async function readNudge(ctx: NarratorContext, text: string): Promise<{ k
 export async function rewritePassage(ctx: NarratorContext, passage: Passage, instructions: string): Promise<string> {
   if (!isTauri()) return passage.selected;
   return invoke<string>("ai_author", { story: story(ctx), passage, instructions });
+}
+
+/** A Quick Play story turned into a card of its own, to play again from the start (designer.rs). */
+export async function storyToCard(ctx: NarratorContext): Promise<import("@/lib/designer").Draft> {
+  if (!isTauri()) throw new Error("The Designer only works inside WUPI.");
+  return invoke("ai_card_from_story", { story: story(ctx) });
 }
 
 /** A story closed on the play screen: the backend stops its jobs and saves its cache. */

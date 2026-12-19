@@ -1,4 +1,5 @@
-import { ArrowRight, LoaderCircle, Play, Sprout, TriangleAlert, UserRound } from "lucide-react";
+import { ArrowRight, LoaderCircle, Play, Sprout, TriangleAlert, UserRound, WandSparkles, Zap } from "lucide-react";
+import { QuickPlay } from "@/components/chat/QuickPlay";
 import type { CSSProperties } from "react";
 import { ArtCard } from "@/components/cards/ArtCard";
 import { playedAs, StoryMeta, useGlances } from "@/components/cards/StoryMeta";
@@ -36,6 +37,7 @@ function greeting() {
 }
 
 function badgeOf(card: Card) {
+  if (card.quick) return "Quick Play";
   return card.kind === "character" && card.cast === "group" ? "Group" : KIND_BY_ID[card.kind].label;
 }
 
@@ -52,7 +54,8 @@ interface StoryProps {
 /** The newest story, the whole width of the page: one click and you're back in it. */
 function ContinueStory({ chat, card, as, at, onPlay }: StoryProps) {
   const kind = KIND_BY_ID[card.kind];
-  const last = chat.messages.at(-1);
+  // The newest words: a turn the player only passed to someone (a cue) has none of its own.
+  const last = [...chat.messages].reverse().find((m) => messageText(m).trim());
   const line = last ? messageText(last) : "";
   return (
     <button
@@ -152,7 +155,8 @@ export function HomePage({ go, play, openCards, demo = false }: HomePageProps) {
   const cards = demo ? DEMO_CARDS : library.cards;
   const players = demo ? [] : library.players;
 
-  const stories = chatsWithCards(chats, cards);
+  // Quick Play stories with the card the Designer wrote for them.
+  const stories = chatsWithCards(chats, demo ? DEMO_CARDS : library.allCards);
   const [newest, ...rest] = stories;
   const others = rest.slice(0, 4);
   const glances = useGlances(demo ? [] : stories.slice(0, 5).map((s) => s.chat.id));
@@ -270,6 +274,17 @@ export function HomePage({ go, play, openCards, demo = false }: HomePageProps) {
                 </div>
               )}
               <div className="flex flex-col gap-3">
+                {/* No card first: the first message says what to play. */}
+                {demo ? (
+                  <button type="button" className="home-new home-quick glass" style={{ "--c": "var(--primary)" } as CSSProperties}>
+                    <span className="home-new-icon">
+                      <Zap className="size-5" strokeWidth={1.9} aria-hidden />
+                    </span>
+                    Quick Play
+                  </button>
+                ) : (
+                  <QuickPlay onStart={play} />
+                )}
                 {CARD_KINDS.map((k) => (
                   <button
                     key={k.id}
@@ -284,6 +299,18 @@ export function HomePage({ go, play, openCards, demo = false }: HomePageProps) {
                     New {k.label}
                   </button>
                 ))}
+                {/* A card designed together with the AI, in a conversation. */}
+                <button
+                  type="button"
+                  className="home-new glass"
+                  style={{ "--c": "var(--pastel-sky)" } as CSSProperties}
+                  onClick={demo ? nothing : () => openCards({ filter: "all", wizard: true })}
+                >
+                  <span className="home-new-icon">
+                    <WandSparkles className="size-5" strokeWidth={1.9} aria-hidden />
+                  </span>
+                  Card Wizard
+                </button>
               </div>
             </div>
           </section>

@@ -70,7 +70,8 @@ export function AssistantChat({ page, playing, go, play, openCards }: AssistantC
   /* The app as WUPI's tools see it, always current. */
   const envRef = useRef<ToolEnv | null>(null);
   envRef.current = {
-    cards: library.cards,
+    // Quick Play's own cards too, so its stories have their card.
+    cards: library.allCards,
     players: library.players,
     codex: library.codex,
     chats,

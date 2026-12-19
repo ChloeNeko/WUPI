@@ -323,7 +323,7 @@ pub fn render(m: &MessageIn, state: &StoryState) -> String {
     if m.role == "player" && m.afterword {
         compose::afterword_turn(&m.text)
     } else if m.role == "player" {
-        compose::player_turn(&m.text, note_text(m, state))
+        compose::cued_turn(&m.text, &m.cue, note_text(m, state))
     } else if m.opening {
         compose::new_life_request() + &compose::model_turn(&m.text)
     } else if m.epilogue && m.finale {
@@ -348,7 +348,7 @@ mod tests {
     #[test]
     fn an_edited_older_turn_keeps_the_note_it_was_resolved_with() {
         use super::{note_key, render, MessageIn, Note, StoryState};
-        let msg = |text: &str| MessageIn { id: "p1".into(), role: "player".into(), text: text.into(), afterword: false, epilogue: false, finale: false, opening: false, nudge: String::new() };
+        let msg = |text: &str| MessageIn { id: "p1".into(), role: "player".into(), text: text.into(), afterword: false, epilogue: false, finale: false, opening: false, nudge: String::new(), cue: Vec::new() };
         let mut state = StoryState::default();
         let said = msg("I buy the bread.");
         state.notes.insert(note_key(&said), Note { text: "<outcome>Wren buys the bread.</outcome>".into(), ..Default::default() });

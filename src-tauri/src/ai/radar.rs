@@ -91,13 +91,13 @@ pub fn line(s: &StoryIn, recent: &[MessageIn], given_lately: bool) -> Option<&'s
     if given_lately {
         return None;
     }
-    // The model's own replies: not the card's introduction, not an epilogue. A Group's are read
-    // without the names its parts open on.
+    // The model's own replies: not the card's introduction, not an epilogue. A Group's, a
+    // World's and a Scenario's are read without the names their parts open on.
     let owned: Vec<String> = recent
         .iter()
         .enumerate()
         .filter(|(i, m)| m.role == "narrator" && !m.epilogue && !m.afterword && !(*i == 0 && !m.opening))
-        .map(|(_, m)| if s.card.cast.as_deref() == Some("group") { super::compose::without_speakers(&m.text) } else { m.text.clone() })
+        .map(|(_, m)| if super::compose::has_cast(s) { super::compose::without_speakers(&m.text) } else { m.text.clone() })
         .filter(|t| !t.trim().is_empty())
         .collect();
     let replies: Vec<&str> = owned.iter().map(String::as_str).collect();
@@ -168,10 +168,10 @@ mod tests {
     }
 
     fn msgs(replies: &[&str]) -> Vec<MessageIn> {
-        let mut out = vec![MessageIn { id: "intro".into(), role: "narrator".into(), text: "Intro? Intro?".into(), afterword: false, epilogue: false, finale: false, opening: false, nudge: String::new() }];
+        let mut out = vec![MessageIn { id: "intro".into(), role: "narrator".into(), text: "Intro? Intro?".into(), afterword: false, epilogue: false, finale: false, opening: false, nudge: String::new(), cue: Vec::new() }];
         for (i, r) in replies.iter().enumerate() {
-            out.push(MessageIn { id: format!("p{i}"), role: "player".into(), text: "I look around.".into(), afterword: false, epilogue: false, finale: false, opening: false, nudge: String::new() });
-            out.push(MessageIn { id: format!("n{i}"), role: "narrator".into(), text: r.to_string(), afterword: false, epilogue: false, finale: false, opening: false, nudge: String::new() });
+            out.push(MessageIn { id: format!("p{i}"), role: "player".into(), text: "I look around.".into(), afterword: false, epilogue: false, finale: false, opening: false, nudge: String::new(), cue: Vec::new() });
+            out.push(MessageIn { id: format!("n{i}"), role: "narrator".into(), text: r.to_string(), afterword: false, epilogue: false, finale: false, opening: false, nudge: String::new(), cue: Vec::new() });
         }
         out
     }

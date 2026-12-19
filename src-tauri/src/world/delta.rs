@@ -779,6 +779,26 @@ impl World {
         self.apply_deltas_as(deltas, narration, false)
     }
 
+    /// The tracker's changes without the ones that would change nothing: learning what the
+    /// player character already knows (everyone and everything in <state> is), and no time
+    /// passing. Each still needs a quote of its own, and a small model quoting the name it
+    /// "learned" ("The Watchman") once had the whole batch refused and asked again three times
+    /// over (friend's logs, Dec 2026).
+    pub fn without_noops(&self, deltas: Vec<Delta>) -> Result<Vec<Delta>> {
+        let mut out = Vec::with_capacity(deltas.len());
+        for d in deltas {
+            let noop = match &d {
+                Delta::Learn { subject, id, .. } => self.noticed(subject, *id)?,
+                Delta::Time { minutes, .. } => *minutes == 0,
+                _ => false,
+            };
+            if !noop {
+                out.push(d);
+            }
+        }
+        Ok(out)
+    }
+
     /// Validates and, if everything passes, applies the whole batch in one transaction under the
     /// current turn. Refusals come back with nothing applied. `directed`: the passage was the
     /// player's word (see validate_as).
@@ -803,13 +823,20 @@ impl World {
                     self.advance(*minutes)?;
                 }
                 Delta::Clock { hour, minute, .. } => {
+                    // The same reading of the hour as validate_as: past by more than half a day
+                    // means tomorrow. Past by less, it names the moment the batch's own time has
+                    // just moved beyond ("time +1m" then "clock 08:00" at 08:00), so the clock
+                    // stays. Rolling over to tomorrow then once made a passage of a minute or
+                    // two last a whole day (friend's logs, Dec 2026: Day 1 08:00 to Day 2 08:00).
                     let now = self.now()?;
                     let today = now - now.rem_euclid(DAY);
                     let mut t = today + hour * 60 + minute;
-                    if t < now {
+                    if t < now && now - t > 12 * 60 {
                         t += DAY;
                     }
-                    self.advance(t - now)?;
+                    if t > now {
+                        self.advance(t - now)?;
+                    }
                 }
                 Delta::Move { who, to, .. } => {
                     if let Some(id) = self.resolve(who)? {
@@ -1017,11 +1044,15 @@ pub(crate) fn label(name: &str) -> String {
 }
 
 /// Words that describe someone rather than name them.
-const NOT_A_NAME: [&str; 52] = [
+const NOT_A_NAME: &[&str] = &[
     "guard", "guards", "pilot", "sailor", "merchant", "stranger", "woman", "man", "boy", "girl", "child", "soldier", "thug", "clerk", "keeper", "innkeeper",
     "priest", "beggar", "thief", "captain", "old", "young", "the", "a", "an", "weary", "burly", "hooded", "local", "fisherman", "fishmonger", "carter",
     "laborer", "deckhand", "watchman", "sergeant", "weathered", "grizzled", "scarred", "nervous", "tall", "short", "stout", "elderly", "drunk", "drunken",
     "masked", "armed", "big", "little", "senior", "junior",
+    // Roles a scene is full of (the portraits beside the message box show only people of name).
+    "dockhand", "patron", "barkeep", "bartender", "barmaid", "cook", "porter", "messenger", "farmer", "hunter", "blacksmith", "smith", "servant", "maid",
+    "healer", "peddler", "vendor", "shopkeeper", "tavernkeeper", "ferryman", "boatman", "mercenary", "sellsword", "bandit", "pirate", "smuggler",
+    "traveler", "traveller", "pilgrim", "monk", "nun", "acolyte", "fisherwoman", "fishwife", "fishermen", "worker", "labourer", "noble", "regular",
 ];
 
 /// A name of someone's own ("Bruna Hallow", "Joss", "Captain Hale"), not a description of them
@@ -1031,8 +1062,15 @@ pub fn personal_name(name: &str) -> bool {
     if words.is_empty() || words.len() > 4 {
         return false;
     }
+    // A role written in two words is still a role: "Dock Hand" once got a portrait (Qwen lab).
+    let joined: String = words.concat().to_lowercase();
+    if NOT_A_NAME.contains(&joined.as_str()) {
+        return false;
+    }
     let capital = |w: &&str| w.chars().next().is_some_and(char::is_uppercase) || ["of", "the", "de", "van", "von", "du"].contains(w);
-    words.iter().all(capital) && words.iter().any(|w| w.chars().next().is_some_and(char::is_uppercase) && !NOT_A_NAME.contains(&w.to_lowercase().as_str()))
+    // "Salt-stained" is a description with a capital; "Anne-Marie" capitalizes every part.
+    let named = |w: &&str| w.split('-').all(|p| p.chars().next().is_some_and(char::is_uppercase)) && !NOT_A_NAME.contains(&w.to_lowercase().as_str());
+    words.iter().all(capital) && words.iter().any(named)
 }
 
 /// Where a passage walked the player character: a spot the world has (with the minutes the
@@ -1456,6 +1494,23 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_naming_the_hour_it_is_never_skips_a_day() {
+        let (w, ..) = setup();
+        w.set_now(8 * 60).unwrap();
+        // A minute passes, then the passage names the hour it began at: still the same morning.
+        let story = "The cold bites at exposed skin. The grey morning light reflects harshly off the snow.";
+        let d = parse(r#"{"changes":[{"op":"time","minutes":1,"quote":"The cold bites at exposed skin"},{"op":"clock","hour":8,"minute":0,"quote":"The grey morning light reflects harshly"}]}"#).unwrap();
+        assert_eq!(w.apply_deltas(&d, story).unwrap().unwrap(), 2);
+        assert_eq!(w.now().unwrap(), 8 * 60 + 1, "a minute, not a day and a minute");
+        // Late at night, an hour after midnight is still tomorrow.
+        w.set_now(23 * 60).unwrap();
+        let late = "The bell tolls one in the morning and the lamps gutter out.";
+        let d = parse(r#"{"changes":[{"op":"clock","hour":1,"minute":0,"quote":"The bell tolls one in the morning"}]}"#).unwrap();
+        assert_eq!(w.apply_deltas(&d, late).unwrap().unwrap(), 1);
+        assert_eq!(w.now().unwrap(), DAY + 60);
+    }
+
+    #[test]
     fn coins_are_money_not_items() {
         assert!(is_money("copper coin"));
         assert!(is_money("a pouch of silver"));
@@ -1794,5 +1849,15 @@ mod tests {
         let r = w.apply_deltas(&[go(Some(hall), None, "You make your way to the weigh house")], text).unwrap();
         assert!(r.is_err());
         assert_eq!(w.entity_location(p).unwrap(), Some(at));
+    }
+
+    #[test]
+    fn a_role_is_never_a_name_however_it_is_written() {
+        for role in ["Dock Hand", "Dockhand", "Bar Keep", "Fisherman", "Weary Guard", "Salt-stained Captain"] {
+            assert!(!personal_name(role), "{role}");
+        }
+        for name in ["Brenn Osk", "Etta Grell", "Captain Hale", "Joss", "Anne-Marie Dubois"] {
+            assert!(personal_name(name), "{name}");
+        }
     }
 }

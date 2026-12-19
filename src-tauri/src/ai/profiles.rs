@@ -3,6 +3,7 @@
 
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A fresh random seed per call, picked here so it can be logged and replayed.
@@ -16,16 +17,33 @@ pub fn seed() -> u32 {
     ((x ^ (x >> 31)) & 0xFFFF_FFFE) as u32
 }
 
-/// The dash and "<" token bans, once read from the vocab, so structured jobs get them too: no
-/// prompt has to ask for them, and neither JSON nor any text field needs those tokens.
-static BANS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+/// The dash and "<" token bans, read from the running model's vocab, so structured jobs get them
+/// too: no prompt has to ask for them, and neither JSON nor any text field needs those tokens.
+/// Replaced whenever the engine starts on a model (ai::Ai::start): token ids belong to one vocab,
+/// and another model's would ban the wrong tokens.
+static BANS: RwLock<Vec<u32>> = RwLock::new(Vec::new());
 
 pub fn set_bans(bans: &[u32]) {
-    let _ = BANS.set(bans.to_vec());
+    *BANS.write().unwrap_or_else(|e| e.into_inner()) = bans.to_vec();
+}
+
+/// The line break and tab tokens, read from the running model's vocab (gguf::layout_token_ids):
+/// structured jobs never get them, so their JSON comes out on one line.
+static LAYOUT: RwLock<Vec<u32>> = RwLock::new(Vec::new());
+
+pub fn set_layout(layout: &[u32]) {
+    *LAYOUT.write().unwrap_or_else(|e| e.into_inner()) = layout.to_vec();
 }
 
 fn bans_json(bans: &[u32]) -> Value {
     Value::Array(bans.iter().map(|&id| json!([id, false])).collect())
+}
+
+/// A structured job's bans: `bans`, then every layout token.
+fn data_bans(bans: &[u32]) -> Vec<u32> {
+    let mut all = bans.to_vec();
+    all.extend(LAYOUT.read().unwrap_or_else(|e| e.into_inner()).iter());
+    all
 }
 
 /// Shared base: caching on, the job pinned to its own slot, stop at the end of the model turn.
@@ -89,19 +107,26 @@ pub fn narrator(slot: u32, prompt: &str, n_predict: u32, temperature: f32, bans:
     b
 }
 
-/// Structured jobs: JSON schema enforced by grammar, no DRY (JSON repeats keys on purpose).
+/// Structured jobs: JSON schema enforced by grammar, no DRY (JSON repeats keys on purpose), and
+/// no presence penalty, Qwen's included (it would push the model off every key it has already
+/// written). Each job keeps its own low temperature; the trimming is the model's own: Gemma 4's
+/// generation config (top_k 64, top_p 0.95), or Qwen 4's for replies without thinking (top_k
+/// 20, top_p 0.8). min_p goes on top, so a small model like E4B, tracking while an online
+/// storyteller narrates, never picks from the long tail of a warmer job (the Cartographer's 0.6).
 pub fn data(slot: u32, prompt: &str, n_predict: u32, temperature: f32, schema: Value) -> Value {
     let mut b = base(slot, prompt, n_predict);
     let o = b.as_object_mut().unwrap();
     o.insert("seed".into(), json!(seed()));
     o.insert("temperature".into(), json!(temperature));
-    o.insert("top_k".into(), json!(64));
-    o.insert("top_p".into(), json!(1.0));
+    let qwen = super::format::qwen();
+    o.insert("top_k".into(), json!(if qwen { 20 } else { 64 }));
+    o.insert("top_p".into(), json!(if qwen { 0.8 } else { 0.95 }));
     o.insert("min_p".into(), json!(0.05));
     o.insert("dry_multiplier".into(), json!(0.0));
     o.insert("json_schema".into(), schema);
-    if let Some(bans) = BANS.get().filter(|b| !b.is_empty()) {
-        o.insert("logit_bias".into(), bans_json(bans));
+    let bans = data_bans(&BANS.read().unwrap_or_else(|e| e.into_inner()));
+    if !bans.is_empty() {
+        o.insert("logit_bias".into(), bans_json(&bans));
     }
     b
 }
@@ -122,11 +147,16 @@ pub fn with_lora(b: &mut Value) {
     }
 }
 
-/// Creative structured output (choices): JSON schema plus the prose bans.
+/// Creative structured output (choices, the WUPI assistant): JSON schema plus the prose bans.
+/// Its temperature was set for Gemma's 1.0, so it's scaled to the running model's own, as
+/// `prose` does: Qwen 4 writes at 0.7 without thinking.
 pub fn data_prose(slot: u32, prompt: &str, n_predict: u32, temperature: f32, schema: Value, bans: &[u32]) -> Value {
+    let own = super::local::defaults_for(super::format::family());
+    let gemma = super::local::defaults_for(super::gguf::Family::Gemma);
+    let temperature = (temperature as f64 * own.temperature / gemma.temperature) as f32;
     let mut b = data(slot, prompt, n_predict, temperature, schema);
     b["min_p"] = json!(0.1);
-    b["logit_bias"] = bans_json(bans);
+    b["logit_bias"] = bans_json(&data_bans(bans));
     b
 }
 

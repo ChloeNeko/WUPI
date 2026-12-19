@@ -48,6 +48,9 @@ export interface Card {
   goal?: string;
   /** The picture behind this card's stories, as a data URL, cropped to 16:9. */
   background?: string | null;
+  /** A Quick Play story's own card: written by the Designer from the player's first message,
+   *  kept out of every list of cards, and gone with its story (or kept for good as a real card). */
+  quick?: boolean;
 
   createdAt: number;
   updatedAt: number;
@@ -106,6 +109,11 @@ export function blankCard(kind: CardKind): Card {
     createdAt: now,
     updatedAt: now,
   };
+}
+
+/** Quick Play's card before its first message: nothing yet, the player's first words write it. */
+export function quickCard(): Card {
+  return { ...blankCard("world"), name: "Quick Play", introductions: [], quick: true };
 }
 
 export function blankPlayer(): PlayerCard {

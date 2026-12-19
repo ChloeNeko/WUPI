@@ -115,19 +115,28 @@ fn confidence(sure: &str) -> i32 {
     }
 }
 
-/// Trims, drops dashes the house style bans, and cuts to `max` characters at a word boundary,
-/// so a cut never leaves half a word behind.
+/// Trims, drops dashes the house style bans, and cuts to `max` characters. Text that reaches
+/// `max` was cut off there (the schema's maxLength stops a long sentence mid-word: Qwen 4 writes
+/// right up to it, "whether he likes what he'."), so it ends on its last whole sentence when
+/// that keeps most of it, else on its last whole word, never half a word or a stray escape.
 pub(super) fn tidy(s: &str, max: usize) -> String {
     let full = s.trim().replace(['\u{2014}', '\u{2013}'], ", ");
-    if full.chars().count() <= max {
+    if full.chars().count() < max {
         return full;
     }
     let cut: String = full.chars().take(max).collect();
+    // Ended right on a sentence: nothing was lost.
+    if full.chars().count() == max && cut.trim_end().ends_with(['.', '!', '?', '"', '\u{201D}']) {
+        return cut.trim().to_string();
+    }
+    if let Some(i) = cut.rfind(['.', '!', '?']).filter(|&i| i >= cut.len() / 2) {
+        return cut[..=i].trim().to_string();
+    }
     let cut = match cut.rfind(' ') {
         Some(i) if i > 0 => &cut[..i],
         _ => cut.as_str(),
     };
-    cut.trim_end_matches([',', ';', ':', ' ']).trim().to_string()
+    cut.trim_end_matches([',', ';', ':', ' ', '\\', '\u{2019}', '\'']).trim().to_string()
 }
 
 fn trust_word(v: i32) -> &'static str {
@@ -353,7 +362,7 @@ pub fn react_schema(ids: &[i64]) -> Value {
         "type": "object",
         "properties": {
             "id": ids_schema(ids), "feels": s(200), "trust": shift(), "affection": shift(), "fear": shift(),
-            "why": s(160), "remember": { "anyOf": [s(160), { "type": "null" }] }, "intent": s(160),
+            "why": s(100), "remember": { "anyOf": [s(160), { "type": "null" }] }, "intent": s(160),
             "learned": { "type": "array", "maxItems": 2, "items": {
                 "type": "object",
                 // Long enough to be a fact, not just a name.
@@ -882,6 +891,21 @@ fn fnv(s: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_note_cut_off_at_its_limit_ends_on_whole_words() {
+        let feels = "Kaito is watching Wren very carefully right now, because the way she's handling it tells him a lot, and he isn't sure whether he likes what he\u{2019}";
+        let t = super::tidy(feels, feels.chars().count());
+        assert_eq!(t, "Kaito is watching Wren very carefully right now, because the way she's handling it tells him a lot, and he isn't sure whether he likes what", "{t}");
+        // A whole sentence wins when it keeps most of the note.
+        let two = "She clocks the captain at once and files it away. Now she wonders about the coin she'll spend";
+        assert_eq!(super::tidy(two, two.chars().count()), "She clocks the captain at once and files it away.");
+        let escaped = "She needs to know whether she's being watched for\\";
+        assert_eq!(super::tidy(escaped, escaped.chars().count()), "She needs to know whether she's being watched");
+        assert_eq!(super::tidy("Short and done.", 200), "Short and done.");
+        assert_eq!(super::tidy("Exactly at the cap.", 19), "Exactly at the cap.");
+    }
+
     use super::*;
     use crate::world::fog::KNOWN;
 

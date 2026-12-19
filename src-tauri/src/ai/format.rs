@@ -56,6 +56,11 @@ const QWEN_MARKERS: [&str; 4] = ["<|im_start|>", "<|im_end|>", "<think>", "</thi
 
 /// A Gemma format prompt in Qwen's format.
 pub fn to_qwen(prompt: &str) -> String {
+    // Qwen 4's template opens every conversation on a system turn of its own saying how hard it
+    // thinks, before any system message (its GGUF's chat_template, read Dec 2026): "off" with an
+    // empty think block, "high" (its default) for the WUPI assistant, the one job that thinks.
+    // A whole prompt starts with BOS; a piece of one (a token count) gets nothing added.
+    let effort = prompt.starts_with(super::compose::BOS).then(|| if prompt.contains("<|think|>") { "high" } else { "off" });
     let mut p = prompt.to_string();
     for m in QWEN_MARKERS {
         if p.contains(m) {
@@ -67,7 +72,11 @@ pub fn to_qwen(prompt: &str) -> String {
             p = p.replace(from, to);
         }
     }
-    p.replace("<|think|>", "")
+    let p = p.replace("<|think|>", "");
+    match effort {
+        Some(e) => format!("<|im_start|>system\nReasoning effort is set to {e}.<|im_end|>\n{p}"),
+        None => p,
+    }
 }
 
 /// Stop strings in Qwen's format. Others (like "</rewrite>") stay as they are.
@@ -114,7 +123,10 @@ mod tests {
     #[test]
     fn a_turn_prompt_becomes_chatml_with_thinking_off() {
         let p = format!("{BOS}{}{}{MODEL_OPEN}", turn("system", "Be a narrator."), turn("user", "I enter."));
-        assert_eq!(to_qwen(&p), "<|im_start|>system\nBe a narrator.<|im_end|>\n<|im_start|>user\nI enter.<|im_end|>\n<|im_start|>assistant\n<think></think>");
+        assert_eq!(
+            to_qwen(&p),
+            "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>system\nBe a narrator.<|im_end|>\n<|im_start|>user\nI enter.<|im_end|>\n<|im_start|>assistant\n<think></think>"
+        );
     }
 
     #[test]
@@ -131,7 +143,7 @@ mod tests {
         let p = "<bos><|turn>system\n<|think|>\nYou are WUPI<turn|>\n<|turn>model\n<|channel>thought\nnew plan\n<channel|>{\"b\":2}<turn|>\n<|turn>model\n<|channel>thought\n";
         assert_eq!(
             to_qwen(p),
-            "<|im_start|>system\nYou are WUPI<|im_end|>\n<|im_start|>assistant\n<think>new plan</think>{\"b\":2}<|im_end|>\n<|im_start|>assistant\n<think>"
+            "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nYou are WUPI<|im_end|>\n<|im_start|>assistant\n<think>new plan</think>{\"b\":2}<|im_end|>\n<|im_start|>assistant\n<think>"
         );
     }
 

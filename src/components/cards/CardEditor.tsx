@@ -4,10 +4,13 @@ import { CodexPicker } from "@/components/cards/CodexPicker";
 import { EditorShell } from "@/components/cards/EditorShell";
 import { ImagePicker } from "@/components/cards/ImagePicker";
 import { Introductions } from "@/components/cards/Introductions";
+import { Assist } from "@/components/common/Assist";
 import { Field, Input, Textarea } from "@/components/common/Field";
 import { Segmented } from "@/components/common/Segmented";
-import { hasCast, KIND_BY_ID, type Card } from "@/lib/cards";
+import { castOf, hasCast, KIND_BY_ID, type Card } from "@/lib/cards";
+import { assistCard, draftOf } from "@/lib/designer";
 import { useEditing, useLibrary } from "@/lib/library";
+import { usePrefs } from "@/lib/prefs";
 import { cn } from "@/lib/utils";
 
 interface CardEditorProps {
@@ -29,6 +32,25 @@ export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
   const title = isNew ? `New ${isGroup ? "Group" : meta.label}` : card.name.trim() || meta.label;
   const soloCharacters = cards.filter((c) => c.kind === "character" && c.cast !== "group" && c.id !== card.id);
   const CharacterIcon = KIND_BY_ID.character.icon;
+
+  /* The Designer's wands: each writes one field from the card as it stands, and can be undone. */
+  const { prefs } = usePrefs();
+  const members = castOf(card, cards).map((c) => ({ name: c.name, description: c.description }));
+  const profile = { pronouns: prefs.pronouns, perspective: prefs.perspective, length: prefs.length };
+  const writeField = (field: "description" | "name" | "goal") => async (instructions: string) => {
+    const before = card[field] ?? "";
+    const text = await assistCard(field, draftOf(card), { members, instructions, profile });
+    if (!text.trim()) throw new Error("nothing came back");
+    patch({ [field]: text } as Partial<Card>);
+    return () => patch({ [field]: before } as Partial<Card>);
+  };
+  const writeIntro = async (instructions: string) => {
+    const before = card.introductions;
+    const text = await assistCard("introduction", draftOf(card), { members, instructions, profile });
+    const kept = before.filter((t) => t.trim());
+    patch({ introductions: [...kept, text] });
+    return () => patch({ introductions: before });
+  };
 
   const save = () => {
     const introductions = card.introductions.map((t) => t.trim()).filter(Boolean);
@@ -90,7 +112,7 @@ export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
     >
       {/* data-tour: what the first-run tour points at (onboarding/Tour.tsx). */}
       <div data-tour="card-name">
-        <Field label="Name" htmlFor="card-name">
+        <Field label="Name" htmlFor="card-name" action={<Assist label="Write Name" color={color} run={writeField("name")} />}>
           <Input id="card-name" value={card.name} maxLength={80} onChange={(e) => patch({ name: e.target.value })} autoFocus={isNew} />
         </Field>
       </div>
@@ -150,19 +172,25 @@ export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
       )}
 
       <div data-tour="card-description">
-        <Field label="Description" htmlFor="card-desc">
+        <Field label="Description" htmlFor="card-desc" action={<Assist label="Write Description" color={color} run={writeField("description")} />}>
           <Textarea id="card-desc" className="min-h-44" value={card.description} onChange={(e) => patch({ description: e.target.value })} />
         </Field>
       </div>
 
       {card.kind === "scenario" && (
-        <Field label="Goal" htmlFor="card-goal">
+        <Field label="Goal" htmlFor="card-goal" action={<Assist label="Write Goal" color={color} run={writeField("goal")} />}>
           <Textarea id="card-goal" className="min-h-24" value={card.goal ?? ""} onChange={(e) => patch({ goal: e.target.value })} />
         </Field>
       )}
 
       <div data-tour="card-introductions">
-        <Introductions id="card-intro" value={card.introductions} onChange={(introductions) => patch({ introductions })} color={color} />
+        <Introductions
+          id="card-intro"
+          value={card.introductions}
+          onChange={(introductions) => patch({ introductions })}
+          color={color}
+          assist={<Assist label="Write Introduction" color={color} run={writeIntro} />}
+        />
       </div>
     </EditorShell>
   );

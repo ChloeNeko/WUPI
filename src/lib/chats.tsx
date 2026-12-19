@@ -30,8 +30,14 @@ export interface ChatMessage {
   afterword?: boolean;
   /** The first message of a New Life. */
   opening?: boolean;
+  /** Quick Play's first message: what the player wants to play. The story's card was written
+   *  from it; it stays on screen but no AI reads it as part of the story. */
+  premise?: boolean;
   /** A player message's nudge: what the player asked of this turn from outside the story. */
   nudge?: string;
+  /** A player message's cue: who they picked to answer it, in that order (the portraits beside
+   *  the message box). A cue with no words is the player passing the moment to them. */
+  cue?: string[];
 }
 
 /** The most nudges kept at once (the backend reads no more than this). */
@@ -115,7 +121,11 @@ function tidy(chat: Chat): Chat {
   for (const m of chat.messages) {
     const shown = messageText(m);
     const versions = m.versions.filter((v) => v.trim());
-    if (!versions.length) continue;
+    if (!versions.length) {
+      // A cue with no words is the player passing the moment to who they picked: it stays.
+      if (m.role === "player" && m.cue?.length) messages.push({ ...m, versions: [""], current: 0 });
+      continue;
+    }
     const current = Math.max(0, versions.indexOf(shown));
     messages.push({ ...m, versions, current: shown.trim() ? current : versions.length - 1 });
   }

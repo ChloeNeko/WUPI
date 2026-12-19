@@ -1108,6 +1108,33 @@ html.reduce-motion *::after {
   object-fit: cover;
   object-position: 50% 20%;
 }
+/* The card's own narration in a story told person by person: its portrait wears its kind's
+   badge (ChatScreen FaceAvatar), so the world speaking is told apart from its people. */
+.chat-av-wrap { position: relative; flex: none; display: grid; }
+.chat-av-badge {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 20px;
+  height: 20px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  color: var(--c);
+  background: oklch(0.2 0.018 295 / 94%);
+  border: 1px solid color-mix(in oklch, var(--c) 42%, transparent);
+  box-shadow: 0 4px 12px -4px oklch(0 0 0 / 75%), 0 0 10px -4px var(--c);
+}
+.chat-av-badge svg { width: 12px; height: 12px; }
+/* Someone with a name but no card: their initial, in their own pastel. */
+.chat-av.is-npc {
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 18px;
+  color: oklch(0.28 0.05 300);
+  background: linear-gradient(145deg, var(--tint), color-mix(in oklch, var(--tint) 62%, var(--c)));
+  box-shadow: inset 0 0 0 1px oklch(1 0 0 / 18%), 0 8px 22px -8px color-mix(in oklch, var(--tint) 60%, transparent);
+}
 .chat-name {
   font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
   font-weight: 600;
@@ -1720,6 +1747,156 @@ html.reduce-motion *::after {
 .chat-send:focus-visible svg { filter: drop-shadow(0 0 8px color-mix(in oklch, var(--primary) 70%, transparent)); }
 .chat-send:active:not(:disabled) { transform: scale(0.9); }
 .chat-send:disabled { opacity: 0.25; cursor: default; }
+
+/* Who answers (components/chat/CastRow): the story's people as small portraits left of the
+   message box, mirroring the nudge on its right. A folded stack until the cursor comes, then
+   fanned out with each name above, the way the hub's icons show theirs. Picked ones wear the
+   accent and their place in the order. */
+.chat-cast {
+  justify-self: end;
+  display: flex;
+  align-items: flex-end;
+  margin: 0 12px 13px 0;
+}
+.chat-cast-face {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  margin-left: -14px;
+  outline: none;
+  border-radius: 14px;
+  transition: margin-left 420ms var(--ease-spring), transform 360ms var(--ease-spring), opacity 220ms var(--ease-out), filter 220ms var(--ease-out);
+}
+.chat-cast-face:first-child { margin-left: 0; }
+.chat-cast:hover .chat-cast-face:not(:first-child),
+.chat-cast:focus-within .chat-cast-face:not(:first-child),
+.chat-cast.is-picking .chat-cast-face:not(:first-child) { margin-left: 8px; }
+.chat-cast-pic {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 16px;
+  color: oklch(0.28 0.05 300);
+  background: linear-gradient(145deg, var(--tint), color-mix(in oklch, var(--tint) 60%, var(--primary)));
+  box-shadow: 0 0 0 2px oklch(0.17 0.015 295), inset 0 0 0 1px oklch(1 0 0 / 18%), 0 12px 26px -14px oklch(0 0 0 / 75%);
+  transition: box-shadow 260ms var(--ease-out);
+}
+.chat-cast-pic img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 20%;
+}
+.chat-cast-face:hover:not(:disabled),
+.chat-cast-face:focus-visible { transform: translateY(-3px) scale(1.14); z-index: 1; }
+.chat-cast-face:hover:not(:disabled) .chat-cast-pic,
+.chat-cast-face:focus-visible .chat-cast-pic {
+  box-shadow: 0 0 0 2px oklch(0.17 0.015 295), inset 0 0 0 1px oklch(1 0 0 / 22%), 0 0 18px -3px var(--tint);
+}
+.chat-cast-face:active:not(:disabled) { transform: scale(0.94); }
+.chat-cast-face.is-picked .chat-cast-pic {
+  box-shadow: 0 0 0 2px var(--primary), inset 0 0 0 1px oklch(1 0 0 / 22%), 0 0 18px -4px var(--primary);
+}
+/* Dimmed but solid, so a folded stack never shows one face through another. */
+.chat-cast-face:disabled { cursor: default; }
+.chat-cast-face:disabled .chat-cast-pic { filter: grayscale(0.85) brightness(0.42); }
+.chat-cast-name {
+  position: absolute;
+  bottom: calc(100% + 9px);
+  left: 50%;
+  transform: translate(-50%, 4px);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 10.5px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--foreground);
+  text-shadow: 0 1px 6px oklch(0 0 0 / 80%);
+  transition: opacity 200ms var(--ease-out), transform 300ms var(--ease-spring);
+}
+.chat-cast-face:hover:not(:disabled) .chat-cast-name,
+.chat-cast-face:focus-visible .chat-cast-name { opacity: 1; transform: translate(-50%, 0); }
+.chat-cast-order {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
+  font-weight: 700;
+  font-size: 11px;
+  color: oklch(0.2 0.03 330);
+  background: var(--primary);
+  box-shadow: 0 0 0 2px oklch(0.17 0.015 295), 0 0 12px -2px var(--primary);
+  animation: chat-cast-pop 360ms var(--ease-spring);
+}
+@keyframes chat-cast-pop {
+  from { transform: scale(0.4); opacity: 0; }
+}
+
+/* Who a cued turn went to: under the player's words, or on its own when they passed the moment. */
+.chat-cue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
+  font-weight: 500;
+  font-size: 12.5px;
+  line-height: 1.2;
+  letter-spacing: 0.03em;
+  color: var(--muted-foreground);
+}
+.chat-cue-who { display: inline-flex; align-items: center; gap: 6px; }
+.chat-cue-then {
+  width: 6px;
+  height: 6px;
+  margin: 0 5px 0 1px;
+  border-top: 1.6px solid currentColor;
+  border-right: 1.6px solid currentColor;
+  transform: rotate(45deg);
+  opacity: 0.55;
+}
+.chat-cue-pic {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  overflow: hidden;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  font-weight: 600;
+  font-size: 11px;
+  color: oklch(0.28 0.05 300);
+  background: linear-gradient(145deg, var(--tint), color-mix(in oklch, var(--tint) 60%, var(--primary)));
+  box-shadow: inset 0 0 0 1px oklch(1 0 0 / 18%);
+}
+.chat-cue-pic img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 20%; }
+.chat-cue.is-under {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid color-mix(in oklch, var(--primary) 18%, transparent);
+}
+.chat-passed { align-items: center; }
+.chat-passed .chat-cue {
+  padding: 6px 12px 6px 7px;
+  border-radius: 14px;
+  background: color-mix(in oklch, var(--primary) 9%, transparent);
+  border: 1px solid color-mix(in oklch, var(--primary) 18%, transparent);
+}
 
 /* Nudges: a word to the story from outside it, beside the message box */
 .chat-nudge { position: relative; justify-self: start; margin: 0 0 12px 12px; }
@@ -2623,3 +2800,258 @@ body.touring .paw-button,
 body.touring .cat-button {
   animation: tour-pop 760ms var(--ease-spring) both;
 }
+
+
+/* The Designer's wand beside a field (components/common/Assist): optional instructions, then
+   the AI writes the field. Undo sits beside it for a while after. */
+.assist {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.assist-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  color: var(--muted-foreground);
+  outline: none;
+  transition: color 200ms var(--ease-out), background-color 200ms var(--ease-out), transform 340ms var(--ease-spring), filter 220ms;
+}
+.assist-btn svg { width: 16px; height: 16px; }
+.assist-btn:hover:not(:disabled),
+.assist-btn:focus-visible,
+.assist-btn[data-open="true"] {
+  color: var(--c);
+  background: oklch(1 0 0 / 6%);
+  transform: scale(1.1) rotate(-8deg);
+  filter: drop-shadow(0 0 6px color-mix(in oklch, var(--c) 55%, transparent));
+}
+.assist-btn:active:not(:disabled) { transform: scale(0.9); }
+.assist-btn:disabled { opacity: 0.3; pointer-events: none; }
+.assist-btn.is-busy { color: var(--c); animation: chat-wiggle 900ms ease-in-out infinite; }
+.assist-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  z-index: 60;
+  width: 340px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 6px 6px 16px;
+  border-radius: 18px;
+  background: linear-gradient(180deg, oklch(0.255 0.022 295), oklch(0.2 0.017 295));
+  border: 1px solid var(--border-strong);
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 8%), 0 18px 44px -14px oklch(0 0 0 / 75%);
+  animation: assist-in 380ms var(--ease-spring) backwards;
+}
+.assist-pop.is-right { right: 0; transform-origin: top right; }
+.assist-pop.is-left { left: 0; transform-origin: top left; }
+.assist-pop .chat-rw-go { color: var(--c); }
+@keyframes assist-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.94); }
+}
+
+/* Home: Quick Play leads the ways to begin, a little brighter than the rest. */
+.home-quick {
+  border-color: color-mix(in oklch, var(--c) 26%, transparent);
+  background: linear-gradient(120deg, color-mix(in oklch, var(--c) 10%, transparent), transparent 70%), var(--card);
+}
+
+/* Quick Play's Save as Card, beside the background button. */
+.chat-keep { right: 70px; }
+.chat-keep .chat-scene-btn:disabled { pointer-events: none; }
+.chat-keep .chat-scene-btn[data-open="true"] { opacity: 1; color: var(--c); }
+.chat-kept {
+  position: fixed;
+  top: 72px;
+  right: 24px;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 16px;
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+  animation: chat-notice-in 420ms var(--ease-spring) backwards;
+}
+.chat-kept svg { width: 16px; height: 16px; color: var(--c); }
+/* The premise reads as what was asked for, not a move in the story. */
+.chat-player.is-premise .chat-pb {
+  background: linear-gradient(180deg, oklch(1 0 0 / 6%), oklch(1 0 0 / 3%));
+  border-style: dashed;
+  border-color: color-mix(in oklch, var(--primary) 30%, transparent);
+}
+
+/* The Card Wizard (components/cards/CardWizard): the talk on the left, the card on the right. */
+.wiz-talk {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 13rem);
+  min-height: 26rem;
+  border-radius: 2rem;
+  overflow: hidden;
+}
+.wiz-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 26px 24px 12px;
+}
+.wiz-msg { animation: chat-notice-in 420ms var(--ease-spring) backwards; }
+.wiz-msg.is-user {
+  align-self: flex-end;
+  max-width: 82%;
+  padding: 12px 17px;
+  border-radius: 22px 22px 8px 22px;
+  font-size: 15px;
+  line-height: 1.62;
+  white-space: pre-wrap;
+  background: linear-gradient(180deg, color-mix(in oklch, var(--primary) 19%, transparent), color-mix(in oklch, var(--primary) 12%, transparent));
+  border: 1px solid color-mix(in oklch, var(--primary) 22%, transparent);
+}
+.wiz-msg.is-wizard {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  max-width: 92%;
+  font-size: 15.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  color: color-mix(in oklch, var(--foreground) 92%, transparent);
+}
+.wiz-msg.is-wizard p { padding-top: 6px; }
+.wiz-av {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 13px;
+  color: var(--c);
+  background: color-mix(in oklch, var(--c) 13%, transparent);
+  border: 1px solid color-mix(in oklch, var(--c) 28%, transparent);
+}
+.wiz-av svg { width: 18px; height: 18px; }
+.wiz-dots { display: inline-flex; gap: 6px; padding: 16px 2px; }
+.wiz-dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--c);
+  animation: chat-dot 1.15s var(--ease-out) infinite;
+}
+.wiz-dots i:nth-child(2) { animation-delay: 0.16s; }
+.wiz-dots i:nth-child(3) { animation-delay: 0.32s; }
+.wiz-fail {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px 10px 16px;
+  border-radius: 16px;
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--destructive);
+  background: color-mix(in oklch, var(--destructive) 10%, transparent);
+  border: 1px solid color-mix(in oklch, var(--destructive) 24%, transparent);
+}
+.wiz-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 10px 14px 14px;
+  padding: 8px 8px 8px 18px;
+  border-radius: 22px;
+  background: oklch(1 0 0 / 4%);
+  border: 1px solid var(--border);
+  transition: border-color 200ms var(--ease-out);
+}
+.wiz-row:focus-within { border-color: color-mix(in oklch, var(--c) 45%, transparent); }
+.wiz-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 10rem;
+  field-sizing: content;
+  resize: none;
+  padding: 9px 0;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 15px;
+  line-height: 1.55;
+  outline: none;
+}
+.wiz-input::placeholder { color: var(--faint); }
+.wiz-send { --primary: var(--c); }
+.wiz-card {
+  position: sticky;
+  top: 1.5rem;
+  max-height: calc(100vh - 13rem);
+  overflow-y: auto;
+  border-radius: 2rem;
+  padding: 26px 28px 28px;
+}
+.wiz-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--c);
+}
+.wiz-name {
+  margin: 6px 0 18px;
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
+  font-size: 1.9rem;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: 0.02em;
+}
+.wiz-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--faint);
+}
+.wiz-sections { display: flex; flex-direction: column; gap: 16px; }
+.wiz-section h3 {
+  margin-bottom: 4px;
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--c);
+}
+.wiz-text {
+  font-size: 14.5px;
+  line-height: 1.66;
+  white-space: pre-wrap;
+  color: color-mix(in oklch, var(--foreground) 84%, transparent);
+}
+.wiz-step {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  outline: none;
+  transition: color 200ms, background-color 200ms, transform 300ms var(--ease-spring);
+}
+.wiz-step svg { width: 15px; height: 15px; }
+.wiz-step:hover,
+.wiz-step:focus-visible { color: var(--foreground); background: oklch(1 0 0 / 6%); }
+.wiz-step:active { transform: scale(0.88); }
+.wiz-count { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }

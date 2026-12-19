@@ -41,12 +41,13 @@ export function SavesPage({ onPlay }: { onPlay: (chatId: string) => void }) {
   const nav = NAV_BY_ID.saves;
   const [kind, setKind] = useState<"all" | CardKind>("all");
   const { ready, chats, deleteChat, saveChat } = useChats();
-  const { cards, players, saveCard } = useLibrary();
+  const { cards, allCards, players, saveCard } = useLibrary();
   // Cards made by imports in this batch, so two chats with the same character share one.
   const madeCards = useRef<Card[]>([]);
-  const saves = chatsWithCards(chats, cards).filter((s) => kind === "all" || s.card.kind === kind);
+  // Quick Play stories show with the card the Designer wrote for them.
+  const saves = chatsWithCards(chats, allCards).filter((s) => kind === "all" || s.card.kind === kind);
   // Stories whose card was deleted: they can't be played anymore, but they still take up space.
-  const orphans = orphanedChats(chats, cards);
+  const orphans = orphanedChats(chats, allCards);
   const [ask, setAsk] = useState<string | null>(null);
   const { prefs } = usePrefs();
   // Several saves of one card look the same by their art: who each is played as, and when and
@@ -110,7 +111,7 @@ export function SavesPage({ onPlay }: { onPlay: (chatId: string) => void }) {
                     image={card.image}
                     icon={k.icon}
                     color={k.color}
-                    badge={card.kind === "character" && card.cast === "group" ? "Group" : k.label}
+                    badge={card.quick ? "Quick Play" : card.kind === "character" && card.cast === "group" ? "Group" : k.label}
                     caption={
                       <>
                         <span className="flex items-center gap-1.5 text-[13px] text-muted-foreground">

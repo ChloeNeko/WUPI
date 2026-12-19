@@ -2,6 +2,7 @@ import { Search, SearchX } from "lucide-react";
 import { useMemo, useState } from "react";
 import { ArtCard } from "@/components/cards/ArtCard";
 import { CardEditor } from "@/components/cards/CardEditor";
+import { CardWizard } from "@/components/cards/CardWizard";
 import { PlayButton } from "@/components/chat/PlayButton";
 import { NewCardMenu } from "@/components/cards/NewCardMenu";
 import { Input } from "@/components/common/Field";
@@ -18,7 +19,7 @@ export type CardsFilter = "all" | CardKind;
 type CastFilter = "all" | "solo" | "group";
 
 /** What the Cards page should open straight into, if anything. */
-export type CardsIntent = { filter: CardsFilter; create?: CardKind; editId?: string };
+export type CardsIntent = { filter: CardsFilter; create?: CardKind; editId?: string; wizard?: boolean };
 
 /** `demo` (the tour) shows example cards (lib/demo) in place of the player's own, none of them live. */
 export function CardsPage({ intent, onPlay, demo = false }: { intent: CardsIntent; onPlay: (chatId: string) => void; demo?: boolean }) {
@@ -33,6 +34,9 @@ export function CardsPage({ intent, onPlay, demo = false }: { intent: CardsInten
   const [editing, setEditing] = useState<{ card: Card; isNew: boolean } | null>(() =>
     intent.create ? { card: blankCard(intent.create), isNew: true } : null,
   );
+
+  /** The Card Wizard: a card designed in a conversation, then finished in the editor. */
+  const [wizard, setWizard] = useState(!!intent.wizard && !demo);
 
   // Opening an existing card from elsewhere waits for the library to load.
   const [pendingEdit, setPendingEdit] = useState(intent.editId);
@@ -54,6 +58,17 @@ export function CardsPage({ intent, onPlay, demo = false }: { intent: CardsInten
 
   if (editing) {
     return <CardEditor initial={editing.card} isNew={editing.isNew} onClose={() => setEditing(null)} />;
+  }
+  if (wizard) {
+    return (
+      <CardWizard
+        onClose={() => setWizard(false)}
+        onDone={(card) => {
+          setWizard(false);
+          setEditing({ card, isNew: true });
+        }}
+      />
+    );
   }
 
   const kindMeta = filter === "all" ? null : KIND_BY_ID[filter];
@@ -88,7 +103,7 @@ export function CardsPage({ intent, onPlay, demo = false }: { intent: CardsInten
                   return made.cards.length;
                 }}
               />
-              {showHeaderPlus && <NewCardMenu onPick={create} />}
+              {showHeaderPlus && <NewCardMenu onPick={create} onWizard={demo ? undefined : () => setWizard(true)} />}
             </>
           ) : undefined
         }
@@ -130,7 +145,13 @@ export function CardsPage({ intent, onPlay, demo = false }: { intent: CardsInten
           />
           {!searching && (
             <div className="mt-7 flex justify-center">
-              <NewCardMenu onPick={create} kind={filter === "all" ? undefined : filter} align="center" size={56} />
+              <NewCardMenu
+                onPick={create}
+                onWizard={demo ? undefined : () => setWizard(true)}
+                kind={filter === "all" ? undefined : filter}
+                align="center"
+                size={56}
+              />
             </div>
           )}
         </>

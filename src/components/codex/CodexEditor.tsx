@@ -1,6 +1,8 @@
 import { Plus, Trash2 } from "lucide-react";
 import { EditorShell } from "@/components/cards/EditorShell";
+import { Assist } from "@/components/common/Assist";
 import { Field, Input, Textarea } from "@/components/common/Field";
+import { assistEntries, assistEntry } from "@/lib/designer";
 import { SectionTitle } from "@/components/common/Page";
 import { TagInput } from "@/components/common/TagInput";
 import { blankEntry, CODEX_META, type Codex, type CodexEntry } from "@/lib/cards";
@@ -13,7 +15,7 @@ interface CodexEditorProps {
 }
 
 export function CodexEditor({ initial, isNew, onClose }: CodexEditorProps) {
-  const { codex: all, saveCodex, deleteCodex } = useLibrary();
+  const { codex: all, cards, players, saveCodex, deleteCodex } = useLibrary();
   const [editing, patch] = useEditing(initial, isNew, all, onClose);
   const codex = editing ?? initial;
   const { icon, color } = CODEX_META;
@@ -22,6 +24,29 @@ export function CodexEditor({ initial, isNew, onClose }: CodexEditorProps) {
     patch((c) => ({ entries: c.entries.map((e) => (e.id === id ? { ...e, ...p } : e)) }));
   const removeEntry = (id: string) => patch((c) => ({ entries: c.entries.filter((e) => e.id !== id) }));
   const addEntry = () => patch((c) => ({ entries: [...c.entries, blankEntry()] }));
+
+  /* The Designer's wands: one entry written whole, or new entries the Codex is missing. The lore
+     fits the cards and Player Cards it's attached to. */
+  const attached = [
+    ...cards.filter((c) => c.codex.includes(codex.id)).map((c) => ({ kind: c.kind, name: c.name })),
+    ...players.filter((p) => (p.codex ?? []).includes(codex.id)).map((p) => ({ kind: "player", name: p.name })),
+  ];
+  const writeEntry = (id: string) => async (instructions: string) => {
+    const before = codex.entries.find((e) => e.id === id);
+    if (!before) return;
+    const out = await assistEntry(codex.name, codex.entries, id, attached, instructions);
+    const keywords = [...before.keywords, ...out.keywords.filter((k) => !before.keywords.some((b) => b.toLowerCase() === k.toLowerCase()))];
+    patchEntry(id, { description: out.description || before.description, keywords });
+    return () => patchEntry(id, { description: before.description, keywords: before.keywords });
+  };
+  const writeEntries = async (instructions: string) => {
+    const made = (await assistEntries(codex.name, codex.entries, attached, instructions)).map((e) => ({ ...blankEntry(), ...e }));
+    if (!made.length) throw new Error("no new entries came back");
+    const ids = new Set(made.map((e) => e.id));
+    // A lone empty entry (a new Codex's) gives way to them.
+    patch((c) => ({ entries: [...c.entries.filter((e) => e.keywords.length || e.description.trim()), ...made] }));
+    return () => patch((c) => ({ entries: c.entries.filter((e) => !ids.has(e.id)) }));
+  };
 
   const save = () => {
     const entries = codex.entries.filter((e) => e.keywords.length > 0 || e.description.trim());
@@ -58,7 +83,7 @@ export function CodexEditor({ initial, isNew, onClose }: CodexEditorProps) {
         </Field>
       </div>
 
-      <SectionTitle>Entries</SectionTitle>
+      <SectionTitle action={<Assist label="Write New Entries" color={color} run={writeEntries} />}>Entries</SectionTitle>
       <div className="flex flex-col gap-4">
         {codex.entries.map((entry) => (
           <div key={entry.id} className="glass relative flex flex-col gap-5 rounded-[2rem] p-7">
@@ -80,7 +105,11 @@ export function CodexEditor({ initial, isNew, onClose }: CodexEditorProps) {
                 />
               </div>
             </Field>
-            <Field label="Description" htmlFor={`desc-${entry.id}`}>
+            <Field
+              label="Description"
+              htmlFor={`desc-${entry.id}`}
+              action={<Assist label="Write Entry" color={color} align="right" run={writeEntry(entry.id)} />}
+            >
               <Textarea
                 id={`desc-${entry.id}`}
                 className="min-h-28"

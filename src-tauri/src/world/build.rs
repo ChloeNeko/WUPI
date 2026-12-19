@@ -59,6 +59,40 @@ pub fn taken_names(cast: &[CastIn], existing: &[String]) -> Vec<String> {
     out
 }
 
+/// A built place's summary as the Cartographer wrote it, without what it copied of its <place>
+/// brief beyond the place itself: the wider place's line ("Part of Moscow (settlement): ...")
+/// and the list of where it connects. Copied, they filled most of the 400 characters a summary
+/// may have and cut it off mid sentence (friend's logs, Dec 2026).
+fn own_summary(written: &str, parent: Option<&str>) -> String {
+    let mut cut = written.len();
+    let mut marks = vec!["Already connected to:".to_string()];
+    if let Some(p) = parent.map(str::trim).filter(|p| !p.is_empty()) {
+        marks.push(format!("Part of {p} ("));
+    }
+    for m in &marks {
+        if let Some(i) = written.find(m.as_str()) {
+            cut = cut.min(i);
+        }
+    }
+    written[..cut].trim().to_string()
+}
+
+/// The names people in the world already go by, newest first and at most `limit`, for the
+/// Cartographer's <names_taken>: told none, it named the people of three streets built side by
+/// side after the same two people already standing in the square (friend's logs, Dec 2026).
+pub fn names_taken(existing: &[String], limit: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in existing.iter().rev().map(|n| n.trim()).filter(|n| super::delta::personal_name(n)) {
+        if out.len() == limit {
+            break;
+        }
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(n)) {
+            out.push(n.to_string());
+        }
+    }
+    out
+}
+
 /// After the retry, anyone whose first name still clashes is known by what they are.
 pub fn unname_taken(people: &mut [CastIn], existing: &[String]) {
     for i in clashes(people, existing) {
@@ -1505,9 +1539,14 @@ impl World {
         }
         let tx = self.tx()?;
         let summary: String = self.db.query_row("SELECT summary FROM locations WHERE id = ?1", params![loc], |r| r.get(0)).map_err(err)?;
-        let summary = if b.place.summary.trim().is_empty() { summary } else { b.place.summary.clone() };
-        self.set_place(loc, &summary, pick(&["bright", "dim", "dark"], &b.place.light, "dim"))?;
         let parent: Option<i64> = self.db.query_row("SELECT parent_id FROM locations WHERE id = ?1", params![loc], |r| r.get(0)).map_err(err)?;
+        let parent_name = match parent {
+            Some(p) => Some(self.location_name(p)?),
+            None => None,
+        };
+        let written = own_summary(&b.place.summary, parent_name.as_deref());
+        let summary = if written.is_empty() { summary } else { written };
+        self.set_place(loc, &summary, pick(&["bright", "dim", "dark"], &b.place.light, "dim"))?;
         let danger = self.danger_of(loc)?;
         let mut names: Vec<String> = self.neighbors(loc)?.iter().map(|(_, n)| simplify(n)).collect();
         names.push(simplify(&self.location_name(loc)?));
@@ -1979,6 +2018,24 @@ fn describe_span(minutes: i64, nights: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taken_names_are_the_newest_personal_names_once_each() {
+        let existing: Vec<String> = ["Dmitri Volkov", "a nervous clerk", "Yelena Petrova", "YELENA PETROVA", "Boris"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(names_taken(&existing, 10), vec!["Boris".to_string(), "YELENA PETROVA".to_string(), "Dmitri Volkov".to_string()]);
+        assert_eq!(names_taken(&existing, 1), vec!["Boris".to_string()]);
+    }
+
+    #[test]
+    fn a_built_summary_keeps_only_the_place_itself() {
+        let copied = "The main artery leading north, lined with grand buildings. Part of Moscow (settlement): Moscow, the sprawling capital of the USSR, is a city of stark";
+        assert_eq!(own_summary(copied, Some("Moscow")), "The main artery leading north, lined with grand buildings.");
+        assert_eq!(own_summary("A quiet yard. Already connected to: Red Square", None), "A quiet yard.");
+        // Nothing of its own left: the caller keeps the summary the place had.
+        assert_eq!(own_summary("Part of Moscow (settlement): the capital.", Some("Moscow")), "");
+        // "Part of" in its own words is the place's own.
+        assert_eq!(own_summary("Part of the old wall still stands here.", Some("Moscow")), "Part of the old wall still stands here.");
+    }
 
     fn start() -> StartIn {
         serde_json::from_value(json!({

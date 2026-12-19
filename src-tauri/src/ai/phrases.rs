@@ -361,7 +361,7 @@ mod tests {
     use super::*;
 
     fn msg(id: &str, role: &str, text: &str) -> MessageIn {
-        MessageIn { id: id.into(), role: role.into(), text: text.into(), afterword: false, epilogue: false, finale: false, opening: false, nudge: String::new() }
+        MessageIn { id: id.into(), role: role.into(), text: text.into(), afterword: false, epilogue: false, finale: false, opening: false, nudge: String::new(), cue: Vec::new() }
     }
 
     const SLOP: &str = "A shiver runs down your spine as the old door groans open.";

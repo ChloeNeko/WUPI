@@ -1,18 +1,23 @@
 import { useState, type ReactNode } from "react";
+import { Assist } from "@/components/common/Assist";
 import { Chips } from "@/components/common/Chips";
+import { assistPerson } from "@/lib/designer";
 import { Input, Textarea, Toggle } from "@/components/common/Field";
 import { Segmented } from "@/components/common/Segmented";
 import { Divider } from "@/components/settings/parts";
 import { Row, SystemsForm } from "@/components/settings/SystemsForm";
 import { PRONOUNS, RESPONSE_LENGTHS, usePrefs } from "@/lib/prefs";
 
-/** One question: label on top, answer below, divider between. */
-function Question({ label, htmlFor, children }: { label: string; htmlFor?: string; children: ReactNode }) {
+/** One question: label on top (with the Designer's wand at its end, if any), answer below, divider between. */
+function Question({ label, htmlFor, action, children }: { label: string; htmlFor?: string; action?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-3 border-b border-[var(--border)] py-5 last:border-b-0">
-      <label htmlFor={htmlFor} className="font-display text-[15px] font-semibold tracking-wide">
-        {label}
-      </label>
+      <div className="flex items-center gap-2">
+        <label htmlFor={htmlFor} className="flex-1 font-display text-[15px] font-semibold tracking-wide">
+          {label}
+        </label>
+        {action}
+      </div>
       {children}
     </div>
   );
@@ -59,7 +64,22 @@ export function ProfileForm({ color }: { color: string }) {
       </Question>
 
       {/* How the WUPI assistant knows the user, in its chat. */}
-      <Question label="Description" htmlFor="profile-description">
+      <Question
+        label="Description"
+        htmlFor="profile-description"
+        action={
+          <Assist
+            label="Tidy Description"
+            color={color}
+            run={async (instructions) => {
+              const before = prefs.description;
+              const text = await assistPerson("profile", prefs.callName, prefs.description, instructions);
+              setPrefs({ description: text.slice(0, 4000) });
+              return () => setPrefs({ description: before });
+            }}
+          />
+        }
+      >
         <Textarea
           id="profile-description"
           value={prefs.description}

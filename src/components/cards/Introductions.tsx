@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, Plus, Trash2 } from "lucide-react";
-import { useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Textarea } from "@/components/common/Field";
 import { cn } from "@/lib/utils";
 
@@ -8,6 +8,8 @@ interface IntroductionsProps {
   value: string[];
   onChange: (intros: string[]) => void;
   color: string;
+  /** Beside the plus: the Designer's wand, which adds an introduction it wrote. */
+  assist?: ReactNode;
 }
 
 const ICON_BTN =
@@ -17,9 +19,15 @@ const ICON_BTN =
  * Several openings for one card, one shown at a time.
  * The label row holds the switcher: arrows and dots to move between them, plus to add, trash to remove.
  */
-export function Introductions({ id, value, onChange, color }: IntroductionsProps) {
+export function Introductions({ id, value, onChange, color, assist }: IntroductionsProps) {
   const list = value.length > 0 ? value : [""];
   const [index, setIndex] = useState(0);
+  // One added from outside (the wand) is shown at once.
+  const count = useRef(list.length);
+  useEffect(() => {
+    if (list.length > count.current) setIndex(list.length - 1);
+    count.current = list.length;
+  }, [list.length]);
   const current = Math.min(index, list.length - 1);
   const many = list.length > 1;
 
@@ -72,6 +80,7 @@ export function Introductions({ id, value, onChange, color }: IntroductionsProps
             </button>
           </>
         )}
+        {assist}
         <button type="button" aria-label="Add Introduction" className={cn(ICON_BTN, "hover:text-[var(--c)]")} onClick={add}>
           <Plus className="size-[18px]" strokeWidth={2.6} />
         </button>

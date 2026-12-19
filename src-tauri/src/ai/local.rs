@@ -106,6 +106,9 @@ impl LocalConfig {
 struct Local {
     file: PathBuf,
     config: RwLock<LocalConfig>,
+    /// Whether these settings were ever saved. Until they are, the sampler is the running model's
+    /// own: with no local.json, Qwen 4 once narrated on Gemma's (hotter, no presence penalty).
+    saved: std::sync::atomic::AtomicBool,
 }
 
 static LOCAL: OnceLock<Local> = OnceLock::new();
@@ -113,12 +116,19 @@ static LOCAL: OnceLock<Local> = OnceLock::new();
 /// Loads the saved settings, once (later calls, from an engine restart, keep what's loaded).
 pub fn init(data: &Path) {
     let file = data.join("Settings").join("local.json");
-    let saved: LocalConfig = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    let _ = LOCAL.set(Local { file, config: RwLock::new(saved.checked()) });
+    let saved: Option<LocalConfig> = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok());
+    let was = saved.is_some();
+    let _ = LOCAL.set(Local { file, config: RwLock::new(saved.unwrap_or_default().checked()), saved: std::sync::atomic::AtomicBool::new(was) });
 }
 
 pub fn config() -> LocalConfig {
-    LOCAL.get().and_then(|l| l.config.read().ok().map(|c| c.clone())).unwrap_or_default()
+    let Some(l) = LOCAL.get() else { return defaults_for(super::format::family()) };
+    let c = l.config.read().map(|c| c.clone()).unwrap_or_default();
+    if l.saved.load(std::sync::atomic::Ordering::SeqCst) {
+        c
+    } else {
+        LocalConfig { banned_words: c.banned_words, ..defaults_for(super::format::family()) }
+    }
 }
 
 pub fn set_config(c: LocalConfig) -> Result<(), String> {
@@ -140,6 +150,7 @@ pub fn set_config(c: LocalConfig) -> Result<(), String> {
     if let Ok(mut cur) = l.config.write() {
         *cur = c;
     }
+    l.saved.store(true, std::sync::atomic::Ordering::SeqCst);
     super::story::write_atomic(&l.file, &text).map_err(|e| e.to_string())
 }
 

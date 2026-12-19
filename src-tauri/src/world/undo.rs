@@ -154,6 +154,14 @@ pub struct Fate {
     /// sync that tracked it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<TrackedChanges>,
+    /// The cast's people known to be elsewhere or dead (World::away_of), for the portraits
+    /// beside the message box. Only on the syncs and turns that read it (Ai::with_away).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub away: Option<Vec<String>>,
+    /// The people who matter that the player character can see now, besides the cast
+    /// (World::people_here): their portraits join the cast's. Read with `away`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub here: Option<Vec<String>>,
 }
 
 /// What the tracker changed after one reply, in the player's words (delta::notice_lines).
@@ -212,7 +220,7 @@ impl World {
             .map_err(err)?;
         let ending = self.meta("ending")?.and_then(|j| serde_json::from_str(&j).ok());
         let sky = format!("{:?}", super::clock::part(self.now()?)).to_lowercase();
-        Ok(Fate { dead: death_turn.is_some(), death_turn, checkpoint, ending, sky, changes: None })
+        Ok(Fate { dead: death_turn.is_some(), death_turn, checkpoint, ending, sky, changes: None, away: None, here: None })
     }
 
     /// Empties the world so story setup can build it again from a different opening. Only for a

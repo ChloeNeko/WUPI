@@ -26,8 +26,10 @@ pub const SLOT_CTX: u32 = 32768;
 /// places are built side by side, each keeping its own conversation. Slot 9 is WUPI, the assistant:
 /// its long instructions and tool list stay cached between questions.
 pub const SLOTS: u32 = 10;
-/// Shared KV pool. The utility slots stay small, so two full slots worth is plenty.
-pub const POOL_CTX: u32 = SLOT_CTX * 2;
+/// Shared KV pool: 32K in all, the narrator's whole context (decided 2026-12-18). Twice that
+/// held about 850 MiB of VRAM that the MoE cache can use for experts instead; the utility
+/// slots stay small.
+pub const POOL_CTX: u32 = SLOT_CTX;
 
 pub const SLOT_NARRATOR: u32 = 0;
 pub const SLOT_INTERPRETER: u32 = 1;
@@ -280,7 +282,12 @@ impl Plan {
         Plan {
             moe_fit,
             moe_cap_mib: (moe_fit && backend == Backend::Vulkan).then_some(VULKAN_MOE_CACHE_MIB),
-            mtp: new_engine && meta.family() == super::gguf::Family::Qwen,
+            // Not for a mixture of experts, whose experts live in RAM: checking a draft wakes the
+            // experts of every drafted token at once, and only about a third of prose drafts
+            // were kept. Measured on Qwen 4 35B-A3B (2026-12-18, RTX 5070 Ti laptop, 31 GB RAM):
+            // narration 47 to 57 tokens a second with drafts, 66 to 75 without, every JSON job as
+            // fast or faster, and the MTP head's VRAM went to the MoE cache (5.8 to 6.5 GB).
+            mtp: new_engine && meta.family() == super::gguf::Family::Qwen && !meta.moe(),
         }
     }
 }
@@ -374,14 +381,23 @@ fn narrator_args(p: &Paths, port: u16, plan: Plan) -> Vec<String> {
             a.extend(["--moe-cache-mib".into(), mib.to_string()]);
         }
     }
-    if plan.mtp {
-        a.extend(["--spec-type".into(), "draft-mtp".into(), "--spec-draft-n-max".into(), "3".into()]);
+    // Dev knob for comparing draft lengths (the lab): WUPI_MTP_DRAFT=2, or 0 for none.
+    let draft = std::env::var("WUPI_MTP_DRAFT").ok().and_then(|v| v.parse::<u32>().ok()).filter(|n| *n <= 8).unwrap_or(MTP_DRAFT);
+    if plan.mtp && draft > 0 {
+        a.extend(["--spec-type".into(), "draft-mtp".into(), "--spec-draft-n-max".into(), draft.to_string()]);
     }
     if std::env::var("WUPI_LLAMA_VERBOSE").is_ok() {
         a.extend(["-lv".into(), "4".into()]);
     }
+    // Dev knob for trying llama.cpp options (the lab): WUPI_LLAMA_EXTRA="--flag value ...".
+    if let Ok(extra) = std::env::var("WUPI_LLAMA_EXTRA") {
+        a.extend(extra.split_whitespace().map(String::from));
+    }
     a
 }
+
+/// Tokens the MTP head drafts ahead per step.
+const MTP_DRAFT: u32 = 3;
 
 fn embed_args(p: &Paths, port: u16) -> Vec<String> {
     vec![
@@ -752,7 +768,10 @@ mod lora_tests {
         let qwen = Meta { arch: "qwen4exp".into(), experts: 256 };
         let dense = Meta { arch: "gemma4".into(), experts: 0 };
         let p = Plan::for_model(&qwen, Some(13435), Backend::Cuda);
-        assert!(p.moe_fit && p.mtp && p.moe_cap_mib.is_none());
+        assert!(p.moe_fit && !p.mtp && p.moe_cap_mib.is_none(), "no drafts with experts in RAM");
+        assert!(!Plan::for_model(&qwen, Some(13435), Backend::Cpu).mtp, "nor on the CPU, where every expert is in RAM");
+        let dense_qwen = Meta { arch: "qwen4".into(), experts: 0 };
+        assert!(Plan::for_model(&dense_qwen, Some(13435), Backend::Cuda).mtp, "a dense Qwen still drafts");
         let old = Plan::for_model(&qwen, Some(12024), Backend::Cuda);
         assert!(!old.moe_fit && !old.mtp, "an older engine doesn't know the flags");
         let d = Plan::for_model(&dense, Some(13435), Backend::Cuda);

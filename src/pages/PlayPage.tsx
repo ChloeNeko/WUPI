@@ -8,7 +8,8 @@ import { usePrefs } from "@/lib/prefs";
 /** The roleplay itself. Opened from a card, Continue on Home, or Saves. */
 export function PlayPage({ chatId, onPlay }: { chatId: string; onPlay: (chatId: string) => void }) {
   const { ready: chatsReady, chats } = useChats();
-  const { ready: libraryReady, cards, players } = useLibrary();
+  // Every card, Quick Play's own included.
+  const { ready: libraryReady, allCards: cards, players } = useLibrary();
   const { prefs } = usePrefs();
 
   if (!chatsReady || !libraryReady) return null;

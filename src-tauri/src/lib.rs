@@ -270,6 +270,12 @@ pub fn run() {
             ai::wupi::ai_wupi,
             ai::wupi::ai_wupi_tool,
             ai::wupi::ai_wupi_help,
+            ai::designer::ai_quick_start,
+            ai::designer::ai_card_assist,
+            ai::designer::ai_card_wizard,
+            ai::designer::ai_card_from_story,
+            ai::designer::ai_person_assist,
+            ai::designer::ai_lore_assist,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application");

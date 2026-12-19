@@ -90,3 +90,112 @@ export function speakerParts(text: string, known: string[]): Part[] {
   return parts;
 }
 
+
+/** The pastels a face without a picture is tinted with, one per name, so the same person keeps
+ *  the same color everywhere (the cast portraits, a newcomer's part in a reply). */
+const TINTS = ["var(--pastel-pink)", "var(--pastel-sky)", "var(--pastel-lavender)", "var(--pastel-mint)", "var(--pastel-peach)", "var(--pastel-butter)", "var(--pastel-periwinkle)"];
+
+export function tintOf(name: string): string {
+  // By first name, so "Mira" in a reply and "Mira Solis" on her card match.
+  const key = firstWord(norm(name));
+  let h = 0;
+  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0;
+  return TINTS[Math.abs(h) % TINTS.length];
+}
+
+/* A reply with no name lines. Some models skip them however they're asked (Qwen 4 in the lab,
+   2026-12-18, on turns nobody was cued for), so a story with a cast still shows each person
+   under their own face: each paragraph goes to who speaks in it. Paragraphs without speech are
+   the scene's. Who speaks is, in order: the one a dialogue tag names right after the first line
+   of speech ("Depends," Mira says), else the one named in the sentence leading into it, else the
+   first one named in the paragraph, else (for "she says") the speaker of the paragraph before,
+   or the one person it named. Only the
+   people the story knows count (its characters, and the important people the world says are
+   here), and never a name said inside the speech itself. */
+
+const QUOTES = /["\u201C\u201D]/g;
+
+/** Where each known person is named outside the speech in a paragraph, in order. */
+function namedIn(p: string, people: string[]): { at: number; name: string }[] {
+  // Spans inside quotes, so a name said aloud isn't taken for the speaker.
+  const inside: [number, number][] = [];
+  let open = -1;
+  for (const m of p.matchAll(QUOTES)) {
+    const i = m.index ?? 0;
+    const ch = m[0];
+    if (open < 0 && ch !== "\u201D") open = i;
+    else if (open >= 0 && ch !== "\u201C") {
+      inside.push([open, i]);
+      open = -1;
+    }
+  }
+  if (open >= 0) inside.push([open, p.length]);
+  const quoted = (i: number) => inside.some(([a, b]) => i > a && i < b);
+  const hits: { at: number; name: string }[] = [];
+  for (const person of people) {
+    const forms = new Set([person.trim()]);
+    const first = person.trim().split(/\s+/)[0] ?? "";
+    if (first.length >= 3) forms.add(first);
+    for (const f of forms) {
+      if (!f) continue;
+      const re = new RegExp(`(?<![\\p{L}\\p{M}])${f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{M}])`, "gu");
+      for (const m of p.matchAll(re)) {
+        const at = m.index ?? 0;
+        if (!quoted(at)) hits.push({ at, name: person });
+      }
+    }
+  }
+  return hits.sort((a, b) => a.at - b.at);
+}
+
+/** Who speaks in a paragraph, or null when nobody the story knows does. `last` is the person
+ *  named most recently before it. */
+function speakerIn(p: string, people: string[], last: string | null): string | null {
+  const q = p.search(/["\u201C]/);
+  if (q < 0) return null;
+  const hits = namedIn(p, people);
+  // A dialogue tag right after the first line of speech: "...," Mira says, or "...," says Mira.
+  const close = p.slice(q + 1).search(/["\u201D]/);
+  if (close >= 0) {
+    const after = q + 1 + close + 1;
+    const tag = hits.find((h) => h.at >= after && h.at <= after + 16 && /^[\s,]*(?:\p{L}+\s+)?$/u.test(p.slice(after, h.at)));
+    if (tag) return tag.name;
+  }
+  // The sentence leading into the speech.
+  let pre = p.slice(0, q).trimEnd();
+  if (/[.!?\u2026]$/.test(pre)) pre = pre.slice(0, -1);
+  const from = Math.max(pre.lastIndexOf(". "), pre.lastIndexOf("! "), pre.lastIndexOf("? "), pre.lastIndexOf("\n")) + 1;
+  const lead = hits.filter((h) => h.at >= from && h.at < q);
+  if (lead.length) return lead[lead.length - 1].name;
+  if (hits.length && hits[0].at < q) return hits[0].name;
+  return last;
+}
+
+/** A reply with no name lines, split by who speaks in each paragraph (see above). */
+export function inferParts(text: string, people: string[]): Part[] {
+  const parts: Part[] = [];
+  let last: string | null = null;
+  for (const m of text.matchAll(/[^\n]+(?:\n(?![ \t]*\n)[^\n]*)*/g)) {
+    const p = m[0];
+    if (!p.trim()) continue;
+    const start = m.index ?? 0;
+    const end = start + p.length;
+    const who = speakerIn(p, people, last);
+    const prev = parts[parts.length - 1];
+    if (prev && prev.name === who) prev.end = end;
+    else parts.push({ name: who, start, end });
+    // Who a "she says" in the next paragraph can mean: this one's speaker, or the one person it
+    // names (two named, like "the booth where Mira and Kaito sit", could be either: nobody).
+    const named = [...new Set(namedIn(p, people).map((h) => h.name))];
+    last = who ?? (named.length === 1 ? named[0] : null);
+  }
+  return parts.length ? parts : [{ name: null, start: 0, end: text.length }];
+}
+
+/** A reply's parts: by its name lines when it has any, else by who speaks in each paragraph
+ *  among `people` (inferParts). */
+export function partsOf(text: string, known: string[], people: string[]): Part[] {
+  const labeled = speakerParts(text, known);
+  if (labeled.some((p) => p.name !== null) || !people.length) return labeled;
+  return inferParts(text, people);
+}

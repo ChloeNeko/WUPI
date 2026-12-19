@@ -281,19 +281,20 @@ impl World {
     }
 
     /// Applies the Archivist's answer: updates first (they were shown), then new threads.
-    /// Returns (changed, opened).
-    pub fn keep_threads(&self, k: &Keeping, allowed: &[i64]) -> Result<(usize, usize)> {
-        let mut changed = 0;
+    /// Returns which of them the world took, as indexes into `k.update` and `k.open`: a new
+    /// thread repeating one already open isn't opened.
+    pub fn keep_threads(&self, k: &Keeping, allowed: &[i64]) -> Result<(Vec<usize>, Vec<usize>)> {
+        let mut changed = Vec::new();
         let mut seen = HashSet::new();
-        for u in k.update.iter().take(MAX_UPDATES) {
+        for (i, u) in k.update.iter().enumerate().take(MAX_UPDATES) {
             if seen.insert(u.id) && self.update_thread(u, allowed)? {
-                changed += 1;
+                changed.push(i);
             }
         }
-        let mut opened = 0;
-        for t in k.open.iter().take(MAX_NEW) {
+        let mut opened = Vec::new();
+        for (i, t) in k.open.iter().enumerate().take(MAX_NEW) {
             if self.open_thread(t)?.is_some() {
-                opened += 1;
+                opened.push(i);
             }
         }
         Ok((changed, opened))
@@ -477,7 +478,7 @@ mod tests {
             ],
             open: vec![],
         };
-        assert_eq!(w.keep_threads(&k, &[a]).unwrap(), (1, 0));
+        assert_eq!(w.keep_threads(&k, &[a]).unwrap(), (vec![0], vec![]));
         let all = w.all_threads().unwrap();
         assert_eq!(all.iter().find(|x| x.id == a).unwrap().status, "done");
         assert_eq!(all.iter().find(|x| x.id == b).unwrap().status, "open");

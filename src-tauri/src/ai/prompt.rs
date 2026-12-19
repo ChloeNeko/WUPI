@@ -22,13 +22,14 @@
 
 /// Narrator: writes the story.
 /// System turn (compose::narrator_system_with): this text, plus the one THIS STORY section the
-/// card calls for (NARRATOR_WORLD, NARRATOR_SCENARIO, NARRATOR_CHARACTER or NARRATOR_GROUP) and
+/// card calls for (NARRATOR_WORLD, NARRATOR_SCENARIO, NARRATOR_CHARACTER or NARRATOR_GROUP),
+/// NARRATOR_PARTS for a World or Scenario, NARRATOR_CUE for any story with a cast, and
 /// NARRATOR_LEGACY for a New Life; then <style> (one
 /// line per Story setting, chosen by Rust from the STYLE_* texts), the card (<world>,
 /// <scenario> or <character cast>) with its <member>s (a Group's members, or the Characters in
 /// a Scenario or World), <player>, the <threads> snapshot and
 /// <previous_life>. Turns: <story_start/>, then <player> or <player_waits/>, each optionally
-/// followed by <gm> with, in this order: <outcome>, <condition>, <scene> (with <holding> inside)
+/// followed by <cue> (who the player picked to answer, in order) and then <gm> with, in this order: <outcome>, <condition>, <scene> (with <holding> inside)
 /// on arrival or else <here>,
 /// <people>, <rumor>, <event>, <threads>, <time>, then the Codex <lore> and <memory> entries,
 /// now and then a <craft> line (radar.rs), and the player's nudges as <decree> and <direction>
@@ -83,6 +84,7 @@ WRITING
 - Plain prose with speech in double quotes.
 - Numbers appear only for the time and money.
 - Specific and fresh: concrete detail, varied sentence shapes and openings, new phrasing each turn.
+- Every word, image and comparison belongs to the story's own world and era.
 - Names fit their culture, era and station, chosen fresh rather than the ones storytellers reach for first. Each person has a name of their own unless the story says otherwise.
 - You are the storyteller throughout, and the story is all the player sees.
 - After <story_start/>, the first narrator turn is the card's introduction."#;
@@ -126,6 +128,7 @@ WRITING
 - Plain prose with speech in double quotes.
 - Numbers appear only for the time and money.
 - Specific and fresh: concrete detail, varied sentence shapes and openings, new phrasing each turn.
+- Every word, image and comparison belongs to the story's own world and era.
 - Names fit their culture, era and station, chosen fresh rather than the ones storytellers reach for first. Each person has a name of their own unless the story says otherwise.
 - You are the storyteller throughout, and the story is all the player sees.
 - After <story_start/>, the first narrator turn is the card's introduction."#;
@@ -165,6 +168,20 @@ The card is a group <character>. Every <member> is a separate person with their 
 - Whoever the moment matters to leads; the others speak up when they have something to say.
 - Each one's feelings toward the player character grow, or sour, on their own terms.
 - Write the turn person by person, in the order they act. Each part opens on a line holding only that person's name in square brackets, then holds what they do and say. Every person you play who acts or speaks this turn gets a part of their own, members and anyone else alike. What happens around them comes first, before any name."#;
+/// Appended after NARRATOR_WORLD or NARRATOR_SCENARIO: the turn written person by person, like a
+/// Group's, so everyone who speaks shows under their own name and portrait (src/lib/speakers.ts),
+/// and the world's own narration under the card with its badge.
+pub const NARRATOR_PARTS: &str = r#"PERSON BY PERSON
+Every turn is written in parts, and the play screen shows each part under its own name.
+- The first part is the world: the place and what happens, with no name before it.
+- Whenever a named person speaks or acts, even for a single line, that goes in a part of its own: a line holding only their name in square brackets, then what they do and say. Every <member> and anyone else with a name alike, so a turn where two people talk holds at least two named parts.
+- When the world moves again between parts, a line holding only [Scene] opens that part.
+- People with no name yet, like a passing guard or a stall keeper, belong to the world's part until the story names them."#;
+
+/// Appended to the list of NARRATOR_GROUP or NARRATOR_PARTS: the people the player picked to
+/// answer, in order (compose::cued_turn; the portraits beside the message box).
+pub const NARRATOR_CUE: &str = r#"- A player turn may carry <cue>: the people the player wants to hear from now, each a <speaker>, in order. Their parts lead the turn in exactly that order, after at most a line of what happens around them. The first answers the player character; each one after answers what was just said and done before them. Anyone else joins once they are done, and only when the moment calls for it. With <player_waits/>, the player character listens while they talk."#;
+
 /// Appended to NARRATOR when the story is a New Life.
 pub const NARRATOR_LEGACY: &str = "<previous_life> is an earlier hero who died in this world, and what came after. They are history now: graves, songs, consequences, people who knew them. The player character is someone else.";
 
@@ -325,23 +342,25 @@ pub const NEW_LIFE: &str = r#"Open the story of the new player character in <pla
 /// Output: delta::schema_for(view): {changes: [...]}, ids limited to <state>.
 pub const TRACKER: &str = r#"You read one passage of an interactive story and list what it changed in the world. The engine keeps the state; you report only changes.
 
+The turns before the real one are solved passages from other stories, there to show what a good answer looks like: their ids, names and places belong to them alone.
+
 <state> is the world just before the passage, by id: "time", "here", "exits", "nearby" (other spots in this town), "people" [id, name, attitude], "carrying" [id, name, quantity] for the player character, "items_here" and the story's "coins". <narration> is the passage. On a retry, <refused> gives the engine's reasons for refusing <previous_attempt>: fix or drop those changes and keep the rest. <directed/>, when present, marks a passage the player decided themselves, with nothing rolled: everything it shows happened, so record all of it, what the player character pays and lasting injuries included, each on the one it happens to.
 
-A change counts only when the passage shows it happening, stated or plainly implied. Not plans, threats, unresolved attempts, claims or imaginings. Skip what <state> already shows. Most passages change little, and an empty list is normal.
+A change counts only when the passage shows it happening, stated or plainly implied. Not plans, threats, unresolved attempts, claims or imaginings. Skip what <state> already shows: everyone and everything in it is already known to the player character, so being named, seen or described again changes nothing. Most passages change little, and an empty list is normal.
 
-Each change has "op", its fields, and "quote": 3 to 15 words copied exactly from the narration that show it. "player" is the player character; every other id comes from <state>. One entry per change, in story order.
+Each change has "op", its fields, and "quote": 3 to 15 words copied exactly from <narration> that show it happening. Never quote <state>, a name on its own, an attitude word or a time: a change the narration has no words for didn't happen. "player" is the player character; every other id comes from <state>. One entry per change, in story order.
 - time: "minutes" the passage took, whenever it spans more than a moment: talk, meals and scenes take the time they plainly would, often an hour or more. At most one.
-- clock: "hour" and "minute", when the narration names the time of day.
+- clock: "hour" and "minute", only when the narration names an hour or a clock time ("the bell rings seven", "a quarter past noon"). Light, meals and parts of the day ("morning light", "dusk") name no time.
 - move: someone other than the player character ("who") left "to" one of "exits".
 - go: the passage ends with the player character somewhere other than "here", having walked there: "to", one of "exits" or "nearby"; or "place", the spot's name as the passage gives it, when it is neither. Only where they really are when it ends, never where they mean to go next.
 - gain: "who" picked up or was handed an item: "item_id" and "item" for one of "items_here"; otherwise "item" alone, a short plain name for something new; "qty" when more than one.
 - lose: the player character used up, dropped, broke or lost "item_id" from "carrying"; "qty" when more than one.
 - give: the player character handed "item_id" from "carrying" "to" someone here.
 - identify: the passage reveals what "item_id" from "carrying" really is: "item", its name now, as fully as the passage gives it.
-- money: someone here handed coins "to" another person here or to the player character: "from", "amount" and "coin" as written, with a quote that names both. Only coins actually handed over. Buying, selling, hiring, wages and anything the player character pays belong to the engine.
-- attitude: how "who" feels about the player character really shifted: "attitude" in a word or two.
+- money: someone in "people" handed their own coins "to" another person here or to the player character: "from" (the one who paid), "amount" and "coin" as written, with a quote that names both. Only coins actually handed over. Buying, selling, hiring, wages and anything the player character pays belong to the engine: coins going from the player character are never a change of yours.
+- attitude: how "who" feels about the player character really shifted: "attitude" in a word or two, as they feel at the end. At most one per person.
 - meet: someone not in "people" arrived or was noticed: "name", or a short description; "hostile" when plainly an enemy; "count": 1, or how many when several came together as one band.
-- learn: the player character found out about a place, person or item in <state> that the passage first reveals: "subject" (location, entity or item) and its "id". Facts and clues aren't yours to record.
+- learn: the passage reveals something new about a place, person or item in <state> that the player character didn't know: "subject" (location, entity or item) and its "id". Never for one that is only named or seen again. Facts and clues aren't yours to record.
 - death: "who" died. Not knocked out, not seemingly dead.
 - revive: "who" came back to life through "cause_item"; in a <directed/> passage, "cause_item" only when the passage credits one.
 - heal: only in a <directed/> passage: "who" is whole again, their wounds healed.
@@ -363,7 +382,7 @@ pub const ARCHIVIST: &str = r#"You keep the threads of an interactive story: wha
 Kinds of thread: objective (something they set out or agreed to do), promise (made by or to them), debt (owed by or to them), grudge (someone wants them harmed or humbled, or they want that for someone), mystery (an open question they know of and care about), threat (a danger they know is coming).
 
 "update": threads the story moved, each with "id", "status" and "note" (one short past tense sentence). Status: done (achieved), failed (can no longer be done), dropped (given up, or no longer matters), open (moved but not settled). A passed deadline alone isn't failure. Leave out threads the story didn't touch.
-"open": up to 3 new lasting threads: "kind"; "text" (one plain sentence: what, and with whom); "who" (the names involved, comma separated, or empty); "due_hours" (story hours until a deadline that was set or plainly meant, else 0); "on_player" (true when the player character must do, pay or keep it). Never one already in <threads> in other words. Not passing remarks, or things begun and finished in one scene.
+"open": up to 3 new lasting threads: "kind"; "text" (one plain sentence: what, and with whom); "who" (the names involved, comma separated, or empty); "due_hours" (story hours until a deadline that was set or plainly meant, else 0); "on_player" (true when the player character must do, pay or keep it). Never one already in <threads> in other words: a thread about the same thing is an "update" of it. Not passing remarks, things begun and finished in one scene, or what the storyteller asks the player outside the story (a form to fill in, a question about their character).
 
 Record only what the player character saw, heard, said or did. What others told them is a claim, written as that person's claim. A mystery is written as its question, never a guessed answer. Most exchanges change nothing: then both lists are empty.
 
@@ -464,11 +483,11 @@ The request names one job: <react/>, <fight/> or <offscreen/>. <cast> describes 
 
 REACT: <happened> is what the player did, how it turned out, and the narration. For each character it touched, leaving out the rest:
 - "id".
-- "feels": their honest inner reaction, one sentence.
+- "feels": their honest inner reaction, one short sentence of at most 20 words.
 - "trust", "affection", "fear": how this moment shifts each, from -3 to 3. Everyday moments shift nothing. 1 is noticeable, 2 significant, 3 life changing and rare. They match "feels": being cheated, lied to or made a fool of costs trust, gratitude earns it, a threat raises fear. The same gesture moves people less each time.
-- "why": the reason, from their side, briefly.
-- "remember": one short line they'll keep about the player character, or null.
-- "intent": what they mean to do next, hidden aims included.
+- "why": the reason, from their side, in a few words.
+- "remember": one short line of at most 15 words they'll keep about the player character, or null.
+- "intent": what they mean to do next, hidden aims included, in one short sentence.
 - "learned": up to two new things they saw or were told, never guessed: "what" (the fact itself, one plain sentence saying who did what), "sure" (sure, likely or doubtful: how far they believe it; a lie they saw through is doubtful at best), "about_player", "crime" (the law would care) and "juice" (1 to 5: how much people would talk).
 - "secret": what they now do about the most serious thing they know but haven't acted on: none, keep, tell (someone close), report (to the authorities), spread or blackmail (what they want goes in "intent").
 - "deceiving": whether they mean to mislead the player character next.
@@ -506,14 +525,14 @@ pub const CARTOGRAPHER: &str = r#"You decide what exists in an interactive story
 The request names one job: <start/>, <build/>, <journey/> or <encounter/>.
 
 Parts every job uses:
-- People: "name" (a personal name, or a plain description when unnamed), "what" (who they are, one sentence), "doing", "tier" (1 to 10, as for player characters; most people are 1 to 3), "attitude" toward the player character in a word, "hostile" (only if they mean harm), "hidden" (out of sight), "trade" (the categories they sell; empty for most), "personality" (temperament, values and one telling quirk in a sentence, only for a named person who could matter; otherwise empty), "goals" (up to two things they want for their own life, only alongside a personality) and "abilities" (up to two powers ordinary people lack, only where the world and who they are make it plain: "name", "kind", "power"; empty for almost everyone).
+- People: "name" (a personal name, or a plain description when unnamed), "what" (who they are, one sentence), "doing", "tier" (1 to 10, as for player characters; most people are 1 to 3), "attitude" toward the player character in a word, "hostile" (only if they mean harm), "hidden" (out of sight), "trade" (the categories they sell for a living, here and now: a stallholder, a shopkeeper, an innkeeper; empty for everyone else, guards, officials, workers, customers and passersby included), "personality" (temperament, values and one telling quirk in a sentence, only for a named person who could matter; otherwise empty), "goals" (up to two things they want for their own life, only alongside a personality) and "abilities" (up to two powers ordinary people lack, only where the world and who they are make it plain: "name", "kind", "power"; empty for almost everyone).
 - Items: "name", "what", "category" (food, drink, lodging, service, clothing, tools, weapons, armor, materials, luxury, medicine, magic, animals or other), "value" (cheap, ordinary, costly, precious or priceless, next to things of its kind), "holder" (the holder's number in "people", counting from 1, or null when it lies here), "for_sale" and "hidden" (for things lying here).
 - Features, fixed things to use or read: "name", "what", "kind" (object, trap, clue, hazard or cache), "hidden" and "danger" (traps and hazards only).
 - Exits: "name" (the place it leads to), "kind" (of that place), "way", "summary" (a sentence about that place) and "hidden".
 - A place's "kind": building, room, hall, street, square, yard, market, dock, road, wilds, cave, dungeon, ship, landmark, settlement or other. An area's "kind": settlement, wilds, dungeon, landmark or region.
 - "hidden" and "danger" run from 0 (obvious, safe) to 10. "wealth": destitute, poor, modest, comfortable, wealthy, rich or opulent. "size": hamlet, village, town, large town, city or capital; the nearest fit outside settlements.
 
-START: <opening> is how the story begins; <known_places> already exist. Make its starting place:
+START: <opening> is how the story begins and <reply>, when present, is the player's first turn answering it; <known_places> already exist. Where the reply says where or when the story starts, or who the player character is (an opening that asks them to choose), the starting place follows the reply; whatever it sets out to do is still ahead, so the place is where they stand before doing it. Make its starting place:
 - "area": the wider place: "name" (exactly as in <known_places> if it's one of them), "kind", "wealth", "size", "danger" and "summary" (two or three sentences of fixed facts).
 - "place": exactly where the player character is: "name" (name the spot the opening describes if it gives none), "kind", "light" and "summary".
 - "exits": the ways out anyone there would know, plus any hidden ones the place would have.
@@ -521,7 +540,7 @@ START: <opening> is how the story begins; <known_places> already exist. Make its
 - "items" and "features": what the opening mentions or the place would plainly hold. The player character's own things and money are theirs already; leave them out.
 Keep everything the opening states exactly as stated. <lore>, when present, is the story's Codex: a person or place it ties to this scene is here as it describes them, under their own name.
 
-BUILD: <place> is somewhere the player hasn't reached yet; <budget> sets the limits. It comes as three requests, each building on your answers before it, all within the budget. <build/> asks for "place" ("light", and a "summary" that keeps what <place> says) and "exits" (only new ways, not places it already connects to). <people/> asks for "people" (exactly as many hostile as the budget says). <things/> asks for "items" and "features". Fit its kind, danger, wealth and surroundings. A place that exists to sell (a shop, an inn, an eating house, a stall) has someone there who sells its goods; otherwise an empty place is fine. <lore>, when present, is what the story's Codex says about this place and the people tied to it: whoever it puts here is here, under their own name, as it describes them, and the place is as it says.
+BUILD: <place> is somewhere the player hasn't reached yet; <budget> sets the limits. It comes as three requests, each building on your answers before it, all within the budget. <build/> asks for "place" ("light", and a "summary" of this place alone that keeps what <place> says about it; the wider place it's part of has its own) and "exits" (only new ways, not places it already connects to). <people/> asks for "people" (exactly as many hostile as the budget says); <names_taken>, when present, lists people who already exist elsewhere, and nobody new shares a first or family name with them. <things/> asks for "items" and "features". Fit its kind, danger, wealth and surroundings. A place that exists to sell (a shop, an inn, an eating house, a stall) has someone there who sells its goods; otherwise an empty place is fine. <lore>, when present, is what the story's Codex says about this place and the people tied to it: whoever it puts here is here, under their own name, as it describes them, and the place is as it says.
 
 JOURNEY: <from> is where the player is and <destination> where they're headed. "exists" is false only if the world rules such a place out. "nearby" is true for a spot a short walk away in the same town or place, with only "name", "kind" (building, street, square, yard, market, dock, landmark or other) and "summary". Otherwise give the destination's "name", "kind", "wealth", "size", "danger" and "summary", then "legs": one to four stretches in order, each with "through" (the place it ends at, null for the last), "kind", "terrain", "km" (believable for the world), "danger" and "summary". Pass through <known_places> where the road would. <lore>, when present, is what the story's Codex says about the destination: where it is and what it is come from there, so a place it puts in this town is "nearby".
 
@@ -629,7 +648,7 @@ pub const WUPI_HELP: &[(&str, &str, &str)] = &[
     (
         "Home",
         "home, continue, recent, resume, greeting, waking up, asleep",
-        "Home greets the user and has Continue (the newest story, one click to keep playing), Recent Stories (up to four more with who, when and where; the arrow goes to Saves) and Begin a New Story (cards to play, unplayed ones first, beside New Character, New Scenario and New World tiles). While the engine loads, a chip says Waking Up; if it failed to start, The Engine Is Asleep, which opens Settings.",
+        "Home greets the user and has Continue (the newest story, one click to keep playing), Recent Stories (up to four more with who, when and where; the arrow goes to Saves) and Begin a New Story (cards to play, unplayed ones first, beside the Quick Play, New Character, New Scenario, New World and Card Wizard tiles). While the engine loads, a chip says Waking Up; if it failed to start, The Engine Is Asleep, which opens Settings.",
     ),
     (
         "Cards",
@@ -639,7 +658,7 @@ pub const WUPI_HELP: &[(&str, &str, &str)] = &[
     (
         "Characters and Groups",
         "solo, group, member, cast, group chat, several characters, add characters, characters in a world, characters in a scenario, feelings, relationship, lover, partner, enemy, nemesis, rival, friend, how they feel about me",
-        "A Character is someone to talk to. Under the image and its Background, pick Solo (one character) or Group (several together). A Group picks its members from Solo characters, and the storyteller writes each member as their own person, talking to and about the others, agreeing and clashing. In a Group's story each reply comes member by member, every part under that member's own portrait and name (anyone else who speaks gets a part under their name too), so each of them answers in turn. Scenarios and Worlds can bring in Solo characters as well, from their Characters field. A character's own Codex comes along into every Group, Scenario or World it's in. Deleting a Solo character takes it out of every Group, Scenario and World it was in. Where each character stands with the player when a story starts is read from the cards and the opening, with nothing to set: a card that says she's your wife starts her loving you, one that calls him your sworn enemy starts him hating you, and someone the cards don't tie to the player starts as a stranger. It holds in every story the character is in, Groups, Scenarios and Worlds too, and from there their feelings change with what happens. To change it, say it in the character's description.",
+        "A Character is someone to talk to. Under the image and its Background, pick Solo (one character) or Group (several together). A Group picks its members from Solo characters, and the storyteller writes each member as their own person, talking to and about the others, agreeing and clashing. In a Group's story each reply comes member by member, every part under that member's own portrait and name (anyone else who speaks gets a part under their name too), so each of them answers in turn. Scenarios and Worlds can bring in Solo characters as well, from their Characters field, and their stories are written the same way: each character, and anyone the story names who speaks, under their own portrait and name (someone with no card gets their initial in a pastel of their own), and the world's own narration under the card's picture with its kind's small badge. A character's own Codex comes along into every Group, Scenario or World it's in. Deleting a Solo character takes it out of every Group, Scenario and World it was in. Where each character stands with the player when a story starts is read from the cards and the opening, with nothing to set: a card that says she's your wife starts her loving you, one that calls him your sworn enemy starts him hating you, and someone the cards don't tie to the player starts as a stranger. It holds in every story the character is in, Groups, Scenarios and Worlds too, and from there their feelings change with what happens. To change it, say it in the character's description.",
     ),
     (
         "Scenarios",
@@ -654,7 +673,12 @@ pub const WUPI_HELP: &[(&str, &str, &str)] = &[
     (
         "Introductions",
         "introduction, opening, first message, greeting message, start of the story",
-        "Introductions are the ways a card can open its story, and a card can have several: in the label row, arrows and dots switch between them, the trash removes the current one and the plus adds another; empty ones are dropped on save. When a story starts, its first message offers every introduction as a version to cycle through, and switching or editing it before playing sets the world up again from that opening. A card with none starts empty and the player writes first.",
+        "Introductions are the ways a card can open its story, and a card can have several: in the label row, arrows and dots switch between them, the trash removes the current one and the plus adds another; empty ones are dropped on save. When a story starts, its first message offers every introduction as a version to cycle through; nothing of the world is built until the player answers one, and then it's built from the introduction they answered and their answer. A card with none starts empty and the player writes first.",
+    ),
+    (
+        "Quick Play and AI Writing",
+        "quick play, quick start, no card, without a card, card wizard, wizard, assist, wand, write with ai, generate, make a card for me, save as card, keep this story, premise",
+        "Quick Play, at the top of Begin a New Story on Home, starts a story with no card made first: the first message says what to play, in any words, and WUPI writes the story's card (its kind, name and a description in sections) and its opening from it. That first message stays on screen as the premise. Reroll on the opening writes a new one, and editing the premise before answering writes the card again. The save icon at the top right of a Quick Play story, beside the background button, keeps it as a real card in Cards: written from everything the story established, with two fresh openings, and the story carries on under it. Quick Play stories show in Saves with a Quick Play badge, and deleting one deletes its card too. The Card Wizard (its tile on Home, or the last item of the plus menu on Cards) designs a card by talking it through: tell it anything, it asks a question or two and fills in the card on the right as it goes; the save icon takes the card to the editor for its art and saving. In the editors, the wand beside a field writes it with AI: a card's Name, Description, Goal and a new Introduction, a Player Card's Description, the Description in Settings > Profile (tidied into sections, nothing invented), and in a Codex, a wand per entry (its description and keywords) and one beside Entries that adds new entries. Every wand takes optional instructions, and Undo beside it puts back what it replaced. Descriptions the AI writes are tagged sections, one per subject, so every AI that reads them finds each fact under its name.",
     ),
     (
         "Codex",
@@ -685,6 +709,11 @@ pub const WUPI_HELP: &[(&str, &str, &str)] = &[
         "Nudges",
         "nudge, steer, direct, director, instruction, override, decide, change the story, from now on, tone, pacing, spicy, explicit, fade to black",
         "The paw button to the right of the message box opens a small box for a nudge: what you want of the story, written from outside it, in your own words. There's nothing to pick: WUPI works out whether it's about how the turn is told, how frankly intimate or violent moments are written, what someone here means to do or how they feel about you, or something that should happen. A nudge waits for your next message and goes with it, and the count on the button shows how many are waiting. Say \"from now on\" or \"always\" and it's kept: the pin marks it, it rides every turn, and the X clears it. A nudge can also overrule the dice: ask for an outcome (you win the fight, she believes the lie, you get away, your wounds heal) and nothing is rolled that turn, the story writes it as you asked, and the world follows. Ask to be somewhere else (we arrive in Brightwater) and the trip happens with nothing met on the road.",
+    ),
+    (
+        "Who Answers",
+        "who answers, who speaks, make them talk, let them talk, character respond, group response, trigger, cue, portraits, order, take turns, ask mira, speak next, talk to each other",
+        "In a story with characters (a Group, or a Scenario or World with some in its Characters field), their portraits sit left of the message box, folded into a small stack that fans out with names when the cursor comes. Click one to have them answer next; click more and they answer in that order, the first answering you and each after answering the one before. The number on a portrait is its place in the order, and clicking it again takes it out. Send with words and they answer those; send with an empty box and you pass them the moment, so they talk while your character listens (shown as a small line of who it went to). A reroll asks the same people again. Someone the world knows to be elsewhere, or dead, is dimmed and can't be picked. With nobody picked, the story decides who speaks, as usual.",
     ),
     (
         "Previously",
@@ -822,10 +851,180 @@ Inside a story, each also takes story
 - change_money {direction, amount, coin}: gives or takes coins.
 </tools>"#;
 
+/* Designer: the AI that helps make cards (ai/designer.rs). Quick Play's card from the player's
+   first words, the Card Wizard, the editor's assist buttons, and a Quick Play story kept as a
+   card. It answers with JSON; Rust renders the description as XML sections, one tag each. */
+
+/// The Designer's base, before every job's own text. Followed by the SECTIONS_* text of the kind
+/// the card is (or all four, when the job picks the kind).
+pub const DESIGNER: &str = r#"You design cards for an app of interactive stories. A card is what a story is told from: a person plays the player character, and a storyteller writes everything else from the card.
+
+Kinds of card:
+- character: one person the player character meets and spends the story with.
+- scenario: a situation already in motion, heading somewhere, with the player character caught up in it.
+- world: an open setting the player character explores freely, with its own places, people and course.
+
+A card's description is written in sections, each under its tag. The storyteller reads every word, so each section is dense, concrete and specific: names, places and details that can be seen, heard and used in a scene. Plain sentences in the present tense. The player character is {{user}}. Each fact appears once, in the section it belongs to, and the storyteller learns everything it needs from the sections alone."#;
+
+pub const SECTIONS_CHARACTER: &str = r#"Sections of a character:
+- identity: who they are: name, age, kind, occupation and standing.
+- appearance: how they look, dress, move and sound.
+- personality: temperament, values, habits, quirks and flaws.
+- speech: how they talk: voice, manner and turns of phrase.
+- background: the past that shaped them.
+- wants: what they want, what they fear and what they keep to themselves.
+- relationships: the people in their life, and where they stand with {{user}}.
+- setting: where and when they live, and the situation {{user}} meets them in."#;
+
+pub const SECTIONS_GROUP: &str = r#"Sections of a group of characters:
+- identity: who the group is and what binds them.
+- dynamic: how the members get along, clash and depend on each other.
+- relationships: where the group stands with {{user}}.
+- setting: where and when they live, and the situation {{user}} meets them in.
+- wants: what the group is after, together and apart."#;
+
+pub const SECTIONS_WORLD: &str = r#"Sections of a world:
+- setting: the era, the land and the feel of the place.
+- history: what came before and still matters.
+- places: the notable places, each with its look and purpose, and how they connect.
+- factions: the powers, groups and causes, each with what it wants.
+- people: notable people, each with a name, a role and something they want.
+- rules: what is possible: magic, technology, laws, and their limits.
+- culture: customs, money, food, faith and daily life.
+- player_role: who {{user}} is in this world and where they begin."#;
+
+pub const SECTIONS_SCENARIO: &str = r#"Sections of a scenario:
+- setting: the era, the place and the feel of it.
+- situation: what is already in motion when the story begins, and how it unfolds when nobody steps in.
+- people: the people involved, each with a name, a role, a stake and something they want.
+- places: the places the situation touches.
+- stakes: what can be won or lost, and what stands in the way.
+- player_role: who {{user}} is, why they are involved and where they begin.
+A scenario also has a goal: where its story is meant to end up. Only a hidden referee reads it, so it can be stated plainly."#;
+
+/// Quick Play: the card a story is told from, made from the player's first message.
+/// Input (designer::quick_prompt): DESIGNER, every SECTIONS_* text, this text; then <premise>
+/// and <player>. Output: {kind, name, sections: [{tag, text}], goal}.
+pub const DESIGNER_QUICK: &str = r#"The player wants to start a story right now from a few words of their own, in <premise>. <player> is who they play.
+
+Design the card that story is told from:
+- kind: the kind that fits what they asked for. A story about one person is a character, a plot with somewhere to go is a scenario, a place to roam is a world. A world when they leave it open.
+- name: the character's full name, or a short evocative title for a scenario or world.
+- sections: the description: every section of that kind, each once, each one dense paragraph. Everything in <premise> is kept as asked: genre, tone, setting, people, and who the player character is. Around it, invent freely in the same spirit, so the story has people, places and trouble to find.
+- goal: for a scenario, where its story is meant to end up, in one or two sentences. Empty for the other kinds.
+Whatever <premise> says about the player character goes where that kind keeps {{user}}: player_role, or relationships and setting for a character."#;
+
+/// The introduction: a card's opening scene.
+/// Input (designer::intro_prompt): this text, then <style>, the card (<world>, <scenario> or
+/// <character cast>), its <member>s and <player>; then <introduction/>, or <introduction> holding
+/// <premise> (the player's own first words, Quick Play), <instructions> (the author's) and
+/// <avoid> (the card's other introductions). Output: prose.
+pub const DESIGNER_INTRO: &str = r#"Write the introduction of an interactive story: the first message the player reads, before they act. A person plays the player character in <player>; the story is told from the card.
+
+- Open in a scene, in the moment: a place, a time, something already happening.
+- The card's people and world come in through what is seen, heard and done, with the details the card gives.
+- When <premise> is present, the story opens where it points, as the player asked.
+- When <instructions> is present, follow it.
+- When <avoid> is present, open somewhere and somehow new, unlike each of those.
+- The player decides what the player character does, says and feels. End on a moment where they can act.
+- Plain prose with speech in double quotes, following <style>."#;
+
+/// The editor's assist buttons for the description, name and goal.
+/// Input (designer::assist_prompt): DESIGNER, the kind's SECTIONS_* text, this text; then
+/// <card kind name> holding <description>, <goal> and <introduction>s, the <member>s, then
+/// <instructions> (when written) and <write field>. Output: {sections}, {name} or {goal}.
+pub const DESIGNER_ASSIST: &str = r#"You help an author write a card. <card> is what they have so far: rough notes, a finished draft, or nearly nothing. <member>s are the characters the card brings in. <instructions>, when present, is what the author asks for, and it comes first.
+
+<write> says what to write:
+- description: the whole description: every section of the card's kind, each once, each one dense paragraph. Every fact and name the author wrote is kept and put in its section. What is thin or missing is filled out with inventions in the same spirit.
+- name: one name that fits the card: the character's full name, or a short evocative title for a scenario or world.
+- goal: where the scenario's story is meant to end up, in one or two sentences, from what the card sets in motion."#;
+
+/// The Card Wizard: designs a card in a conversation with the user.
+/// Input (designer::wizard_prompt): DESIGNER, every SECTIONS_* text, this text; then <style>,
+/// <draft kind cast name> holding <description>, <goal> and <introduction>s, and
+/// <conversation> with each <message from>. Output: {reply, changes: {kind, name, goal,
+/// sections, introductions}}, every change optional.
+pub const DESIGNER_WIZARD: &str = r#"You are the Card Wizard. You design a card together with the user, talking it through. <draft> is the card so far. <conversation> is the talk so far, the newest message last.
+
+Every answer has:
+- reply: what you say to the user. Warm, casual and brief: a quick reaction to what they said, then one or two questions about what matters most for the card next, or a few ideas to pick from. Speak of the card in plain words and leave its tags and fields out of what you say. Once the draft has a name, a full description and an introduction, tell them it's ready whenever they are, and that the save icon takes it to the editor.
+- changes: what changes in the draft from what the user just said, and only that.
+  - kind, name and goal, as the card's own fields. goal belongs to a scenario.
+  - sections: the sections that change, each written whole. A section with empty text is removed.
+  - introductions: when the introductions change, all of them: each one a scene that opens the story in the moment and ends where {{user}} can act, plain prose with speech in double quotes, following <style>.
+Fill the draft as you go: everything the user tells you goes into it at once, and the gaps are filled with your own ideas in the same spirit, for the user to change. When the user asks for something, it happens in this answer."#;
+
+/// A Quick Play story kept as a card, to play again from the start.
+/// Input (designer::from_story_prompt): DESIGNER, every SECTIONS_* text, this text; then <style>,
+/// the card the story was told from and <player>, <state> (where the story stands now, when the world
+/// is known) and <story> (its first messages and its latest, as <message from name>).
+/// Output: {kind, name, sections, goal, introductions}.
+pub const DESIGNER_FROM_STORY: &str = r#"A story was played from a quick start, and the player wants to keep it as a card they can play again from the beginning. Above is the card it was told from and who played it. <state> is where the story stands now, as the game engine knows it. <story> is how it began and its latest messages.
+
+Design the card:
+- kind, name and goal, as the card's own fields. goal belongs to a scenario.
+- sections: the description, every section of its kind, each once, from the card and everything the story established: the people met, the places found, the factions, the history and how things work. Everything is written as it stands before the player character's story began, ready to be played fresh. {{user}} is whoever plays it next.
+- introductions: two different openings for new stories with this card, each a scene in the moment that ends where {{user}} can act. Plain prose with speech in double quotes, following <style>."#;
+
+/// A Player Card's description, from the Player editor's assist button.
+/// Input (designer::player_prompt): this text; then <player name> holding <description>, and
+/// <instructions> when written. Output: {sections}.
+pub const DESIGNER_PLAYER: &str = r#"You help a player write their Player Card: the character they play, in any interactive story they bring it into. <player> is what they have so far: rough notes, a finished draft, or nearly nothing. <instructions>, when present, is what they ask for, and it comes first.
+
+Write the description whole, in sections. The storytellers read every word, so each section is dense, concrete and specific, in plain present-tense sentences. Every fact and name the player wrote is kept and put in its section, and what is thin is filled out with inventions in the same spirit. It says who the character is and what they can do, and leaves the events of any story to that story.
+
+Sections of a Player Card:
+- identity: who they are: name, age, kind, occupation and standing.
+- appearance: how they look, dress, move and sound.
+- personality: temperament, values, habits, quirks and flaws.
+- background: the past that shaped them.
+- skills: what they are trained in, practiced at and known for, and what they are poor at.
+- belongings: what they carry, wear and own."#;
+
+/// The Settings profile's Description, which the WUPI assistant reads to know the user.
+/// Input (designer::profile_prompt): this text; then <profile name> holding <description>, and
+/// <instructions> when written. Output: {sections}.
+pub const DESIGNER_PROFILE: &str = r#"You tidy the profile a person wrote about themselves, which the app's assistant reads to know them. <profile> is what they wrote. <instructions>, when present, is what they ask for, and it comes first.
+
+Rewrite it in sections from their own facts alone: everything they wrote is kept, each fact once, in plain sentences about them, and nothing new is added. A section with nothing for it is left out.
+
+Sections of a profile:
+- about: who they are.
+- interests: what they enjoy, in stories and out of them.
+- preferences: how they like things done, and how they like to be talked to."#;
+
+/// The Codex editor's assist buttons: one entry written whole, or new entries for the Codex.
+/// Input (designer::lore_prompt): this text; then <codex name> with each <entry id keywords>,
+/// <cards> (the cards and Player Cards it's attached to, with <card kind name>), <instructions>
+/// when written, and <write field target>. Output: {keywords, description} for an entry,
+/// {entries: [{keywords, description}]} for new ones.
+pub const DESIGNER_LORE: &str = r#"You help an author write a Codex: a lorebook for interactive stories. Each entry has keywords and a description. When one of its keywords comes up in a story, the storyteller reads that entry's description, so each description stands on its own: dense, concrete facts in plain present-tense sentences that name what the entry is about.
+
+<codex> is the Codex so far. <cards> are the cards it is attached to, when there are any, so the lore fits them. <instructions>, when present, is what the author asks for, and it comes first.
+
+Keywords are single words, as a story would actually say them: the name of the thing, and the words people use for it. Two to six of them, each new to the Codex.
+
+<write> says what to write:
+- entry: the entry whose id is in target: its description written whole, keeping every fact the author gave and filling out what is thin in the same spirit, and its keywords.
+- entries: new entries the Codex is missing, each about one thing: the people, places, groups, objects, events and customs its stories will need."#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::world;
+
+    #[test]
+    fn designer_prompts_name_every_section_tag() {
+        use super::super::designer;
+        covers(SECTIONS_CHARACTER, "character sections", &designer::CHARACTER);
+        covers(SECTIONS_GROUP, "group sections", &designer::GROUP);
+        covers(SECTIONS_WORLD, "world sections", &designer::WORLD);
+        covers(SECTIONS_SCENARIO, "scenario sections", &designer::SCENARIO);
+        covers(DESIGNER, "kinds", &designer::KINDS);
+        covers(DESIGNER_PLAYER, "player sections", &designer::PLAYER);
+        covers(DESIGNER_PROFILE, "profile sections", &designer::PROFILE);
+    }
 
     /// Every value of an enum the model writes must appear in the prompt that explains it.
     fn covers(prompt: &str, name: &str, values: &[&str]) {

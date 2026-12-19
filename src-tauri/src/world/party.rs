@@ -38,7 +38,79 @@ pub fn for_fighting(words: &str) -> bool {
     super::words::any(words, &FIGHTING)
 }
 
+/// Words that name a crowd, not a person: a setup or tracker sometimes files "Fishermen" as one
+/// person, and a crowd never gets a portrait of its own beside the message box.
+const CROWDS: &[&str] = &[
+    "men", "women", "fishermen", "guardsmen", "watchmen", "longshoremen", "townsfolk", "folk", "people", "crowd", "crew", "guards", "soldiers",
+    "sailors", "patrons", "villagers", "bandits", "thugs", "merchants", "workers", "dockworkers", "dockhands", "deckhands", "laborers", "labourers",
+    "porters", "hands", "children", "priests", "monks", "knights", "mercenaries", "pirates", "smugglers", "drinkers", "gamblers", "players",
+    "travelers", "travellers", "pilgrims", "farmers", "regulars", "locals", "onlookers", "guests", "customers", "revelers", "revellers", "drunks",
+    "beggars", "urchins", "nobles", "fishers", "fishwives", "traders", "peddlers", "hunters", "miners", "servants", "maids", "musicians",
+];
+
+/// Whether a name is a crowd's ("Fishermen", "the dock guards"), by its last word.
+pub fn is_crowd(name: &str) -> bool {
+    let s = super::build::simplify(name);
+    s.split(' ').next_back().is_some_and(|w| CROWDS.contains(&w))
+}
+
+/// Whether a name in the world is the one on a card: the same name, or one of them is the
+/// other's first name ("Mira" and "Mira Solis"). Simplified first, so case and marks don't matter.
+pub fn same_person(world_name: &str, card_name: &str) -> bool {
+    let a = super::build::simplify(world_name);
+    let b = super::build::simplify(card_name);
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let first = |s: &str| s.split(' ').next().unwrap_or("").to_string();
+    a == b || (b.len() >= 3 && first(&a) == b) || (a.len() >= 3 && first(&b) == a)
+}
+
 impl World {
+    /// Of these card names, the people the world knows to be somewhere other than the player
+    /// character, or dead: the portraits beside the message box dim them, so nobody three towns
+    /// away is asked to answer. Someone the world hasn't met yet, or hasn't placed, isn't away.
+    pub fn away_of(&self, names: &[String]) -> Result<Vec<String>> {
+        let Some(p) = self.player()? else { return Ok(Vec::new()) };
+        let here = self.entity_location(p)?;
+        let mut stmt = self.db.prepare("SELECT name, location_id, alive FROM entities WHERE kind <> 'player'").map_err(err)?;
+        let people: Vec<(String, Option<i64>, bool)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.filter_map(|r| r.ok()).collect();
+        let mut away = Vec::new();
+        for name in names {
+            let found: Vec<&(String, Option<i64>, bool)> = people.iter().filter(|(n, _, _)| same_person(n, name)).collect();
+            // Anyone of that name alive and here (or unplaced) can answer; two people sharing a
+            // first name never dim the one who's here.
+            let can = found.is_empty() || found.iter().any(|(_, at, alive)| *alive && (at.is_none() || *at == here));
+            if !can {
+                away.push(name.clone());
+            }
+        }
+        Ok(away)
+    }
+
+    /// The people who matter that the player character can see right now: single people with a
+    /// name of their own and a mind (npc_minds), alive and in the same place, and not hidden from
+    /// them (present_names keeps the fog). For the portraits beside the message box, beside the card's
+    /// characters, so an important newcomer can be asked to answer too.
+    pub fn people_here(&self) -> Result<Vec<String>> {
+        let Some(p) = self.player()? else { return Ok(Vec::new()) };
+        let Some(here) = self.entity_location(p)? else { return Ok(Vec::new()) };
+        let seen = self.present_names(here)?;
+        let mut stmt = self
+            .db
+            .prepare("SELECT e.name FROM entities e JOIN npc_minds m ON m.entity_id = e.id WHERE e.kind = 'npc' AND e.alive = 1 AND e.location_id = ?1 ORDER BY e.id")
+            .map_err(err)?;
+        let minds: Vec<String> = stmt.query_map(params![here], |r| r.get(0)).map_err(err)?.filter_map(|r| r.ok()).collect();
+        let mut out: Vec<String> = Vec::new();
+        for n in minds {
+            // A person of name ("Etta Grell", "Captain Hale"), never a role ("Dockhand") or a crowd.
+            if seen.contains(&n) && !out.contains(&n) && !is_crowd(&n) && super::delta::personal_name(&n) {
+                out.push(n);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn party(&self) -> Result<Vec<Member>> {
         let mut stmt = self
             .db
@@ -349,6 +421,49 @@ mod tests {
         w.transfer(0, purse, 100_000, "test money").unwrap();
         w.set_turn("t0", "").unwrap();
         (w, p, here, bram)
+    }
+
+    #[test]
+    fn the_cast_away_from_the_player_is_known_and_strangers_are_not() {
+        let (w, _p, here, bram) = camp();
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Bram is here; Mira the world hasn't met.
+        assert!(w.away_of(&names(&["Bram Holt", "Mira"])).unwrap().is_empty());
+        let far = w.add_location(None, "town", "Millbrook", 1, "test").unwrap();
+        w.move_entity(bram, far).unwrap();
+        assert_eq!(w.away_of(&names(&["Bram Holt", "Mira"])).unwrap(), names(&["Bram Holt"]));
+        // Another Bram here still answers to the name.
+        w.add_entity("npc", "Bram", Some(here), 1).unwrap();
+        assert!(w.away_of(&names(&["Bram"])).unwrap().is_empty());
+        // Dead isn't answering.
+        w.db.execute("UPDATE entities SET alive = 0 WHERE name = 'Bram'", []).unwrap();
+        assert_eq!(w.away_of(&names(&["Bram"])).unwrap(), names(&["Bram"]));
+        assert!(!same_person("Bra", "Bram") && same_person("bram", "BRAM") && same_person("Mira", "Mira Solis"));
+    }
+
+    #[test]
+    fn only_people_who_matter_and_can_be_seen_are_here() {
+        let (w, _p, here, bram) = camp();
+        assert_eq!(w.people_here().unwrap(), vec!["Bram".to_string()], "Bram has a mind and is known");
+        // A face in the crowd with no mind isn't one of them, nor one with a mind but no name.
+        w.add_entity("npc", "Gull", Some(here), 1).unwrap();
+        let hand = w.add_entity("npc", "Dockhand", Some(here), 1).unwrap();
+        w.db.execute("INSERT INTO npc_minds (entity_id) VALUES (?1)", params![hand]).unwrap();
+        w.learn("entity", hand, "known").unwrap();
+        // Nor is a crowd.
+        let g = w.add_entity("group", "Fishermen", Some(here), 1).unwrap();
+        w.db.execute("INSERT INTO npc_minds (entity_id) VALUES (?1)", params![g]).unwrap();
+        assert_eq!(w.people_here().unwrap(), vec!["Bram".to_string()]);
+        // Nor a crowd filed as one person.
+        let f = w.add_entity("npc", "Fishermen", Some(here), 1).unwrap();
+        w.db.execute("INSERT INTO npc_minds (entity_id) VALUES (?1)", params![f]).unwrap();
+        w.learn("entity", f, "known").unwrap();
+        assert_eq!(w.people_here().unwrap(), vec!["Bram".to_string()]);
+        assert!(is_crowd("the dock guards") && is_crowd("Fishermen") && is_crowd("Dockworkers") && !is_crowd("Carmen") && !is_crowd("Salt-stained Captain"));
+        // Gone elsewhere, he isn't here.
+        let far = w.add_location(None, "town", "Millbrook", 1, "test").unwrap();
+        w.move_entity(bram, far).unwrap();
+        assert!(w.people_here().unwrap().is_empty());
     }
 
     fn act(w: &World, kind: &str, target: &str, how: &str) -> Vec<String> {

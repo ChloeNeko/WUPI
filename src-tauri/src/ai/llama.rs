@@ -97,7 +97,23 @@ fn gave_up(e: &str, tries: u32) -> String {
 /// job the online API takes (api.rs) goes there first, up to API_TRIES times; when it never
 /// answers, narration fails and the player is asked whether the local model takes over. With no
 /// online storyteller connected, the local model answers.
-async fn completion(http: &reqwest::Client, s: &Server, body: &Value) -> Result<Value, String> {
+/// A whole completion, local or online, with any character of another script taken out of what
+/// it wrote (sanitize::foreign). The local model's tokens for them are banned already; this
+/// catches the rest (an online model, a character spelled out byte by byte). The session log
+/// keeps what it really wrote.
+pub(super) async fn completion(http: &reqwest::Client, s: &Server, body: &Value) -> Result<Value, String> {
+    let mut v = completion_raw(http, s, body).await?;
+    if let Some(t) = v.get("content").and_then(Value::as_str)
+        && t.chars().any(super::sanitize::foreign)
+    {
+        let kept = super::sanitize::without_foreign(t);
+        crate::logs::line("[ai] took another script's characters out of an answer");
+        v["content"] = json!(kept);
+    }
+    Ok(v)
+}
+
+async fn completion_raw(http: &reqwest::Client, s: &Server, body: &Value) -> Result<Value, String> {
     let wanted = super::api::wanted(body);
     let routed = super::api::route(body);
     if routed.is_none() && wanted {

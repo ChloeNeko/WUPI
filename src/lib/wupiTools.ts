@@ -582,7 +582,11 @@ export class ToolRunner {
         return {
           story: this.book.ref("story", c.id),
           messages_in_all: c.messages.length,
-          messages: c.messages.slice(-n).map((m) => ({ by: m.role === "narrator" ? narrator : player, text: clip(messageText(m), 1500) })),
+          messages: c.messages.slice(-n).map((m) => ({
+            by: m.role === "narrator" ? narrator : player,
+            text: clip(messageText(m), 1500),
+            ...(m.cue?.length ? { answered_by: m.cue } : {}),
+          })),
         };
       }
       case "open_story": {

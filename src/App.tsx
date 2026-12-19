@@ -134,8 +134,15 @@ function Shell() {
   // Background None: the plain matte everywhere, and the sky stops running.
   const noSky = prefs.background === "none";
   // The story's own picture behind it: the story's, else its card's, unless the story has none.
-  const { chats } = useChats();
-  const { cards } = useLibrary();
+  const { chats, ready: chatsReady } = useChats();
+  const { allCards: cards, ready: libraryReady, deleteCard } = useLibrary();
+  // A Quick Play card lives only as long as its story: one whose story was deleted (or never
+  // got saved) goes too.
+  useEffect(() => {
+    if (!chatsReady || !libraryReady) return;
+    const used = new Set(chats.map((c) => c.cardId));
+    for (const c of cards) if (c.quick && !used.has(c.id)) deleteCard(c.id);
+  }, [chats, cards, chatsReady, libraryReady, deleteCard]);
   const story = playing ? chats.find((c) => c.id === playing) : undefined;
   const storyCard = story ? cards.find((c) => c.id === story.cardId) : undefined;
   const scene = story ? (story.background === undefined ? (storyCard?.background ?? null) : story.background) : null;

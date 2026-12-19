@@ -15,12 +15,16 @@ export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTex
   return <textarea className={cn(FIELD, "min-h-32 resize-none py-3 leading-relaxed", className)} {...props} />;
 }
 
-export function Field({ label, htmlFor, children }: { label: string; htmlFor?: string; children: ReactNode }) {
+/** `action` sits at the right end of the label row (the Designer's wand). */
+export function Field({ label, htmlFor, action, children }: { label: string; htmlFor?: string; action?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-2">
-      <label htmlFor={htmlFor} className="pl-1 font-display text-[13px] font-medium tracking-wide text-muted-foreground">
-        {label}
-      </label>
+      <div className={cn("flex items-center gap-2", action ? "min-h-7" : undefined)}>
+        <label htmlFor={htmlFor} className="flex-1 pl-1 font-display text-[13px] font-medium tracking-wide text-muted-foreground">
+          {label}
+        </label>
+        {action}
+      </div>
       {children}
     </div>
   );
