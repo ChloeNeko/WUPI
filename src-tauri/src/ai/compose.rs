@@ -106,6 +106,10 @@ pub struct StoryIn {
     /// Nudges the player keeps until they clear them, oldest first (nudge.rs).
     #[serde(default)]
     pub kept: Vec<String>,
+    /// The newest message, just reworded with Fix Wording: the words changed, what happened
+    /// stays (World::sync_as).
+    #[serde(default)]
+    pub reworded: Option<String>,
 }
 
 /* Gemma 4 template */
@@ -235,6 +239,80 @@ pub fn world_block(s: &StoryIn, max_desc: usize) -> String {
         out += &format!("<member name=\"{}\">\n{}\n</member>\n", attr(&clean(&m.name)), cut(&m.description));
     }
     out += &format!("<player name=\"{}\">\n{}\n</player>\n", attr(&clean(&s.player.name)), cut(&s.player.description));
+    out
+}
+
+/// Who the narration's "you" and "I" are, for the jobs that read it (tracker, Archivist,
+/// Performer). A character card told by its character in the first person ("my paw reaches into
+/// my sleeve") had them read every "I" as the player character (friend's logs, Dec 2026). The
+/// same for every request of a story, so it stays in each slot's cache.
+pub fn voice_block(s: &StoryIn) -> String {
+    let player = clean(&s.player.name);
+    let teller = match narrating_character(s) {
+        Some(name) => format!("{name}, who tells the story"),
+        None => "whoever tells the story".into(),
+    };
+    let line = match s.profile.perspective.as_str() {
+        "first" => format!("The narration calls the player character {player} \"I\", \"me\" and \"my\"."),
+        "third" => format!("The narration calls the player character {player} by name. In the narration, \"I\", \"me\" and \"my\" outside quotes are {teller}, never the player character; in the player's own messages they are the player character."),
+        _ => format!("The narration calls the player character {player} \"you\". In the narration, \"I\", \"me\" and \"my\" outside quotes are {teller}, never the player character; in the player's own messages they are the player character."),
+    };
+    format!("<voice>{line}</voice>\n")
+}
+
+/// The card's own character, when a story told in the first person is told by them: a solo
+/// Character card. Worlds, Scenarios and groups have many voices.
+pub(crate) fn narrating_character(s: &StoryIn) -> Option<String> {
+    (s.card.kind == "character" && s.card.cast.as_deref().unwrap_or("solo") == "solo" && s.members.is_empty()).then(|| clean(&s.card.name))
+}
+
+/// The same for Rust's own check of the tracker's answer (delta::own_changes): the card's
+/// character among the people in view, by name.
+pub fn voice_of(s: &StoryIn, view: &crate::world::delta::TrackerView) -> crate::world::delta::Voice {
+    let name = narrating_character(s);
+    let teller = name.as_deref().map(crate::world::build::simplify);
+    let narrator = teller.and_then(|t| view.people.iter().find(|p| crate::world::build::simplify(&p.1) == t).map(|p| p.0));
+    crate::world::delta::Voice { perspective: s.profile.perspective.clone(), player: s.player.name.clone(), narrator, narrator_name: name.filter(|_| narrator.is_some()) }
+}
+
+/// The narration as the tracker reads it: with the card's character telling it in the first
+/// person, their "I", "me" and "my" (outside quotes) become their name, so no "I" is left to be
+/// taken for the player character. Told the voice in words, Gemma 4 still put the teller's
+/// recoil on the player as an injury (lab, 2026-12-19). Grammar suffers ("Token flop back"),
+/// meaning doesn't. Quotes are checked against this same text. Unchanged for a story told by the
+/// player character in the first person, or with nobody known telling it.
+pub fn as_told(s: &StoryIn, text: &str) -> String {
+    let Some(name) = narrating_character(s).filter(|_| s.profile.perspective != "first") else { return text.to_string() };
+    let swap = |w: &str| -> Option<String> {
+        let lower = w.to_lowercase().replace('\u{2019}', "'");
+        Some(match lower.as_str() {
+            "i" | "me" | "myself" => name.clone(),
+            "my" | "mine" => format!("{name}'s"),
+            "i'm" => format!("{name} is"),
+            "i've" => format!("{name} has"),
+            "i'd" => format!("{name} would"),
+            "i'll" => format!("{name} will"),
+            _ => return None,
+        })
+    };
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut word = String::new();
+    for c in text.chars().chain(std::iter::once('\0')) {
+        if c.is_alphanumeric() || c == '\'' || c == '\u{2019}' {
+            word.push(c);
+            continue;
+        }
+        if !word.is_empty() {
+            match swap(&word) {
+                Some(r) => out.push_str(&r),
+                None => out.push_str(&word),
+            }
+            word.clear();
+        }
+        if c != '\0' {
+            out.push(c);
+        }
+    }
     out
 }
 
@@ -464,10 +542,13 @@ pub fn interpreter_prefix() -> String {
 /// Dialogue never reaches it: what people say is taken out of the narration here, and Rust checks
 /// every change's quote against the same text, so no change can come from inside the quotes.
 /// `directed`: the turn was the player's word (nudge.rs), and the tracker records all of it.
-pub fn tracker_prompt(s: &StoryIn, state_json: &str, narration: &str, retry: Option<(&str, &str)>, directed: bool) -> String {
-    let mut user = format!("<state>\n{state_json}\n</state>\n<narration>\n{}\n</narration>", clean(&speech::without(narration)));
+pub fn tracker_prompt(s: &StoryIn, state_json: &str, narration: &str, retry: Option<(&str, &str)>, directed: bool, skipped: bool) -> String {
+    let mut user = format!("<state>\n{state_json}\n</state>\n<narration>\n{}\n</narration>", clean(&as_told(s, &speech::without(narration))));
     if directed {
         user += "\n<directed/>";
+    }
+    if skipped {
+        user += "\n<skipped/>";
     }
     if let Some((attempt, refused)) = retry {
         user += &format!("\n<previous_attempt>\n{attempt}\n</previous_attempt>\n<refused>\n{refused}\n</refused>");
@@ -478,7 +559,7 @@ pub fn tracker_prompt(s: &StoryIn, state_json: &str, narration: &str, retry: Opt
 /// The part of every tracker request in a story that never changes (instructions, the cards,
 /// the solved examples), for warming its slot.
 pub fn tracker_prefix(s: &StoryIn) -> String {
-    BOS.to_string() + &turn("system", &system(prompt::TRACKER, &world_block(s, 800))) + tracker_examples()
+    BOS.to_string() + &turn("system", &system(prompt::TRACKER, &(world_block(s, 800) + &voice_block(s)))) + tracker_examples()
 }
 
 /// Solved passages from other stories, between the tracker's instructions and the real passage
@@ -547,14 +628,14 @@ pub fn performer_prompt(s: &StoryIn, job: &str) -> String {
 
 /// The part of every Performer request in a story that never changes, for warming its slot.
 pub fn performer_prefix(s: &StoryIn) -> String {
-    BOS.to_string() + &turn("system", &system(prompt::PERFORMER, &world_block(s, 1500)))
+    BOS.to_string() + &turn("system", &system(prompt::PERFORMER, &(world_block(s, 1500) + &voice_block(s))))
 }
 
 /* Archivist and recap */
 
 /// The thread keeper's request: the card and player, then <time>, <threads> and <story>.
 pub fn archivist_prompt(s: &StoryIn, job: &str) -> String {
-    let sys = system(prompt::ARCHIVIST, &world_block(s, 1200));
+    let sys = system(prompt::ARCHIVIST, &(world_block(s, 1200) + &voice_block(s)));
     BOS.to_string() + &turn("system", &sys) + &turn("user", job) + MODEL_OPEN
 }
 
@@ -876,6 +957,26 @@ mod kind_tests {
     }
 
     #[test]
+    fn the_tracker_reads_the_tellers_i_as_their_name() {
+        let s = story("character", None);
+        assert_eq!(
+            as_told(&s, "I flop back. My eyes are on you, and I\u{2019}m grinning. \"...\" Mine."),
+            "Card flop back. Card's eyes are on you, and Card is grinning. \"...\" Card's."
+        );
+        // Words that only start like them stay.
+        assert_eq!(as_told(&s, "Imagine my myth."), "Imagine Card's myth.");
+        // The player telling it as I, a group, or a world: nothing changes.
+        let mut first = story("character", None);
+        first.profile.perspective = "first".into();
+        assert_eq!(as_told(&first, "I flop back."), "I flop back.");
+        assert_eq!(as_told(&story("character", Some("group")), "I flop back."), "I flop back.");
+        assert_eq!(as_told(&story("world", None), "I flop back."), "I flop back.");
+        // Every reading job hears whose voice it is.
+        assert!(voice_block(&s).contains("are Card, who tells the story"));
+        assert!(tracker_prefix(&s).contains("<voice>") && performer_prefix(&s).contains("<voice>") && archivist_prompt(&s, "x").contains("<voice>"));
+    }
+
+    #[test]
     fn each_card_kind_gets_its_own_story_section_and_only_that() {
         let all = [prompt::NARRATOR_WORLD, prompt::NARRATOR_SCENARIO, prompt::NARRATOR_CHARACTER, prompt::NARRATOR_GROUP];
         for (s, want) in [
@@ -936,9 +1037,9 @@ mod kind_tests {
         assert_eq!(p.matches("</nudge>").count(), 1);
         assert!(!prompter_prompt(&s, &[], "Slow down.").contains("<people>\n"), "nobody here, no list");
         // The tracker's instructions explain the tag; only a directed reply carries it.
-        let tags = |directed| tracker_prompt(&s, "{}", "You win.", None, directed).matches("<directed/>").count();
+        let tags = |directed| tracker_prompt(&s, "{}", "You win.", None, directed, false).matches("<directed/>").count();
         assert_eq!(tags(true), tags(false) + 1);
-        assert!(tracker_prompt(&s, "{}", "You win.", None, true).contains("</narration>\n<directed/>"));
+        assert!(tracker_prompt(&s, "{}", "You win.", None, true, false).contains("</narration>\n<directed/>"));
     }
 
     #[test]
@@ -976,7 +1077,7 @@ mod kind_tests {
     #[test]
     fn the_warmed_starts_are_where_every_request_begins() {
         let s = story("world", None);
-        let tracked = tracker_prompt(&s, "{}", "The rain stops.", Some(("{}", "nothing")), true);
+        let tracked = tracker_prompt(&s, "{}", "The rain stops.", Some(("{}", "nothing")), true, false);
         assert!(tracked.starts_with(&tracker_prefix(&s)));
         assert!(performer_prompt(&s, "<react/>").starts_with(&performer_prefix(&s)));
         assert!(performer_prompt(&s, "<offscreen/>").starts_with(&performer_prefix(&s)));

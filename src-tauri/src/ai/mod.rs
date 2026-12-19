@@ -65,9 +65,12 @@ use compose::{StoryIn, BOS, MODEL_OPEN};
 use story::note_key;
 
 /// The history window is rebuilt once the narrator prompt passes this many tokens...
-const SOFT_LIMIT: usize = 28_000;
+/// It shares the local KV pool (engine::POOL_CTX, 40K) with every other job's slot: at 28K the
+/// narrator alone left the others 4K between them, and they were purged and read again from the
+/// top turn after turn (friend's logs, Dec 2026). Older turns come back through memory recall.
+const SOFT_LIMIT: usize = 18_000;
 /// ...down to about this many, so the next rebuild is many turns away.
-const TARGET: usize = 17_000;
+const TARGET: usize = 11_000;
 /// EmbeddingGemma 2 output size.
 const EMBED_DIMS: usize = 768;
 /// Epilogues get room to breathe.
@@ -739,7 +742,13 @@ impl Ai {
         }
         let file = kv_file(chat);
         match llama::slot_file(&self.http, &self.engine.narrator, SLOT_NARRATOR, "save", &file).await {
-            Ok(()) => self.prune_kv(),
+            // An empty slot (narration on the API, or the pool purged it) would overwrite the
+            // story's last good cache with nothing: saves "done in 1 ms" did (friend's logs,
+            // Dec 2026). Nothing worth keeping, nothing kept.
+            Ok(0) => {
+                let _ = fs::remove_file(self.paths.kv_dir().join(&file));
+            }
+            Ok(_) => self.prune_kv(),
             Err(e) => eprintln!("[ai] slot save failed: {e}"),
         }
     }
@@ -775,7 +784,8 @@ impl Ai {
             self.save_slot(&other).await;
         }
         let file = kv_file(chat);
-        if self.paths.kv_dir().join(&file).is_file() && let Err(e) = llama::slot_file(&self.http, &self.engine.narrator, SLOT_NARRATOR, "restore", &file).await {
+        // With narration on the API, a restored cache would only sit in the shared pool.
+        if !api::narrating() && self.paths.kv_dir().join(&file).is_file() && let Err(e) = llama::slot_file(&self.http, &self.engine.narrator, SLOT_NARRATOR, "restore", &file).await {
             eprintln!("[ai] slot restore failed, rebuilding: {e}");
         }
         *slot = Some(chat.to_string());
@@ -864,9 +874,12 @@ impl Ai {
             .iter()
             .map(|m| Live { id: m.id.clone(), variant: if m.role == "narrator" { story::variant(&m.text) } else { String::new() } })
             .collect();
-        let report = w.sync(&live, s.reroll_of.as_deref())?;
+        let report = w.sync_as(&live, s.reroll_of.as_deref(), s.reworded.as_deref())?;
         for t in &report.undone {
             w.forget_turn(t)?;
+        }
+        if report.reworded {
+            eprintln!("[ai] world sync: the newest reply was reworded, what happened stays");
         }
         if !report.undone.is_empty() || !report.stashed.is_empty() || !report.restored.is_empty() {
             eprintln!("[ai] world sync: undid {}, stashed {}, restored {}", report.undone.len(), report.stashed.len(), report.restored.len());
@@ -1833,6 +1846,13 @@ impl Ai {
         intent.say = said.join(" ");
         intent.normalize(&scene);
         intent.hold_price_questions(&last.text);
+        // The turn jumps the story ahead itself ("Time skip 8 hours later"): the clock goes with
+        // it after everything here resolves, so a wait or rest read from the same words isn't
+        // counted on top.
+        let skip = { crate::world::clock::skip_ahead(&last.text, lock(&world).now()?) };
+        if skip.is_some() {
+            intent.actions.retain(|a| a.kind != "wait" && a.kind != "rest");
+        }
         if !sys.economy {
             intent.actions.retain(|a| !crate::world::resolve::DEALS.contains(&a.kind.as_str()));
         }
@@ -2048,6 +2068,23 @@ impl Ai {
             }
         };
         let event_note = crate::world::events::with_event_lines(scenario_lines, event_note);
+        if let Some(m) = skip.filter(|_| !resolution.player_died) {
+            let mut w = lock(&world);
+            w.set_turn(&last.id, "")?;
+            // The narration's own words for the jump ("eight hours later") aren't more time on
+            // top, and the tracker may follow the story to wherever it finds the player then.
+            let r = (|| {
+                let t = w.advance(m)?;
+                w.set_meta("rested", "1")?;
+                w.set_meta("skipped_turn", &last.id)?;
+                Ok::<_, String>(t)
+            })();
+            w.set_turn("", "")?;
+            let t = r?;
+            let span = crate::world::clock::span(m);
+            eprintln!("[ai] time skip: {span}, to {}", crate::world::clock::describe(t));
+            resolution.lines.push(format!("Time moves on {span}, to {}.", crate::world::clock::describe(t)));
+        }
         // The time of day, when it moved on to a new part of the day.
         let time_note = if !sys.time {
             None
@@ -2118,7 +2155,7 @@ impl Ai {
             eprintln!("[ai] tracker: this reply answers the player's word, so the referee's limits are lifted");
         }
         let world = self.world(&s.chat_id)?;
-        let (seen, view, schema) = {
+        let (seen, view, schema, ids, voice) = {
             let w = lock(&world);
             if w.meta(&marker)?.as_deref() == Some(variant.as_str()) {
                 return Ok(None);
@@ -2128,11 +2165,23 @@ impl Ai {
             if view.here.is_none() {
                 return Ok(None);
             }
-            // Ids in the answer are limited to the ones in this view.
-            let json = serde_json::to_string(&view).map_err(|e| e.to_string())?;
-            let schema = crate::world::delta::schema_for(&view, directed);
-            (view, json, schema)
+            // The tracker sees one number per thing (ShownIds); ids in its answer are limited to
+            // the ones in this view, and turned back into the world's own before anything else.
+            let (shown, ids) = view.shown();
+            let json = serde_json::to_string(&shown).map_err(|e| e.to_string())?;
+            let schema = crate::world::delta::schema_for(&shown, directed);
+            let voice = compose::voice_of(s, &view);
+            (view, json, schema, ids, voice)
         };
+        // The turn it answers jumped the story ahead (clock::skip_ahead): the engine already moved
+        // the clock, and the passage may pick up wherever the player is by then.
+        let skipped = match s.history.len().checked_sub(2).and_then(|i| s.history.get(i)).filter(|m| m.role == "player") {
+            Some(m) => lock(&world).meta("skipped_turn")?.as_deref() == Some(m.id.as_str()),
+            None => false,
+        };
+        // What the tracker's quotes are checked against: the narration as it reads it, without
+        // its dialogue and with the teller's "I" as their name (compose::as_told).
+        let plain = compose::as_told(s, &crate::world::speech::without(&reply.text));
         // What an applied batch did, for the change notice, and where it sits in the journal, so
         // the notice's Undo can take back exactly that batch (World::untrack). The span is kept
         // outside the journal, like the notice itself.
@@ -2147,7 +2196,7 @@ impl Ai {
         let mut last: Option<(Vec<crate::world::delta::Delta>, Vec<usize>)> = None;
         let mut told = String::new();
         for attempt in 1..=3 {
-            let prompt = compose::tracker_prompt(s, &view, &reply.text, retry.as_ref().map(|(a, b)| (a.as_str(), b.as_str())), directed);
+            let prompt = compose::tracker_prompt(s, &view, &reply.text, retry.as_ref().map(|(a, b)| (a.as_str(), b.as_str())), directed, skipped);
             let body = profiles::data(engine::SLOT_TRACKER, &prompt, 700, 0.1, schema.clone());
             let text = match llama::complete(&self.http, &self.engine.narrator, body).await {
                 Ok(t) => t,
@@ -2165,6 +2214,13 @@ impl Ai {
                     r
                 }
                 Ok(deltas) => {
+                    let proposed = deltas.len();
+                    let deltas = ids.back(deltas);
+                    let (deltas, moved) = crate::world::delta::own_changes(deltas, &voice, &plain);
+                    let (deltas, tidied) = crate::world::delta::tidy(deltas, &seen, &plain);
+                    for n in moved.iter().chain(&tidied) {
+                        eprintln!("[ai] tracker: {n}");
+                    }
                     // Applied even when the player has already sent their next message: that turn
                     // waits for this prewarm to let go of the narrator slot, so nothing has moved
                     // underneath us, and the changes are journaled under this reply's id and
@@ -2172,18 +2228,18 @@ impl Ai {
                     // them here (as this once did) lost every change of a reply the player
                     // answered quickly, since only the newest reply is ever tracked.
                     let mut w = lock(&world);
-                    let proposed = deltas.len();
                     let deltas = w.without_noops(deltas)?;
-                    // The refusals count the changes that are left, so a retry is shown those.
-                    if deltas.len() != proposed {
-                        attempt = json!({ "changes": deltas }).to_string();
+                    // The refusals count the changes that are left, so a retry is shown those,
+                    // in the ids the tracker was shown.
+                    if deltas.len() != proposed || !moved.is_empty() || !tidied.is_empty() {
+                        attempt = json!({ "changes": ids.shown_again(&deltas) }).to_string();
                     }
                     let rested = w.meta("rested")?.as_deref() == Some("1");
                     let from = w.journal_end()?;
                     w.set_turn(&reply.id, &variant)?;
                     // Quotes are checked against the narration without its dialogue: a change
                     // quoting what someone said is refused.
-                    let result = w.apply_deltas_as(&deltas, &crate::world::speech::without(&reply.text), directed).and_then(|r| {
+                    let result = w.apply_deltas_as(&deltas, &plain, directed).and_then(|r| {
                         if r.is_ok() {
                             w.set_meta(&marker, &variant)?;
                         }
@@ -2228,7 +2284,7 @@ impl Ai {
                 let rested = w.meta("rested")?.as_deref() == Some("1");
                 let from = w.journal_end()?;
                 w.set_turn(&reply.id, &variant)?;
-                let result = w.apply_deltas_as(&keep, &crate::world::speech::without(&reply.text), directed).and_then(|r| {
+                let result = w.apply_deltas_as(&keep, &plain, directed).and_then(|r| {
                     w.set_meta(&marker, &variant)?;
                     Ok(r)
                 });
@@ -2358,8 +2414,19 @@ impl Ai {
             };
             let Some(here) = here else { return Ok(()) };
             let text = format!("{said}\n{}", reply.text);
-            let ids: Vec<i64> = w.minded_at(here)?.into_iter().filter(|(_, n)| minds::mentioned(&text, n)).map(|(id, _)| id).take(6).collect();
+            let minded = w.minded_at(here)?;
+            let mut ids: Vec<i64> = minded.iter().filter(|(_, n)| minds::mentioned(&text, n)).map(|(id, _)| *id).take(6).collect();
+            // Someone in the scene can be in every line of it without being named: the card's own
+            // character telling the story as "I", or the only person there, spoken to as "miss".
+            // Token went the whole checkpoint scene, a date she was pushed into included, without
+            // one reaction, and felt "neutral" to the end (friend's logs, Dec 2026).
+            let teller = compose::narrating_character(s).map(|n| crate::world::build::simplify(&n));
+            let unnamed = minded.iter().filter(|(id, n)| !ids.contains(id) && (minded.len() == 1 || teller.as_deref() == Some(crate::world::build::simplify(n).as_str())));
+            let unnamed: Vec<i64> = unnamed.map(|(id, _)| *id).collect();
+            ids.extend(unnamed);
+            ids.truncate(6);
             if ids.is_empty() {
+                eprintln!("[ai] performer: nobody with a mind is in this reply, no call");
                 return Ok(());
             }
             (ids.clone(), w.cast_block(&ids, &player_name, false)?, crate::world::clock::describe(w.now()?))
@@ -2633,7 +2700,17 @@ impl Ai {
     /// Applied under the newest narrator message and its version, like the tracker, so deleting
     /// or rerolling it undoes the changes. Thrown away if the story moves on meanwhile.
     async fn keep_threads(self: Arc<Self>, s: StoryIn, seq: u64) {
-        if let Err(e) = self.keep_threads_turn(&s, seq).await {
+        // One reading per story at a time: syncs that follow each other closely (an edit, the
+        // choices drawer, switching stories) each started one, and the Archivist read the same
+        // exchange twice in a row (friend's logs, Dec 2026). The later sync's reading is the one
+        // that matters, and a reading under way already covers the same reply.
+        static READING: StdMutex<Option<std::collections::HashSet<String>>> = StdMutex::new(None);
+        if !lock(&READING).get_or_insert_with(Default::default).insert(s.chat_id.clone()) {
+            return;
+        }
+        let r = self.keep_threads_turn(&s, seq).await;
+        lock(&READING).get_or_insert_with(Default::default).remove(&s.chat_id);
+        if let Err(e) = r {
             eprintln!("[ai] archivist failed: {e}");
         }
     }
@@ -2999,7 +3076,9 @@ impl Ai {
             if open == Open::Reply && let Some(before) = story.history.last() {
                 phrases::remember(&mut lock(&self.stories).get(&chat).generated, &note_key(before), &told);
             }
-            if let Some(t) = end.timings {
+            if let Some(t) = end.timings.as_ref().filter(|t| t["api"].as_bool() == Some(true)) {
+                eprintln!("[ai] narrator via API, build={build_ms}ms gen={} ({:.1} t/s)", t["predicted_n"], t["predicted_per_second"].as_f64().unwrap_or(0.0));
+            } else if let Some(t) = end.timings {
                 eprintln!(
                     "[ai] narrator seed={seed} build={build_ms}ms cached={} new={} ({:.0}ms) gen={} ({:.1} t/s)",
                     t["cache_n"],
@@ -3301,8 +3380,12 @@ async fn prewarm_story(ai: Arc<Ai>, story: StoryIn) -> Result<Fate, String> {
     phrases::relearn(&chat, &story.history, &generated);
     ai.claim_slot(&mut slot, &chat).await;
     let prompt = ai.narrator_prompt(&story, Open::None, None, &Query::default()).await;
-    // Online Only: nothing local to warm.
-    if !ai.engine.narrator.is_offline() {
+    // Online Only, or narration going to the API: nothing local to warm. Warming the local
+    // narrator anyway read its whole prompt into the shared KV pool after every turn (up to 19K
+    // tokens, 37 times in one evening) and pushed the tracker, interpreter and Archivist out of
+    // their caches; 48 of their calls started cold (friend's logs, Dec 2026). If the API fails,
+    // the local narrator reads the prompt then, once.
+    if !ai.engine.narrator.is_offline() && !api::narrating() {
         let body = json!({ "prompt": prompt, "id_slot": SLOT_NARRATOR, "cache_prompt": true, "n_predict": 0 });
         if let Err(e) = llama::complete(&ai.http, &ai.engine.narrator, body).await {
             eprintln!("[ai] prewarm failed: {e}");
@@ -4247,6 +4330,56 @@ mod lab_tests {
     use super::*;
 
     const INTRO: &str = "Rain hammers the shutters of the Gilded Hound, a cramped harbor tavern that smells of tar and wet wool. Fishermen crowd the long tables, and a fire spits in the hearth.\n\nIn the corner booth, Mira Solis turns a copper coin over her knuckles, watching the door. Across from her, Kaito leans back with his boots on the bench, a half-finished cider at his elbow. By the fire, a broad man in a salt-stained captain's coat sits alone, his eyes on the two of them.";
+
+    /// Live: the tracker on three passages from the friend's logs (Dec 2026), a first person
+    /// character card ("my paw") where the player is "you", on a running llama-server
+    /// (WUPI_LLM_URL). Prints the raw answer and what Rust keeps of it.
+    ///   cargo test --lib lab_tracker_voice_live -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn lab_tracker_voice_live() {
+        let url = std::env::var("WUPI_LLM_URL").expect("set WUPI_LLM_URL");
+        let http = reqwest::Client::new();
+        let s: StoryIn = serde_json::from_value(json!({
+            "chatId": "lab-voice",
+            "card": { "kind": "character", "name": "Token", "description": "Token, stage name Femtanyl: a 22 year old anthropomorphic cartoon cat girl with white fur, a notched ear and a long tail. A breakcore artist, manic, chaotic and self-destructive, who carries a switchblade and a cassette-case sampler. She tells her story in the first person." },
+            "player": { "name": "Zakari Stone", "description": "29, a USPF checkpoint officer: patrol uniform, visor helmet, service sidearm." },
+            "profile": {},
+            "history": []
+        }))
+        .unwrap();
+        let view = crate::world::delta::TrackerView {
+            time: "Day 1, 09:24".into(),
+            here: Some((2, "Checkpoint Desk".into())),
+            exits: vec![(3, "Main Queue".into()), (4, "Back Office/Admin".into())],
+            nearby: vec![],
+            in_town: true,
+            people: vec![(2, "Token".into(), "neutral".into())],
+            carrying: vec![(1, "Patrol Uniform".into(), 1), (2, "Visor Helmet".into(), 1), (4, "Service Sidearm".into(), 1), (8, "Encrypted Radio".into(), 1)],
+            items_here: vec![(10, "Transit & Resonance Permit".into())],
+            coins: vec!["gold".into(), "silver".into(), "copper".into()],
+        };
+        let (shown, ids) = view.shown();
+        let voice = compose::voice_of(&s, &view);
+        assert_eq!(voice.narrator, Some(2));
+        for (n, passage) in LAB_PASSAGES.iter().enumerate() {
+            let json = serde_json::to_string(&shown).unwrap();
+            let prompt = compose::tracker_prompt(&s, &json, passage, None, false, false);
+            let body = profiles::data(engine::SLOT_TRACKER, &prompt, 700, 0.1, crate::world::delta::schema_for(&shown, false));
+            let started = std::time::Instant::now();
+            let r: Value = http.post(format!("{url}/completion")).json(&body).send().await.unwrap().json().await.unwrap();
+            let text = r["content"].as_str().unwrap_or_default().to_string();
+            println!("\n=== PASSAGE {} ({} ms)\nRAW: {text}", n + 1, started.elapsed().as_millis());
+            let plain = compose::as_told(&s, &crate::world::speech::without(passage));
+            let d = crate::world::delta::parse(&text).unwrap_or_default();
+            let d = ids.back(d);
+            let (d, moved) = crate::world::delta::own_changes(d, &voice, &plain);
+            let (d, tidied) = crate::world::delta::tidy(d, &view, &plain);
+            println!("KEPT: {:?}\nNOTES: {:?}", d.iter().map(|x| x.label()).collect::<Vec<_>>(), moved.iter().chain(&tidied).collect::<Vec<_>>());
+        }
+    }
+
+    const LAB_PASSAGES: [&str; 3] = ["A slow blink. One ear folds down halfway.\n\n“Wow. ‘Only speak to us humans if you have to.’ Didn’t realize I was being ethnically profiled by a lecture’s worth of small print.” I slap both paws flat on the table, leaning forward until my nose is nearly touching the glass between us. “Listen, Officer, I get it, I really do. Big scary cartoon cat wants out of her containment bubble to go play a concert, you’ve got a quota for creative paperwork, and somewhere upstairs AM-NET wants to build a dossier with my face on every wanted-board in the tri-district. I’ve done this dance. I know the steps. Both feet on the floor, speak when spoken to, don’t hiss at the nice officers.”\n\nI flop back into the chair, tail thumping the wall behind me with the rhythm of a fast breakbeat. My eyes are still on you—pupils wide, dark slits blurring around the edges in the buzz of the fluorescent lights. Under the table, my free paw reaches into the pocket of my sleeve and returns with a small, worn switchblade, which I flip open against the edge of the table without looking at it.\n\n“Yeah. I understand.”\n\nThe blade makes a thin, deliberate scratch against the laminate. Red doesn’t well up. Not yet.\n\n“Ask your questions, Officer.”", "The bandage wrap comes toward me and my body does what it always does when an outside hand gets too fast and too close: a full-system recoil, the kind that slams my hip back into the chair hard enough to rattle the bolts. My spine claws the wall, shoulder blades pinning up under my fur, ears jammed flat against my skull and slipping from pink to pale. The lamplight catches my eyes and, for one flickering half-second, the fog of manic energy drains out of the room like someone pulled a plug, and what’s left behind is something very still and very silent and very not-Tokyo-westside-colorful-anime-girl.\n\nWe don’t know you. We don’t know that hand or those boots or that bandage. We don’t know what the code is on the emergency medical kit.\n\nThen, just as fast, it passes. The bright haze slams back into my pupils, and I let my shoulders drop, bleeding arm held out away from me like it’s somebody else’s, tail re-spooling to full chaotic trickster-pixie warp mode.\n\n“Whoa-whoa-whoa, Easy there Officer Hands, did they teach you to play doctor at the academy or is this you improvising?” I hold the wounded arm further back, dripping. “I appreciate the Salvation Army Triple-A roadside assistance, really, warms my cold black heart, but actually touching me is going to void my imagination points, so you should not touch me, Big Blue. Non-optional. Not negotiable. Don’t make me ask twice, I don’t ask twice, usually I just bite.”", "The fluorescent light above us flickers, just once, and in the half-second of stutter my pupils blow wide and bright before snapping back to sharp vertical slits. My tail has gone very still behind me, which is never a good sign.\n\n\"Bread and circuses,\" I repeat, tasting the words like they're something stale. \"Cute. Real cute. You know what else is bread and circuses, Officer? This. This whole checkpoint. This room. The glass and the questions and the little stamp at the end that says I'm allowed to exist in your world for a few more hours.\" My voice drops to something almost quiet, which for me is practically a whisper. \"You think I don't know what 'things could happen' means? I've had things happen to me. I've had things happen TO me by people who talk exactly like you're talking right now.\"\n\nI pick up the knife again, turning it over and over in my paw, the blade catching the light in slow lazy arcs. Not threatening. Just... present. Like a fidget spinner made of steel and bad decisions.\n\n\"But sure. Loud is protected. Dangerous is actionable. And I'm just a loud little cat with a music career and a bus pass.\" I set the knife down, flat, and fold my paws on the table like a very good student. \"So. What's next on the checklist? Or are you gonna stand there and try to spook me with your cop voice until my train leaves without me?\""];
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore]

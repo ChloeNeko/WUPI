@@ -297,6 +297,304 @@ pub struct TrackerView {
     pub coins: Vec<String>,
 }
 
+/// The ids the tracker is shown, one number per thing across places, people and items. The
+/// world numbers each kind on its own, so person 2, place 2 and item 2 once sat side by side in
+/// one view, and Gemma 4 E4B renamed the Visor Helmet (item 2) "Token" after the person 2
+/// (friend's logs, Dec 2026). `shown` gives the tracker a view with no number used twice, and
+/// `back` turns its answer into the world's own ids again.
+#[derive(Clone, Debug, Default)]
+pub struct ShownIds {
+    places: Vec<(i64, i64)>,
+    people: Vec<(i64, i64)>,
+    items: Vec<(i64, i64)>,
+}
+
+impl TrackerView {
+    /// This view with every id renumbered from 1, and the way back.
+    pub fn shown(&self) -> (TrackerView, ShownIds) {
+        let mut ids = ShownIds::default();
+        let mut next = 0i64;
+        let mut take = |list: &mut Vec<(i64, i64)>, real: i64| -> i64 {
+            if let Some((s, _)) = list.iter().find(|(_, r)| *r == real) {
+                return *s;
+            }
+            next += 1;
+            list.push((next, real));
+            next
+        };
+        let mut v = self.clone();
+        if let Some(h) = v.here.as_mut() {
+            h.0 = take(&mut ids.places, h.0);
+        }
+        for e in v.exits.iter_mut().chain(v.nearby.iter_mut()) {
+            e.0 = take(&mut ids.places, e.0);
+        }
+        for p in v.people.iter_mut() {
+            p.0 = take(&mut ids.people, p.0);
+        }
+        for c in v.carrying.iter_mut() {
+            c.0 = take(&mut ids.items, c.0);
+        }
+        for i in v.items_here.iter_mut() {
+            i.0 = take(&mut ids.items, i.0);
+        }
+        (v, ids)
+    }
+}
+
+impl ShownIds {
+    fn real(list: &[(i64, i64)], shown: i64) -> Option<i64> {
+        list.iter().find(|(s, _)| *s == shown).map(|(_, r)| *r)
+    }
+
+    /// A shown number that isn't in the view becomes -1, which names nothing, so the world
+    /// refuses it instead of reading it as some other thing that happens to have that id.
+    fn place(&self, id: i64) -> i64 {
+        Self::real(&self.places, id).unwrap_or(-1)
+    }
+
+    fn item(&self, id: i64) -> i64 {
+        Self::real(&self.items, id).unwrap_or(-1)
+    }
+
+    fn who(&self, w: Who) -> Who {
+        match w {
+            Who::Id(id) => Who::Id(Self::real(&self.people, id).unwrap_or(-1)),
+            n => n,
+        }
+    }
+
+    /// Changes in the world's ids put back into the ones the tracker was shown, for showing it
+    /// its own attempt on a retry.
+    pub fn shown_again(&self, deltas: &[Delta]) -> Vec<Delta> {
+        let flip = |l: &Vec<(i64, i64)>| l.iter().map(|(a, b)| (*b, *a)).collect();
+        ShownIds { places: flip(&self.places), people: flip(&self.people), items: flip(&self.items) }.back(deltas.to_vec())
+    }
+
+    /// The tracker's changes in the world's own ids. A learned id says by itself what kind of
+    /// thing it is, so the subject follows the id, whatever the answer called it.
+    pub fn back(&self, deltas: Vec<Delta>) -> Vec<Delta> {
+        deltas
+            .into_iter()
+            .map(|d| match d {
+                Delta::Move { who, to, quote } => Delta::Move { who: self.who(who), to: self.place(to), quote },
+                Delta::Go { to, place, quote } => Delta::Go { to: to.map(|t| self.place(t)), place, quote },
+                Delta::Gain { who, item, item_id, qty, quote } => Delta::Gain { who: self.who(who), item, item_id: item_id.map(|i| self.item(i)), qty, quote },
+                Delta::Lose { who, item_id, qty, quote } => Delta::Lose { who: self.who(who), item_id: self.item(item_id), qty, quote },
+                Delta::Give { from, to, item_id, quote } => Delta::Give { from: self.who(from), to: self.who(to), item_id: self.item(item_id), quote },
+                Delta::Attitude { who, attitude, quote } => Delta::Attitude { who: self.who(who), attitude, quote },
+                Delta::Learn { subject, id, quote } => {
+                    let kinds = [("location", &self.places), ("entity", &self.people), ("item", &self.items)];
+                    // The kind it was given first (right whenever its id is of that kind), then any.
+                    let found = kinds
+                        .iter()
+                        .filter(|(kind, _)| *kind == subject)
+                        .chain(kinds.iter())
+                        .find_map(|(kind, list)| Self::real(list, id).map(|r| (kind.to_string(), r)));
+                    match found {
+                        Some((subject, id)) => Delta::Learn { subject, id, quote },
+                        None => Delta::Learn { subject, id: -1, quote },
+                    }
+                }
+                Delta::Death { who, quote } => Delta::Death { who: self.who(who), quote },
+                // The dead aren't in the view, so whoever comes back is named by the world's id.
+                Delta::Revive { who, cause_item, quote } => Delta::Revive { who, cause_item: if cause_item == 0 { 0 } else { self.item(cause_item) }, quote },
+                Delta::Heal { who, quote } => Delta::Heal { who: self.who(who), quote },
+                Delta::Money { from, to, amount, coin, quote } => Delta::Money { from: from.map(|w| self.who(w)), to: to.map(|w| self.who(w)), amount, coin, quote },
+                Delta::Effect { who, name, kind, hours, quote } => Delta::Effect { who: self.who(who), name, kind, hours, quote },
+                Delta::Cure { who, name, quote } => Delta::Cure { who: self.who(who), name, quote },
+                Delta::Identify { item_id, item, quote } => Delta::Identify { item_id: self.item(item_id), item, quote },
+                d => d,
+            })
+            .collect()
+    }
+}
+
+/// How the narration names the player character, and who else says "I" in it.
+#[derive(Clone, Debug)]
+pub struct Voice {
+    /// "first", "second" (the default) or "third": the player's Perspective setting.
+    pub perspective: String,
+    /// The player character's name, for third person narration.
+    pub player: String,
+    /// The card's character in the world, when the story is told by them in the first person.
+    pub narrator: Option<i64>,
+    /// Their name, which stands for their "I" in the narration the tracker reads (compose::as_told).
+    pub narrator_name: Option<String>,
+}
+
+fn words_of(text: &str) -> Vec<String> {
+    normalize(text).split(' ').filter(|w| !w.is_empty()).map(String::from).collect()
+}
+
+const FIRST: [&str; 9] = ["i", "i'm", "i've", "i'd", "i'll", "me", "my", "mine", "myself"];
+const SECOND: [&str; 9] = ["you", "your", "yours", "yourself", "yourselves", "you're", "you've", "you'd", "you'll"];
+
+impl Voice {
+    fn names_player(&self, quote: &str) -> bool {
+        let w = words_of(quote);
+        match self.perspective.as_str() {
+            "first" => w.iter().any(|x| FIRST.contains(&x.as_str())),
+            "third" => {
+                let name = words_of(&self.player);
+                w.iter().any(|x| x.len() >= 3 && name.contains(x))
+            }
+            _ => w.iter().any(|x| SECOND.contains(&x.as_str())),
+        }
+    }
+
+    /// Someone other than the player character telling the story in the first person: their
+    /// "I", or the name that stands for it.
+    fn someone_else_says_i(&self, quote: &str) -> bool {
+        let w = words_of(quote);
+        let name = self.narrator_name.as_deref().map(words_of).unwrap_or_default();
+        self.perspective != "first" && w.iter().any(|x| FIRST.contains(&x.as_str()) || (x.len() >= 3 && name.iter().any(|n| x == n || *x == format!("{n}'s"))))
+    }
+}
+
+/// Changes the tracker pinned on the player character whose quote isn't about them at all. A
+/// character card told in the first person ("my paw reaches into my sleeve") had the small
+/// tracker give the player her switchblade, her knife and her mood "still and very silent"
+/// (friend's logs, Dec 2026): in second person narration the player character is "you", so a
+/// change about them has to say so. One the narrating character says "I" in is theirs instead,
+/// when it can be theirs; the rest are dropped. Returns what was kept and a note per change moved
+/// or dropped, for the log.
+pub fn own_changes(deltas: Vec<Delta>, voice: &Voice, narration: &str) -> (Vec<Delta>, Vec<String>) {
+    let is_player = |w: &Who| matches!(w, Who::Name(n) if n.eq_ignore_ascii_case("player"));
+    let mut kept = Vec::with_capacity(deltas.len());
+    let mut notes = Vec::new();
+    for d in deltas {
+        let about_player = match &d {
+            Delta::Gain { who, .. } | Delta::Effect { who, .. } | Delta::Cure { who, .. } | Delta::Death { who, .. } | Delta::Heal { who, .. } | Delta::Revive { who, .. } | Delta::Lose { who, .. } => is_player(who),
+            Delta::Give { from, .. } => is_player(from),
+            Delta::Eat { .. } | Delta::Sleep { .. } | Delta::Go { .. } => true,
+            _ => false,
+        };
+        // The whole sentence the quote comes from: a quote of a few words can leave out the
+        // "you" its sentence has ("he slides the tin lantern across the bar").
+        let around = sentence_of(narration, d.quote());
+        // The quote's own words first ("my paw closes on the knife" in a sentence that also
+        // looks at "you"), then its sentence's.
+        let quote_is_theirs = voice.someone_else_says_i(d.quote()) && !voice.names_player(d.quote());
+        if !about_player || (!quote_is_theirs && voice.names_player(&around)) {
+            kept.push(d);
+            continue;
+        }
+        let theirs = voice.narrator.filter(|_| quote_is_theirs || voice.someone_else_says_i(&around)).map(Who::Id);
+        let moved = match (d, theirs) {
+            (Delta::Gain { item, item_id, qty, quote, .. }, Some(w)) => Some(Delta::Gain { who: w, item, item_id, qty, quote }),
+            (Delta::Effect { name, kind, hours, quote, .. }, Some(w)) => Some(Delta::Effect { who: w, name, kind, hours, quote }),
+            (Delta::Cure { name, quote, .. }, Some(w)) => Some(Delta::Cure { who: w, name, quote }),
+            (Delta::Death { quote, .. }, Some(w)) => Some(Delta::Death { who: w, quote }),
+            (Delta::Heal { quote, .. }, Some(w)) => Some(Delta::Heal { who: w, quote }),
+            (d, _) => {
+                notes.push(format!("dropped {} (not about the player character)", d.label()));
+                None
+            }
+        };
+        if let Some(m) = moved {
+            notes.push(format!("{} belongs to the one telling the story", m.label()));
+            kept.push(m);
+        }
+    }
+    (kept, notes)
+}
+
+/// The words of what a view calls this place or item.
+fn names_of(view: &TrackerView, subject: &str, id: i64) -> Vec<String> {
+    let name = match subject {
+        "location" => view.here.iter().chain(view.exits.iter()).chain(view.nearby.iter()).find(|p| p.0 == id).map(|p| p.1.clone()),
+        _ => view.carrying.iter().find(|c| c.0 == id).map(|c| c.1.clone()).or_else(|| view.items_here.iter().find(|i| i.0 == id).map(|i| i.1.clone())),
+    };
+    name.map(|n| words_of(&n)).unwrap_or_default()
+}
+
+/// The sentence (or two, for a quote across a full stop) of the narration a quote is from, or the
+/// quote itself when it can't be found.
+fn sentence_of(narration: &str, quote: &str) -> String {
+    let q = normalize(quote);
+    let sentences: Vec<&str> = narration.split_inclusive(['.', '!', '?', '\n']).filter(|x| !x.trim().is_empty()).collect();
+    for span in [1, 2] {
+        for i in 0..sentences.len() {
+            let Some(group) = sentences.get(i..i + span) else { continue };
+            let joined = group.concat();
+            if normalize(&joined).contains(&q) {
+                return joined;
+            }
+        }
+    }
+    quote.to_string()
+}
+
+/// Clears out what a small tracker adds that changes nothing or isn't in the passage: the same
+/// thing learned again and again in one answer (item 17 three times, Token six), a "learn" or
+/// "identify" quoting a lone name, a new thing named with words the passage never uses (Token's
+/// knife came out as the "gutting knife" of the solved examples), and a carried thing
+/// "identified" as one of the people present. Kept changes keep their order.
+pub fn tidy(deltas: Vec<Delta>, view: &TrackerView, narration: &str) -> (Vec<Delta>, Vec<String>) {
+    let text = words_of(narration);
+    let in_text = |w: &str| -> bool {
+        text.iter().any(|t| {
+            let common = t.chars().zip(w.chars()).take_while(|(a, b)| a == b).count();
+            t == w || (common >= 3 && common + 2 >= t.chars().count().min(w.chars().count()))
+        })
+    };
+    const LINKS: [&str; 10] = ["a", "an", "the", "of", "some", "small", "old", "with", "and", "pair"];
+    let people: Vec<String> = view.people.iter().map(|p| super::build::simplify(&p.1)).collect();
+    let mut learned: Vec<(String, i64)> = Vec::new();
+    let mut kept = Vec::with_capacity(deltas.len());
+    let mut notes = Vec::new();
+    for d in deltas {
+        let short = words_of(d.quote()).len() < 3;
+        match d {
+            Delta::Learn { ref subject, id, .. } if short || learned.contains(&(subject.clone(), id)) => {
+                notes.push(format!("dropped {} (again, or no words of its own)", d.label()));
+            }
+            // "Token's pupils blow wide" learned about the permit on the desk: a quote about
+            // someone here that never names the thing it says it's about.
+            Delta::Learn { ref subject, id, ref quote } if subject != "entity" && {
+                let q = words_of(quote);
+                let thing = names_of(view, subject, id);
+                let about_someone = view.people.iter().any(|p| words_of(&p.1).iter().any(|n| n.len() >= 3 && q.iter().any(|w| w == n || *w == format!("{n}'s"))));
+                about_someone && !thing.iter().any(|t| t.len() >= 3 && q.iter().any(|w| w.starts_with(t.trim_end_matches('s'))))
+            } =>
+            {
+                notes.push(format!("dropped {} (it's about someone, not the {subject})", d.label()));
+            }
+            Delta::Learn { ref subject, id, .. } => {
+                learned.push((subject.clone(), id));
+                kept.push(d);
+            }
+            // "For a full three seconds" came back as 3 minutes, "one and a half seconds" as 15.
+            Delta::Time { ref quote, .. } if {
+                let w = words_of(quote);
+                let has = |l: &[&str]| w.iter().any(|x| l.contains(&x.as_str()));
+                has(&["second", "seconds", "moment", "instant", "heartbeat", "heartbeats", "breath"]) && !has(&["minute", "minutes", "hour", "hours", "day", "days", "night", "week", "weeks"])
+            } =>
+            {
+                notes.push(format!("dropped {} (seconds aren't minutes)", d.label()));
+            }
+            Delta::Identify { ref item, .. } if short || people.contains(&super::build::simplify(item)) => {
+                notes.push(format!("dropped {} (a person, or no words of its own)", d.label()));
+            }
+            Delta::Gain { who, item, item_id: None, qty, quote } => {
+                let named: Vec<&str> = item.split_whitespace().filter(|w| in_text(&normalize(w))).collect();
+                if named.iter().all(|w| LINKS.contains(&w.to_lowercase().as_str())) {
+                    notes.push(format!("dropped gain {item} (the passage never names it)"));
+                    continue;
+                }
+                let name = named.join(" ");
+                if name != item {
+                    notes.push(format!("{item} is named as the passage names it: {name}"));
+                }
+                kept.push(Delta::Gain { who, item: name, item_id: None, qty, quote });
+            }
+            d => kept.push(d),
+        }
+    }
+    (kept, notes)
+}
+
 /// A "new item" that's really just money: coins, a pouch of silver. A silver dagger is an item.
 pub(crate) fn is_money(name: &str) -> bool {
     const MONEY: [&str; 10] = ["coin", "coins", "copper", "coppers", "silver", "silvers", "gold", "golds", "money", "cash"];
@@ -1388,6 +1686,115 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The checkpoint scene from the friend's logs (Dec 2026): Token tells the story as "I",
+    /// the player is "you", and person 2, place 2 and item 2 all existed at once.
+    fn checkpoint() -> TrackerView {
+        TrackerView {
+            time: "Day 1, 09:24".into(),
+            here: Some((2, "Checkpoint Desk".into())),
+            exits: vec![(3, "Main Queue".into()), (4, "Back Office".into())],
+            nearby: vec![],
+            in_town: true,
+            people: vec![(2, "Token".into(), "neutral".into())],
+            carrying: vec![(1, "Patrol Uniform".into(), 1), (2, "Visor Helmet".into(), 1), (17, "gutting knife".into(), 1)],
+            items_here: vec![(10, "Transit Permit".into())],
+            coins: vec!["silver".into()],
+        }
+    }
+
+    fn deltas(v: Value) -> Vec<Delta> {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn the_tracker_sees_each_number_once_and_its_answer_comes_back_in_the_worlds_ids() {
+        let view = checkpoint();
+        let (shown, ids) = view.shown();
+        let mut numbers: Vec<i64> = shown.here.iter().map(|h| h.0).chain(shown.exits.iter().map(|e| e.0)).chain(shown.people.iter().map(|p| p.0)).chain(shown.carrying.iter().map(|c| c.0)).chain(shown.items_here.iter().map(|i| i.0)).collect();
+        let all = numbers.len();
+        numbers.sort();
+        numbers.dedup();
+        assert_eq!(numbers.len(), all, "no number names two things: {shown:?}");
+        let token = shown.people[0].0;
+        let helmet = shown.carrying[1].0;
+        let queue = shown.exits[0].0;
+        let back = ids.back(deltas(json!([
+            { "op": "attitude", "who": token, "attitude": "wary", "quote": "q" },
+            { "op": "lose", "who": "player", "item_id": helmet, "quote": "q" },
+            { "op": "move", "who": token, "to": queue, "quote": "q" },
+            // Called an item, but the number is Token's: the id says what it is.
+            { "op": "learn", "subject": "item", "id": token, "quote": "q" },
+            { "op": "gain", "who": "player", "item": "x", "item_id": 99, "quote": "q" },
+        ])));
+        assert!(matches!(&back[0], Delta::Attitude { who: Who::Id(2), .. }));
+        assert!(matches!(&back[1], Delta::Lose { item_id: 2, .. }));
+        assert!(matches!(&back[2], Delta::Move { who: Who::Id(2), to: 3, .. }));
+        assert!(matches!(&back[3], Delta::Learn { subject, id: 2, .. } if subject == "entity"));
+        assert!(matches!(&back[4], Delta::Gain { item_id: Some(-1), .. }), "a number it wasn't shown names nothing");
+        // And a retry shows it its own numbers again.
+        let again = ids.shown_again(&back[..3]);
+        assert!(matches!(&again[0], Delta::Attitude { who: Who::Id(w), .. } if *w == token));
+        assert!(matches!(&again[1], Delta::Lose { item_id, .. } if *item_id == helmet));
+    }
+
+    #[test]
+    fn what_the_one_telling_the_story_does_is_theirs_not_the_players() {
+        let voice = Voice { perspective: "second".into(), player: "Zakari Stone".into(), narrator: Some(2), narrator_name: Some("Token".into()) };
+        let narration = "My eyes are still on you, pupils wide. Under the table, my free paw reaches into the pocket of my sleeve and returns with a small, worn switchblade, which I flip open against the edge of the table without looking at it. The lamplight catches my eyes and, for one flickering half-second, the fog of manic energy drains out of the room. He slides the tin lantern across the bar to you.";
+        let (kept, notes) = own_changes(
+            deltas(json!([
+                { "op": "gain", "who": "player", "item": "switchblade", "quote": "returns with a small, worn switchblade" },
+                { "op": "effect", "who": "player", "name": "still and very silent", "kind": "other", "hours": 0, "quote": "the fog of manic energy drains out of the room" },
+                // The quote leaves out the "you" its sentence has.
+                { "op": "gain", "who": "player", "item": "tin lantern", "quote": "He slides the tin lantern across the bar" },
+                { "op": "eat", "food": true, "drink": false, "quote": "my free paw reaches into the pocket" },
+            ])),
+            &voice,
+            narration,
+        );
+        assert_eq!(kept.len(), 3, "{notes:?}");
+        assert!(matches!(&kept[0], Delta::Gain { who: Who::Id(2), item, .. } if item == "switchblade"), "{kept:?}");
+        assert!(matches!(&kept[1], Delta::Effect { who: Who::Id(2), .. }));
+        assert!(matches!(&kept[2], Delta::Gain { who: Who::Name(n), .. } if n == "player"));
+        // Nobody known telling it: changes not about the player are dropped, not given to them.
+        let (kept, _) = own_changes(
+            deltas(json!([{ "op": "gain", "who": "player", "item": "switchblade", "quote": "returns with a small, worn switchblade" }])),
+            &Voice { narrator: None, ..voice.clone() },
+            narration,
+        );
+        assert!(kept.is_empty());
+        // A first person story: "I" is the player character.
+        let (kept, _) = own_changes(
+            deltas(json!([{ "op": "gain", "who": "player", "item": "switchblade", "quote": "returns with a small, worn switchblade" }])),
+            &Voice { perspective: "first".into(), ..voice },
+            narration,
+        );
+        assert!(matches!(&kept[0], Delta::Gain { who: Who::Name(n), .. } if n == "player"));
+    }
+
+    #[test]
+    fn the_same_thing_learned_again_a_person_as_an_item_and_borrowed_names_are_cleared() {
+        let view = checkpoint();
+        let narration = "My paws stay folded on the table, knife tucked safely underneath. I pick up the knife again. For a full three seconds nobody moves. Token. Then an hour goes by in silence. Token's pupils blow wide and bright.";
+        let (kept, notes) = tidy(
+            deltas(json!([
+                { "op": "learn", "subject": "item", "id": 17, "quote": "My paws stay folded on the table" },
+                { "op": "learn", "subject": "item", "id": 17, "quote": "knife tucked safely underneath" },
+                { "op": "learn", "subject": "entity", "id": 2, "quote": "Token" },
+                { "op": "identify", "item_id": 2, "item": "Token", "quote": "My paws stay folded on the table" },
+                { "op": "gain", "who": 2, "item": "gutting knife", "quote": "I pick up the knife again" },
+                { "op": "gain", "who": 2, "item": "jeweled scepter", "quote": "I pick up the knife again" },
+                { "op": "time", "minutes": 3, "quote": "For a full three seconds" },
+                { "op": "time", "minutes": 60, "quote": "Then an hour goes by in silence" },
+                { "op": "learn", "subject": "item", "id": 10, "quote": "Token's pupils blow wide and bright" },
+            ])),
+            &view,
+            narration,
+        );
+        let labels: Vec<String> = kept.iter().map(|d| d.label()).collect();
+        assert_eq!(labels, ["learn item #17", "gain #2 knife", "time +60m"], "{notes:?}");
+    }
 
     #[test]
     fn the_change_notice_names_things_and_keeps_numbers_to_time_and_money() {

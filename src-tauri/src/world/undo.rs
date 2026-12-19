@@ -134,6 +134,8 @@ pub struct SyncReport {
     pub stashed: Vec<(String, String)>,
     /// (turn, version) brought back from the stash.
     pub restored: Vec<(String, String)>,
+    /// The newest message was reworded and kept what happened (sync_as).
+    pub reworded: bool,
 }
 
 /// What the story's ending looks like right now.
@@ -249,7 +251,16 @@ impl World {
     /// Brings the world in line with the messages in the story: undoes turns whose messages are
     /// gone, stashes the version of a rerolled message, and swaps versions of the newest message
     /// when the player cycles between them. All in one transaction.
+    #[cfg(test)]
     pub fn sync(&mut self, live: &[Live], reroll_of: Option<&str>) -> Result<SyncReport> {
+        self.sync_as(live, reroll_of, None)
+    }
+
+    /// `sync`, with `reworded` the newest message the player just reworded with Fix Wording:
+    /// its words changed and what happened stays, so what its old wording did becomes the new
+    /// wording's, with nothing undone and nothing read again. Read again, a reworded reply had
+    /// the tracker re-run and its changes taken apart and put back (friend's logs, Dec 2026).
+    pub fn sync_as(&mut self, live: &[Live], reroll_of: Option<&str>, reworded: Option<&str>) -> Result<SyncReport> {
         self.quietly(|w| {
             let ids: HashSet<&str> = live.iter().map(|l| l.id.as_str()).collect();
             let mut dead: Vec<String> = w.logged_turns()?.into_iter().filter(|t| !ids.contains(t.as_str())).collect();
@@ -283,7 +294,10 @@ impl World {
             // Version cycling on the newest message.
             if let Some(last) = live.last().filter(|l| !l.variant.is_empty()) {
                 let logged = w.logged_variant(&last.id)?;
-                if logged.as_deref() != Some(last.variant.as_str()) {
+                if let Some(old) = logged.as_deref().filter(|v| *v != last.variant && reworded == Some(last.id.as_str())) {
+                    w.reword(&last.id, old, &last.variant)?;
+                    report.reworded = true;
+                } else if logged.as_deref() != Some(last.variant.as_str()) {
                     let free = match &logged {
                         Some(v) if w.is_suffix(&last.id)? => {
                             w.stash(&last.id, v)?;
@@ -365,6 +379,25 @@ impl World {
         self.set_turn(&keep_turn, &keep_variant)?;
         end.map_err(err)?;
         out
+    }
+
+    /// What one wording of a message did, handed to its new wording: the journal, and the marks
+    /// that say which version was tracked, performed and read for threads.
+    fn reword(&self, turn: &str, from: &str, to: &str) -> Result<()> {
+        self.db.execute("UPDATE undo_log SET variant = ?3 WHERE turn = ?1 AND variant = ?2", params![turn, from, to]).map_err(err)?;
+        for key in [format!("tracked:{turn}"), format!("performed:{turn}")] {
+            if self.meta(&key)?.as_deref() == Some(from) {
+                self.set_meta(&key, to)?;
+            }
+        }
+        if self.meta("threads_upto")?.as_deref() == Some(format!("{turn}:{from}").as_str()) {
+            self.set_meta("threads_upto", &format!("{turn}:{to}"))?;
+        }
+        let span = format!("tracked_span:{turn}");
+        if let Some(v) = self.meta(&span)? && let Some(head) = v.strip_suffix(&format!(",{from}")) {
+            self.set_meta(&span, &format!("{head},{to}"))?;
+        }
+        Ok(())
     }
 
     fn logged_variant(&self, turn: &str) -> Result<Option<String>> {
@@ -699,6 +732,28 @@ mod tests {
         w.advance(60).unwrap();
         w.sync(&[], None).unwrap();
         assert_eq!(w.now().unwrap(), 8 * 60);
+    }
+
+    #[test]
+    fn a_reworded_reply_keeps_what_happened_without_reading_it_again() {
+        let mut w = World::in_memory().unwrap();
+        let town = w.add_location(None, "settlement", "Ashford", 0, "authored").unwrap();
+        let p = w.add_entity("player", "Rook", Some(town), 1).unwrap();
+        w.set_turn("n1", "A").unwrap();
+        w.db.execute("INSERT INTO items (name, owner_id) VALUES ('Brass Key', ?1)", params![p]).unwrap();
+        w.set_meta("tracked:n1", "A").unwrap();
+        w.set_turn("", "").unwrap();
+        w.set_meta("threads_upto", "n1:A").unwrap();
+        // Fix Wording: the same reply, new words.
+        let rep = w.sync_as(&live(&[("p1", ""), ("n1", "B")]), None, Some("n1")).unwrap();
+        assert!(rep.reworded && rep.stashed.is_empty() && rep.undone.is_empty(), "{rep:?}");
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM items"), 1, "the key is still there");
+        assert_eq!(w.meta("tracked:n1").unwrap().as_deref(), Some("B"), "and it isn't tracked again");
+        assert_eq!(w.meta("threads_upto").unwrap().as_deref(), Some("n1:B"));
+        assert_eq!(w.logged_variant("n1").unwrap().as_deref(), Some("B"));
+        // Deleting the reply later still takes the key back.
+        w.sync(&live(&[("p1", "")]), None).unwrap();
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM items"), 0);
     }
 
     #[test]

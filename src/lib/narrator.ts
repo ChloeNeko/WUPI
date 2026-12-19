@@ -28,6 +28,8 @@ export interface NarratorContext {
   legacy?: Legacy;
   /** The narrator message being rerolled (left out of history), so its world changes are kept aside. */
   rerollOf?: string;
+  /** The newest message, just reworded with Fix Wording: its words changed, what happened stays. */
+  reworded?: string;
 }
 
 export interface Passage {
@@ -186,6 +188,7 @@ function story(ctx: NarratorContext) {
     kept: (ctx.kept ?? []).map((k) => fill(k)),
     legacy: ctx.legacy ? { previousName: ctx.legacy.previousName, epilogue: ctx.legacy.epilogue, elapsed: ctx.legacy.elapsed } : null,
     rerollOf: ctx.rerollOf ?? null,
+    reworded: ctx.reworded ?? null,
   };
 }
 

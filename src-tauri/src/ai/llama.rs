@@ -132,11 +132,11 @@ async fn completion_raw(http: &reqwest::Client, s: &Server, body: &Value) -> Res
             let ms = started.elapsed().as_millis();
             match r {
                 Ok(v) => {
-                    crate::logs::call(body, v["content"].as_str().unwrap_or(""), v.get("timings"), ms, false, None, Some(&c.model));
+                    crate::logs::call(&super::api::as_sent(body, false), v["content"].as_str().unwrap_or(""), v.get("timings"), ms, false, None, Some(&c.model));
                     return Ok(v);
                 }
                 Err(e) => {
-                    crate::logs::call(body, "", None, ms, false, Some(&e), Some(&c.model));
+                    crate::logs::call(&super::api::as_sent(body, false), "", None, ms, false, Some(&e), Some(&c.model));
                     crate::logs::line(&format!("[api] try {n} of {API_TRIES} failed: {e}"));
                     let again = retryable(&e);
                     last = e;
@@ -338,16 +338,16 @@ pub async fn stream(
             match r {
                 Ok(end) if !refused_now => {
                     let note = if end.timings.is_none() { "\n[stopped early or cancelled]" } else { "" };
-                    crate::logs::call(&body, &format!("{text}{note}"), end.timings.as_ref(), ms, true, None, Some(&c.model));
+                    crate::logs::call(&super::api::as_sent(&body, true), &format!("{text}{note}"), end.timings.as_ref(), ms, true, None, Some(&c.model));
                     return Ok(end);
                 }
                 Ok(_) => {
-                    crate::logs::call(&body, &format!("{text}\n[refused in its reply, dropped unseen]"), None, ms, true, None, Some(&c.model));
+                    crate::logs::call(&super::api::as_sent(&body, true), &format!("{text}\n[refused in its reply, dropped unseen]"), None, ms, true, None, Some(&c.model));
                     refused = true;
                     break;
                 }
                 Err((_, e)) => {
-                    crate::logs::call(&body, &text, None, ms, true, Some(&e), Some(&c.model));
+                    crate::logs::call(&super::api::as_sent(&body, true), &text, None, ms, true, Some(&e), Some(&c.model));
                     crate::logs::line(&format!("[api] try {n} of {API_TRIES} failed: {e}"));
                     let again = retryable(&e) && !refused_now;
                     refused = refused_now;
@@ -476,19 +476,22 @@ pub async fn count_tokens(http: &reqwest::Client, s: &Server, text: &str) -> Res
 }
 
 /// Saves or restores a slot's KV cache to `--slot-save-path/<file>`.
-pub async fn slot_file(http: &reqwest::Client, s: &Server, slot: u32, action: &str, file: &str) -> Result<(), String> {
+/// Saves or restores a slot's cache file. Returns how many tokens it held: llama-server's
+/// n_saved or n_restored (0 when it doesn't say).
+pub async fn slot_file(http: &reqwest::Client, s: &Server, slot: u32, action: &str, file: &str) -> Result<u64, String> {
     if s.is_offline() {
         return Err(super::engine::OFFLINE.into());
     }
     let started = std::time::Instant::now();
-    let r = post(http, s.url(&format!("/slots/{slot}?action={action}")), &json!({ "filename": file }), QUICK).await.map(|_| ());
+    let r = post(http, s.url(&format!("/slots/{slot}?action={action}")), &json!({ "filename": file }), QUICK).await;
+    let tokens = r.as_ref().ok().and_then(|v| v.get("n_saved").or_else(|| v.get("n_restored"))).and_then(Value::as_u64).unwrap_or(0);
     crate::logs::line(&format!(
         "[cache] {action} {} slot ({file}): {} in {} ms",
         crate::logs::job(Some(slot as u64)),
-        if r.is_ok() { "done" } else { "failed" },
+        if r.is_ok() { format!("{tokens} tokens") } else { "failed".into() },
         started.elapsed().as_millis()
     ));
-    r
+    r.map(|_| tokens)
 }
 
 /// Embeds a batch of already prefixed texts. Vectors come back L2 normalized.

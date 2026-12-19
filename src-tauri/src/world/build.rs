@@ -1850,8 +1850,11 @@ impl World {
         let dest_name = self.location_name(dest)?;
         let Some(here) = self.entity_location(player)? else { return Ok(out) };
         let start = self.area_of(here)?;
+        // Already there: nothing to tell. Told "is already in Enclave Transit Annex" as the
+        // outcome of seeing someone out through a door, the narrator was handed a line that
+        // says nothing happened, beside a <here> naming the spot (friend's logs, Dec 2026).
         if start == dest {
-            out.lines.push(format!("{pname} is already in {dest_name}."));
+            eprintln!("[world] {pname} is already in {dest_name}: no journey");
             return Ok(out);
         }
         let method = match method {

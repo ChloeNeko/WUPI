@@ -845,6 +845,23 @@ pub fn messages(prompt: &str) -> Vec<Value> {
     out.into_iter().map(|(role, content)| json!({ "role": role, "content": content })).collect()
 }
 
+/// A request body as the session log shows an API call: the settings that really went to the
+/// provider (request), with the prompt and the slot kept for the log's own use. Shown the local
+/// body, the log listed DRY and a 95K-token ban the provider never got (friend's logs, Dec 2026).
+pub fn as_sent(body: &Value, stream: bool) -> Value {
+    let Some(k) = caps() else { return body.clone() };
+    let mut r = request(&config(), &k, body, stream);
+    if let Some(o) = r.as_object_mut() {
+        o.remove("messages");
+    }
+    for key in ["prompt", "id_slot", "n_predict"] {
+        if let Some(v) = body.get(key) {
+            r[key] = v.clone();
+        }
+    }
+    r
+}
+
 /// The chat request for a local request body, with only what the model takes.
 fn request(c: &ApiConfig, k: &Caps, body: &Value, stream: bool) -> Value {
     let narration = body["id_slot"].as_u64() == Some(0);

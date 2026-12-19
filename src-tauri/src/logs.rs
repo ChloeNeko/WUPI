@@ -142,6 +142,11 @@ pub fn call(body: &Value, output: &str, timings: Option<&Value>, ms: u128, strea
     let warmup = body["n_predict"].as_i64() == Some(0);
     let what = format!("{}{}", if warmup { " warmup" } else if streamed { " stream" } else { "" }, api.map(|m| format!(" via API ({m})")).unwrap_or_default());
     let speeds = timings.map(|t| {
+        // An API that doesn't report what it read (most don't when streaming) shows that,
+        // rather than "read 0 new (0 cached)".
+        if t["api"].as_bool() == Some(true) && t["prompt_n"].as_u64().unwrap_or(0) + t["cache_n"].as_u64().unwrap_or(0) == 0 {
+            return format!("wrote {} at {:.1} t/s (the API didn't say what it read)", t["predicted_n"], speed(t, "predicted_per_second"));
+        }
         format!(
             "read {} new ({} cached) at {:.0} t/s, wrote {} at {:.1} t/s",
             t["prompt_n"],

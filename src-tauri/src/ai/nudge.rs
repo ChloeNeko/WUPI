@@ -387,7 +387,7 @@ mod tests {
             items_here: vec![],
             coins: vec!["copper".into(), "silver".into()],
         };
-        let prompt = super::super::compose::tracker_prompt(&s, &serde_json::to_string(&view).unwrap(), &reply, None, true);
+        let prompt = super::super::compose::tracker_prompt(&s, &serde_json::to_string(&view).unwrap(), &reply, None, true, false);
         let started = std::time::Instant::now();
         let changes = complete(super::super::profiles::data(2, &prompt, 700, 0.1, crate::world::delta::schema_for(&view, true))).await;
         println!("\nTRACKER, DIRECTED ({} ms)\n{changes}", started.elapsed().as_millis());
@@ -404,7 +404,7 @@ mod tests {
             })
             .unwrap_or_default();
         if !refused.is_empty() {
-            let prompt = super::super::compose::tracker_prompt(&s, &serde_json::to_string(&view).unwrap(), &reply, Some((&changes, &refused.join("\n"))), true);
+            let prompt = super::super::compose::tracker_prompt(&s, &serde_json::to_string(&view).unwrap(), &reply, Some((&changes, &refused.join("\n"))), true, false);
             let again = complete(super::super::profiles::data(2, &prompt, 700, 0.1, crate::world::delta::schema_for(&view, true))).await;
             println!("\nTRACKER RETRY\n{again}");
         }

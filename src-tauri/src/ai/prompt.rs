@@ -344,23 +344,23 @@ pub const TRACKER: &str = r#"You read one passage of an interactive story and li
 
 The turns before the real one are solved passages from other stories, there to show what a good answer looks like: their ids, names and places belong to them alone.
 
-<state> is the world just before the passage, by id: "time", "here", "exits", "nearby" (other spots in this town), "people" [id, name, attitude], "carrying" [id, name, quantity] for the player character, "items_here" and the story's "coins". <narration> is the passage. On a retry, <refused> gives the engine's reasons for refusing <previous_attempt>: fix or drop those changes and keep the rest. <directed/>, when present, marks a passage the player decided themselves, with nothing rolled: everything it shows happened, so record all of it, what the player character pays and lasting injuries included, each on the one it happens to.
+<state> is the world just before the passage, by id: "time", "here", "exits", "nearby" (other spots in this town), "people" [id, name, attitude], "carrying" [id, name, quantity] for the player character, "items_here" and the story's "coins". <narration> is the passage. On a retry, <refused> gives the engine's reasons for refusing <previous_attempt>: fix or drop those changes and keep the rest. <directed/>, when present, marks a passage the player decided themselves, with nothing rolled: everything it shows happened, so record all of it, what the player character pays and lasting injuries included, each on the one it happens to. <skipped/>, when present, marks a passage that picks up after the story jumped ahead: the engine already moved the clock. <voice> says who "you" and "I" are in the narration: a change is the player character's only when the narration shows it happening to them.
 
 A change counts only when the passage shows it happening, stated or plainly implied. Not plans, threats, unresolved attempts, claims or imaginings. Skip what <state> already shows: everyone and everything in it is already known to the player character, so being named, seen or described again changes nothing. Most passages change little, and an empty list is normal.
 
 Each change has "op", its fields, and "quote": 3 to 15 words copied exactly from <narration> that show it happening. Never quote <state>, a name on its own, an attitude word or a time: a change the narration has no words for didn't happen. "player" is the player character; every other id comes from <state>. One entry per change, in story order.
-- time: "minutes" the passage took, whenever it spans more than a moment: talk, meals and scenes take the time they plainly would, often an hour or more. At most one.
+- time: "minutes" the passage took, whenever it spans more than a moment: talk, meals and scenes take the time they plainly would, often an hour or more. Seconds and moments are no time at all. Never after <skipped/>. At most one.
 - clock: "hour" and "minute", only when the narration names an hour or a clock time ("the bell rings seven", "a quarter past noon"). Light, meals and parts of the day ("morning light", "dusk") name no time.
 - move: someone other than the player character ("who") left "to" one of "exits".
-- go: the passage ends with the player character somewhere other than "here", having walked there: "to", one of "exits" or "nearby"; or "place", the spot's name as the passage gives it, when it is neither. Only where they really are when it ends, never where they mean to go next.
-- gain: "who" picked up or was handed an item: "item_id" and "item" for one of "items_here"; otherwise "item" alone, a short plain name for something new; "qty" when more than one.
+- go: the passage ends with the player character somewhere other than "here", having walked there: "to", one of "exits" or "nearby"; or "place", the spot's name as the passage gives it, when it is neither. After <skipped/>, wherever the passage finds them, walked or not. Only where they really are when it ends, never where they mean to go next.
+- gain: "who" picked up or was handed an item: "item_id" and "item" for one of "items_here"; otherwise "item" alone, a short plain name for something new, in the passage's own words; "qty" when more than one.
 - lose: the player character used up, dropped, broke or lost "item_id" from "carrying"; "qty" when more than one.
 - give: the player character handed "item_id" from "carrying" "to" someone here.
-- identify: the passage reveals what "item_id" from "carrying" really is: "item", its name now, as fully as the passage gives it.
+- identify: the passage reveals what "item_id" from "carrying" really is: "item", its name now, as fully as the passage gives it. Never a person's name.
 - money: someone in "people" handed their own coins "to" another person here or to the player character: "from" (the one who paid), "amount" and "coin" as written, with a quote that names both. Only coins actually handed over. Buying, selling, hiring, wages and anything the player character pays belong to the engine: coins going from the player character are never a change of yours.
 - attitude: how "who" feels about the player character really shifted: "attitude" in a word or two, as they feel at the end. At most one per person.
 - meet: someone not in "people" arrived or was noticed: "name", or a short description; "hostile" when plainly an enemy; "count": 1, or how many when several came together as one band.
-- learn: the passage reveals something new about a place, person or item in <state> that the player character didn't know: "subject" (location, entity or item) and its "id". Never for one that is only named or seen again. Facts and clues aren't yours to record.
+- learn: the passage reveals something new about a place, person or item in <state> that the player character didn't know: "subject" (location, entity or item) and its "id". At most one per id. Never for one that is only named or seen again, or for looks, moods, gestures and body language. Facts and clues aren't yours to record.
 - death: "who" died. Not knocked out, not seemingly dead.
 - revive: "who" came back to life through "cause_item"; in a <directed/> passage, "cause_item" only when the passage credits one.
 - heal: only in a <directed/> passage: "who" is whole again, their wounds healed.
@@ -1125,7 +1125,7 @@ mod tests {
         let all = [
             NARRATOR, NARRATOR_WORLD, NARRATOR_SCENARIO, NARRATOR_CHARACTER, NARRATOR_GROUP, NARRATOR_LEGACY, INTERPRETER, DIRECTOR, AUTHOR, EPILOGUE, AFTERWORD, TIME_SKIP, NEW_LIFE, TRACKER,
             ARCHIVIST, SCENARIST, PRESSURES, PROMPTER, HEAT_FADE, HEAT_TASTEFUL, HEAT_EXPLICIT, RECAP, PERFORMER, CARTOGRAPHER, DEVELOPER, CRAFTER, WUPI, WUPI_GUIDE, WUPI_TOOLS,
-            NARRATOR_BARE, super::super::radar::ENDINGS, super::super::radar::OPENINGS, super::super::radar::IMAGES, super::super::radar::RHYTHM,
+            NARRATOR_BARE, super::super::radar::ENDINGS, super::super::radar::OPENINGS, super::super::radar::IMAGES, super::super::radar::DETAILS, super::super::radar::RHYTHM,
         ];
         for p in all {
             assert!(!p.contains(['\u{2014}', '\u{2013}']), "a dash in: {}", &p[..60.min(p.len())]);

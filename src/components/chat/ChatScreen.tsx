@@ -523,10 +523,10 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
      answer gets it now: a turn cut off by the screen reloading or the story being left mid
      reply once sat unanswered with no way forward but deleting it (playtest 3, B04). */
   const resync = useCallback(
-    (history: ChatMessage[], resume = false) => {
+    (history: ChatMessage[], resume = false, reworded?: string) => {
       syncs.current += 1;
       setSyncing(true);
-      prewarm(ctxFor(history))
+      prewarm({ ...ctxFor(history), reworded })
         .finally(() => {
           syncs.current -= 1;
           if (syncs.current === 0) setSyncing(false);
@@ -1253,8 +1253,10 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     // it rereads the story from the edit on while the player carries on (left for the next
     // Send, that reread was a silent wait of many seconds after editing an old message),
     // tracks the newest narrator message again as its own version, and starts the world
-    // over when it was the introduction that changed before the first turn.
-    resync(next);
+    // over when it was the introduction that changed before the first turn. A reworded newest
+    // reply keeps what its old wording did in the world, with nothing tracked again.
+    const newest = next[next.length - 1];
+    resync(next, false, newest?.id === id && newest.role === "narrator" && !newest.intro ? id : undefined);
     setEditing(null);
     setEditAsk(null);
     setReplayHot(false);

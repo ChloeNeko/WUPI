@@ -23,12 +23,23 @@ const MIN_PARAGRAPHS: usize = 8;
 const OPENER_SHARE: f64 = 0.5;
 /// Replies a phrase must turn up in.
 const PHRASE_REPLIES: usize = 4;
+/// Replies a single detail word is checked across, and the share of them it must turn up in.
+/// One cat girl's tail came up in 21 of 23 replies, her pupils in 13 (friend's logs, Dec 2026):
+/// each time in other words, so no phrase repeated.
+const DETAIL_WINDOW: usize = 8;
+const DETAIL_SHARE: f64 = 0.85;
+/// Words any scene is full of, which say nothing about a habit.
+const EVERYDAY: [&str; 24] = [
+    "eye", "face", "hand", "head", "voice", "room", "look", "moment", "time", "say", "said", "back", "word", "thing", "way", "turn", "make", "take", "know", "want", "feel",
+    "light", "door", "side",
+];
 /// Paragraph lengths this alike (spread against mean) read as one block after another.
 const EVEN_RHYTHM: f64 = 0.2;
 
 pub const ENDINGS: &str = "Close this turn on what is in front of the player character: a line someone speaks, or something happening that they can act on.";
 pub const OPENINGS: &str = "Open each paragraph of this turn its own way: on a sound, a movement, a line of speech, a detail of the place.";
 pub const IMAGES: &str = "Reach for images and wording this story hasn't used yet.";
+pub const DETAILS: &str = "Let this turn's details come from what the last few turns left unshown: the place, its sounds and smells, what the others there are doing.";
 pub const RHYTHM: &str = "Give this turn's paragraphs different lengths: a short one where something lands, a fuller one where the scene opens up.";
 
 /// Narration paragraphs: blank line separated, without the ones that open on speech.
@@ -140,6 +151,20 @@ pub fn line(s: &StoryIn, recent: &[MessageIn], given_lately: bool) -> Option<&'s
     }
     if seen.values().any(|n| *n >= PHRASE_REPLIES) {
         return Some(IMAGES);
+    }
+    // 3b. The same detail every turn, however it's worded.
+    let lately = &replies[replies.len().saturating_sub(DETAIL_WINDOW)..];
+    if lately.len() >= DETAIL_WINDOW {
+        let mut in_replies: HashMap<String, usize> = HashMap::new();
+        for r in lately {
+            let words: HashSet<String> = phrases::words(r).into_iter().filter(|w| w.chars().count() >= 4 && phrases::content(w) && !names.contains(w)).map(|w| w.trim_end_matches('s').to_string()).filter(|w| !EVERYDAY.contains(&w.as_str())).collect();
+            for w in words {
+                *in_replies.entry(w).or_default() += 1;
+            }
+        }
+        if in_replies.values().any(|n| *n as f64 >= DETAIL_SHARE * lately.len() as f64) {
+            return Some(DETAILS);
+        }
     }
     // 4. Every paragraph about the same size.
     if paras.len() >= MIN_PARAGRAPHS {

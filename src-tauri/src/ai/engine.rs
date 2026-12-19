@@ -26,10 +26,12 @@ pub const SLOT_CTX: u32 = 32768;
 /// places are built side by side, each keeping its own conversation. Slot 9 is WUPI, the assistant:
 /// its long instructions and tool list stay cached between questions.
 pub const SLOTS: u32 = 10;
-/// Shared KV pool: 32K in all, the narrator's whole context (decided 2026-12-18). Twice that
-/// held about 850 MiB of VRAM that the MoE cache can use for experts instead; the utility
-/// slots stay small.
-pub const POOL_CTX: u32 = SLOT_CTX;
+/// Shared KV pool: 40K in all (decided 2026-12-19; never past 50K, which costs local models too
+/// much VRAM). 32K was the narrator's whole window, so when the narrator filled it every other
+/// slot was purged: 50 purges and 48 cold calls in one evening (friend's logs, Dec 2026). The
+/// narrator's window now stays under 18K (ai::SOFT_LIMIT), which leaves the utility slots room
+/// to keep their caches.
+pub const POOL_CTX: u32 = 40_960;
 
 pub const SLOT_NARRATOR: u32 = 0;
 pub const SLOT_INTERPRETER: u32 = 1;
