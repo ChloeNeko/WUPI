@@ -31,10 +31,10 @@ export function QuickPlay({ onStart, className }: { onStart: (chatId: string) =>
   };
 
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="relative grid">
       <button
         type="button"
-        className={className ?? "home-new home-quick glass"}
+        className={className ?? "home-new home-lit glass"}
         style={{ "--c": "var(--primary)" } as CSSProperties}
         aria-expanded={players.length ? open : undefined}
         onClick={() => (players.length ? setOpen((o) => !o) : start(null))}
@@ -45,8 +45,8 @@ export function QuickPlay({ onStart, className }: { onStart: (chatId: string) =>
         Quick Play
       </button>
       {players.length > 0 && (
-        <div className="absolute top-[calc(100%+8px)] right-0 z-50 w-56">
-          <PopMenu open={open} origin="right" className="relative w-full">
+        <div className="absolute top-[calc(100%+8px)] left-0 z-50 w-56">
+          <PopMenu open={open} origin="left" className="relative w-full">
             <MenuItem icon={CircleUser} label={prefs.callName.trim() || "Traveler"} color="var(--primary)" onClick={() => start(null)} />
             {players.map((p) => (
               <MenuItem key={p.id} icon={PLAYER_META.icon} label={playerLabel(p)} color={PLAYER_META.color} onClick={() => start(p)} />

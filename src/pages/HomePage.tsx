@@ -249,7 +249,54 @@ export function HomePage({ go, play, openCards, demo = false }: HomePageProps) {
             >
               Begin a New Story
             </SectionTitle>
-            <div className="grid grid-cols-[minmax(0,1fr)_15rem] items-start gap-5">
+            <div className="flex flex-col gap-5">
+              {/* Every way to begin, in one row of equal buttons: the two that need no card made
+                  by hand on the left, lit in their own colors, then the three blank cards. One
+                  row shares every edge; a column beside the cards never matched their height. */}
+              <div className="home-starts">
+                <div className="grid grid-cols-2 gap-3">
+                  {/* No card first: the first message says what to play. */}
+                  {demo ? (
+                    <button type="button" className="home-new home-lit glass" style={{ "--c": "var(--primary)" } as CSSProperties}>
+                      <span className="home-new-icon">
+                        <Zap className="size-5" strokeWidth={1.9} aria-hidden />
+                      </span>
+                      Quick Play
+                    </button>
+                  ) : (
+                    <QuickPlay onStart={play} className="home-new home-lit glass" />
+                  )}
+                  {/* A card designed together with the AI, in a conversation. */}
+                  <button
+                    type="button"
+                    className="home-new home-lit glass"
+                    style={{ "--c": "var(--pastel-sky)" } as CSSProperties}
+                    onClick={demo ? nothing : () => openCards({ filter: "all", wizard: true })}
+                  >
+                    <span className="home-new-icon">
+                      <WandSparkles className="size-5" strokeWidth={1.9} aria-hidden />
+                    </span>
+                    Card Wizard
+                  </button>
+                </div>
+                <div className="home-split" aria-hidden />
+                <div className="grid grid-cols-3 gap-3">
+                  {CARD_KINDS.map((k) => (
+                    <button
+                      key={k.id}
+                      type="button"
+                      className="home-new glass"
+                      style={{ "--c": k.color } as CSSProperties}
+                      onClick={() => openCards({ filter: k.id, create: k.id })}
+                    >
+                      <span className="home-new-icon">
+                        <k.icon className="size-5" strokeWidth={1.9} aria-hidden />
+                      </span>
+                      New {k.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               {fresh.length > 0 ? (
                 <div className="grid grid-cols-4 gap-5">
                   {fresh.map((c) => {
@@ -273,45 +320,6 @@ export function HomePage({ go, play, openCards, demo = false }: HomePageProps) {
                   No Cards Yet
                 </div>
               )}
-              <div className="flex flex-col gap-3">
-                {/* No card first: the first message says what to play. */}
-                {demo ? (
-                  <button type="button" className="home-new home-quick glass" style={{ "--c": "var(--primary)" } as CSSProperties}>
-                    <span className="home-new-icon">
-                      <Zap className="size-5" strokeWidth={1.9} aria-hidden />
-                    </span>
-                    Quick Play
-                  </button>
-                ) : (
-                  <QuickPlay onStart={play} />
-                )}
-                {CARD_KINDS.map((k) => (
-                  <button
-                    key={k.id}
-                    type="button"
-                    className="home-new glass"
-                    style={{ "--c": k.color } as CSSProperties}
-                    onClick={() => openCards({ filter: k.id, create: k.id })}
-                  >
-                    <span className="home-new-icon">
-                      <k.icon className="size-5" strokeWidth={1.9} aria-hidden />
-                    </span>
-                    New {k.label}
-                  </button>
-                ))}
-                {/* A card designed together with the AI, in a conversation. */}
-                <button
-                  type="button"
-                  className="home-new glass"
-                  style={{ "--c": "var(--pastel-sky)" } as CSSProperties}
-                  onClick={demo ? nothing : () => openCards({ filter: "all", wizard: true })}
-                >
-                  <span className="home-new-icon">
-                    <WandSparkles className="size-5" strokeWidth={1.9} aria-hidden />
-                  </span>
-                  Card Wizard
-                </button>
-              </div>
             </div>
           </section>
         </>

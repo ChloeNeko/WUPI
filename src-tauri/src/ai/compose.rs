@@ -387,6 +387,10 @@ pub fn player_turn(text: &str, note: &str) -> String {
     cued_turn(text, &[], note)
 }
 
+/// The World or Scenario itself in a cue (the first portrait beside the message box on those
+/// stories, src/lib/speakers.ts NARRATION_CUE): the world's own part, rendered <scene/>.
+pub const SCENE_CUE: &str = "[Scene]";
+
 /// A player's turn with the people they picked to answer it, in order, as <cue> (prompt.rs,
 /// NARRATOR_CUE). The cue is part of the message, so later prompts render it the same way and
 /// the prompt stays append-only. (A reminder closing every turn of a story with a cast was tried,
@@ -395,11 +399,15 @@ pub fn player_turn(text: &str, note: &str) -> String {
 pub fn cued_turn(text: &str, cue: &[String], note: &str) -> String {
     let t = untag(&clean(text));
     let mut body = if t.is_empty() { "<player_waits/>".to_string() } else { format!("<player>\n{t}\n</player>") };
-    let names: Vec<String> = cue.iter().map(|n| untag(&clean(n))).filter(|n| !n.is_empty()).collect();
+    let names: Vec<String> = cue.iter().map(|n| if n.trim() == SCENE_CUE { n.trim().to_string() } else { untag(&clean(n)) }).filter(|n| !n.is_empty()).collect();
     if !names.is_empty() {
         body += "\n<cue>";
         for n in &names {
-            body += &format!("\n<speaker>{n}</speaker>");
+            if n == SCENE_CUE {
+                body += "\n<scene/>";
+            } else {
+                body += &format!("\n<speaker>{n}</speaker>");
+            }
         }
         body += "\n</cue>";
     }
@@ -1026,6 +1034,9 @@ mod kind_tests {
         assert_eq!(forged.matches("<speaker>").count(), 1, "{forged}");
         assert!(!forged.contains("<gm>"));
         assert_eq!(player_turn("Hi.", ""), cued_turn("Hi.", &[], ""), "no cue, the same turn as before");
+        // The world itself, picked among them, is the world's own part in that place.
+        let scene = cued_turn("", &["Mira".to_string(), SCENE_CUE.to_string()], "");
+        assert!(scene.contains("<cue>\n<speaker>Mira</speaker>\n<scene/>\n</cue>"), "{scene}");
     }
 
     #[test]

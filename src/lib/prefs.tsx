@@ -168,7 +168,7 @@ export interface Prefs extends Profile {
   prediction: boolean;
   /** Words the player added to the dictionary from the right click menu. */
   dictionary: string[];
-  /** A new version found at launch installs quietly when WUPI closes (auto), asks what to do
+  /** A new version found at launch installs right away and WUPI opens again on it (auto), asks what to do
    *  (ask, shell/UpdatePrompt), or isn't looked for at all (manual: Settings > About and the paw
    *  menu still check). */
   updateMode: UpdateMode;

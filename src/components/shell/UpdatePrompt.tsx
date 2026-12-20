@@ -9,7 +9,8 @@ import { dismissPrompt, installOnClose, installUpdate, useUpdate } from "@/lib/u
  * A new version found at launch, with updates set to Ask Before Update: install it now (WUPI
  * closes and opens again on it), have it installed when WUPI closes, or never ask again (Update
  * Automatically from then on; Settings > About changes it back). Set to Update Automatically, it
- * installs quietly when WUPI closes. Closing the popup leaves the update in the paw menu.
+ * installs at launch without asking and WUPI opens again on it. Closing the popup leaves the
+ * update in the paw menu.
  */
 export function UpdatePrompt() {
   const u = useUpdate();
@@ -33,9 +34,12 @@ export function UpdatePrompt() {
     }
   };
 
-  // Not to be asked: the update goes in quietly when WUPI closes.
+  // Update Automatically: it goes in right away at launch, the way Discord does, and WUPI opens
+  // again on the new version a few seconds later (shell/Updating shows it). Left for closing,
+  // it never felt automatic: both updates in Chloe's logs were installed by hand from the paw
+  // menu before WUPI was ever closed (Dec 2026).
   useEffect(() => {
-    if (asking && !ask) void installOnClose().catch(dismissPrompt);
+    if (asking && !ask) void installUpdate();
   }, [asking, ask]);
 
   useEffect(() => {

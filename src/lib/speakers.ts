@@ -95,6 +95,10 @@ export function speakerParts(text: string, known: string[]): Part[] {
  *  the same color everywhere (the cast portraits, a newcomer's part in a reply). */
 const TINTS = ["var(--pastel-pink)", "var(--pastel-sky)", "var(--pastel-lavender)", "var(--pastel-mint)", "var(--pastel-peach)", "var(--pastel-butter)", "var(--pastel-periwinkle)"];
 
+/** The World or Scenario itself in a cue: the first portrait beside the message box on those
+ *  stories, sent as this so the narrator writes the world's own part there (compose::SCENE_CUE). */
+export const NARRATION_CUE = "[Scene]";
+
 export function tintOf(name: string): string {
   // By first name, so "Mira" in a reply and "Mira Solis" on her card match.
   const key = firstWord(norm(name));

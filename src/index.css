@@ -1793,6 +1793,20 @@ html.reduce-motion *::after {
   object-fit: cover;
   object-position: 50% 20%;
 }
+/* The World or Scenario itself, first in the row: its kind icon glowing in its own color on a
+   dark tile, set a little apart from the people once the row fans out. */
+.chat-cast-face.is-narrator .chat-cast-pic,
+.chat-cue-pic.is-narrator {
+  color: var(--c);
+  background: radial-gradient(circle at 50% 28%, color-mix(in oklch, var(--c) 28%, oklch(0.23 0.02 295)), oklch(0.18 0.016 295) 75%);
+}
+.chat-cast-face.is-narrator .chat-cast-pic {
+  box-shadow: 0 0 0 2px oklch(0.17 0.015 295), inset 0 0 0 1px color-mix(in oklch, var(--c) 45%, transparent), 0 12px 26px -14px oklch(0 0 0 / 75%);
+}
+.chat-cue-pic.is-narrator { box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--c) 45%, transparent); }
+.chat-cast:hover .chat-cast-face.is-narrator + .chat-cast-face,
+.chat-cast:focus-within .chat-cast-face.is-narrator + .chat-cast-face,
+.chat-cast.is-picking .chat-cast-face.is-narrator + .chat-cast-face { margin-left: 16px; }
 .chat-cast-face:hover:not(:disabled),
 .chat-cast-face:focus-visible { transform: translateY(-3px) scale(1.14); z-index: 1; }
 .chat-cast-face:hover:not(:disabled) .chat-cast-pic,
@@ -2854,10 +2868,24 @@ body.touring .cat-button {
   from { opacity: 0; transform: translateY(-4px) scale(0.94); }
 }
 
-/* Home: Quick Play leads the ways to begin, a little brighter than the rest. */
-.home-quick {
+/* Home: every way to begin in one row of equal buttons. Quick Play and the Card Wizard, which
+   need no card made by hand, sit on the left, each lit softly in its own color, with a faint
+   divider before New Character, New Scenario and New World. */
+.home-starts {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) auto minmax(0, 3fr);
+  align-items: center;
+  gap: 16px;
+}
+.home-starts .home-new { width: 100%; min-width: 0; white-space: nowrap; }
+.home-lit {
   border-color: color-mix(in oklch, var(--c) 26%, transparent);
-  background: linear-gradient(120deg, color-mix(in oklch, var(--c) 10%, transparent), transparent 70%), var(--card);
+  background: linear-gradient(120deg, color-mix(in oklch, var(--c) 12%, transparent), transparent 70%), var(--card);
+}
+.home-split {
+  width: 1px;
+  height: 2.75rem;
+  background: linear-gradient(180deg, transparent, oklch(1 0 0 / 16%), transparent);
 }
 
 /* Quick Play's Save as Card, beside the background button. */

@@ -46,7 +46,7 @@ import { MenuItem, PopMenu } from "@/components/common/Menu";
 import { PredictBar, SpellLayer } from "@/components/common/Spell";
 import { RETRY_TURN } from "@/components/shell/ApiNotice";
 import { castOf, KIND_BY_ID, PLAYER_META, playerLabel, type Card, type PlayerCard } from "@/lib/cards";
-import { partsOf, sameName, tintOf } from "@/lib/speakers";
+import { NARRATION_CUE, partsOf, sameName, tintOf } from "@/lib/speakers";
 import { MAX_KEPT_NUDGES, messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/chats";
 import { fillNames, smartQuotes, snapToWords, toParagraphs, type Mark } from "@/lib/chatText";
 import { assistCard, draftOf, fromDraft, quickStart } from "@/lib/designer";
@@ -362,21 +362,30 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     if (fateAway) setAway((a) => (same(a, fateAway) ? a : fateAway));
     if (fateHere) setHere((h) => (same(h, fateHere) ? h : fateHere));
   }, [fateAway, fateHere]);
-  // The portraits beside the message box (CastRow): the card's characters who are here (or whom
-  // the world hasn't placed yet), then anyone else who matters and is here. Nobody away shows.
+  // A World's or Scenario's own portrait, first beside the message box: picked, the narrator
+  // writes the world's part there in the order (NARRATION_CUE), so the player can let the world
+  // move on with or between the people they cue.
+  const worldFace = useMemo<CastPerson | null>(
+    () => (card.kind === "world" || card.kind === "scenario" ? { name: NARRATION_CUE, image: card.image, narrator: { label: narratorName, icon: kind.icon, color: kind.color } } : null),
+    [card.kind, card.image, narratorName, kind],
+  );
+  // The portraits beside the message box (CastRow): the world itself on a World or Scenario, the
+  // card's characters who are here (or whom the world hasn't placed yet), then anyone else who
+  // matters and is here. Nobody away shows.
   const castPeople = useMemo<CastPerson[]>(() => {
     if (!group) return [];
     const people: CastPerson[] = castCards
       .map((c) => ({ name: c.name.trim() || "Untitled", image: c.image }))
       .filter((p) => !away.some((n) => sameName(n, p.name)));
     for (const n of here) if (n.trim()) people.push({ name: n.trim(), image: null });
-    return people.filter((p, i, all) => all.findIndex((q) => sameName(q.name, p.name)) === i);
-  }, [group, castCards, away, here]);
+    const unique = people.filter((p, i, all) => all.findIndex((q) => sameName(q.name, p.name)) === i);
+    return worldFace ? [worldFace, ...unique] : unique;
+  }, [group, castCards, away, here, worldFace]);
   // The cast as replies are read: with who matters here, so a reply written with no name lines
   // still shows an important newcomer under their own face (speakers.ts partsOf).
   const speaking = useMemo<Cast | null>(() => (group ? { ...group, people: [...group.people, ...here.filter((n) => !group.people.some((c) => sameName(c, n)))] } : null), [group, here]);
   // Faces for the cue lines under older turns: every character's, here or not.
-  const castFaces = useMemo<CastPerson[]>(() => castCards.map((c) => ({ name: c.name.trim() || "Untitled", image: c.image })), [castCards]);
+  const castFaces = useMemo<CastPerson[]>(() => [...(worldFace ? [worldFace] : []), ...castCards.map((c) => ({ name: c.name.trim() || "Untitled", image: c.image }))], [castCards, worldFace]);
   // Someone who left the room leaves the order too.
   useEffect(() => {
     setCue((c) => {
@@ -386,7 +395,8 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   }, [castPeople]);
   const toggleCue = (name: string) => {
     const next = cue.some((n) => sameName(n, name)) ? cue.filter((n) => !sameName(n, name)) : [...cue, name];
-    act(next.length ? `picked who answers next: ${next.join(", then ")}` : "cleared who answers next");
+    const said = next.map((n) => (n === NARRATION_CUE ? `${narratorName} (the world)` : n));
+    act(next.length ? `picked who answers next: ${said.join(", then ")}` : "cleared who answers next");
     setCue(next);
   };
   /* Something failed three times in a row: an error card with a retry. */

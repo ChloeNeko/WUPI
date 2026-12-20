@@ -1,11 +1,29 @@
+import type { LucideIcon } from "lucide-react";
 import type { CSSProperties } from "react";
 import { sameName, tintOf } from "@/lib/speakers";
 import { cn } from "@/lib/utils";
 
 export interface CastPerson {
+  /** What a cue holds for them: their name, or NARRATION_CUE for the story's own world. */
   name: string;
   image: string | null;
+  /** The World or Scenario itself: shown first, by its own name, image or kind icon. */
+  narrator?: { label: string; icon: LucideIcon; color: string };
 }
+
+/** A portrait's picture: an image, the kind icon of the story's world, or a first letter. */
+function Face({ p, name, size }: { p?: CastPerson; name: string; size: number }) {
+  if (p?.image) return <img src={p.image} alt="" draggable={false} />;
+  if (p?.narrator) return <p.narrator.icon style={{ width: size, height: size }} strokeWidth={2} />;
+  return <>{(name.trim()[0] ?? "?").toUpperCase()}</>;
+}
+
+/** What a portrait is called on screen. */
+const labelOf = (p: CastPerson) => p.narrator?.label ?? p.name;
+
+/** The tint behind a portrait: the world's own color, or one by name. */
+const styleOf = (p: CastPerson | undefined, name: string): CSSProperties =>
+  (p?.narrator ? { "--tint": p.narrator.color, "--c": p.narrator.color } : { "--tint": tintOf(name) }) as unknown as CSSProperties;
 
 /**
  * The story's people as small portraits left of the message box, mirroring the nudge on its
@@ -13,7 +31,9 @@ export interface CastPerson {
  * Picking some sets who answers the next turn, in the order picked: the first answers the
  * player, each after answers the one before. Sent with words, they answer those; with none,
  * the player passes them the moment. Picked again, a portrait drops out of the order. Only who
- * is here shows: the card's characters and anyone else who matters in the room (ChatScreen).
+ * is here shows: the card's characters and anyone else who matters in the room (ChatScreen). On
+ * a World or Scenario the world itself comes first: picked, the narrator writes the world's own
+ * part in that place in the order (what happens next, with no one in particular speaking).
  */
 export function CastRow({
   people,
@@ -35,9 +55,9 @@ export function CastRow({
           <button
             key={p.name}
             type="button"
-            className={cn("chat-cast-face", at >= 0 && "is-picked")}
-            style={{ "--tint": tintOf(p.name) } as CSSProperties}
-            aria-label={p.name}
+            className={cn("chat-cast-face", at >= 0 && "is-picked", p.narrator && "is-narrator")}
+            style={styleOf(p, p.name)}
+            aria-label={labelOf(p)}
             aria-pressed={at >= 0}
             disabled={disabled}
             // Keeps the caret in the message box.
@@ -45,10 +65,10 @@ export function CastRow({
             onClick={() => onToggle(p.name)}
           >
             <span className="chat-cast-pic" aria-hidden>
-              {p.image ? <img src={p.image} alt="" draggable={false} /> : (p.name.trim()[0] ?? "?").toUpperCase()}
+              <Face p={p} name={p.name} size={19} />
             </span>
             <span className="chat-cast-name" aria-hidden>
-              {p.name}
+              {labelOf(p)}
             </span>
             {at >= 0 && (
               <span className="chat-cast-order" aria-hidden>
@@ -65,16 +85,16 @@ export function CastRow({
 /** Who a cued turn went to, small, under the player's words or on its own when they had none. */
 export function CueLine({ cue, people, className }: { cue: string[]; people: CastPerson[]; className?: string }) {
   return (
-    <div className={cn("chat-cue", className)} aria-label={`Answered by ${cue.join(", then ")}`}>
+    <div className={cn("chat-cue", className)} aria-label={`Answered by ${cue.map((n) => { const p = people.find((x) => x.name === n || sameName(x.name, n)); return p ? labelOf(p) : n; }).join(", then ")}`}>
       {cue.map((name, i) => {
-        const p = people.find((x) => sameName(x.name, name));
+        const p = people.find((x) => x.name === name || sameName(x.name, name));
         return (
           <span key={`${i}:${name}`} className="chat-cue-who">
             {i > 0 && <span className="chat-cue-then" aria-hidden />}
-            <span className="chat-cue-pic" style={{ "--tint": tintOf(name) } as CSSProperties} aria-hidden>
-              {p?.image ? <img src={p.image} alt="" draggable={false} /> : (name.trim()[0] ?? "?").toUpperCase()}
+            <span className={cn("chat-cue-pic", p?.narrator && "is-narrator")} style={styleOf(p, name)} aria-hidden>
+              <Face p={p} name={name} size={12} />
             </span>
-            <span className="chat-cue-name">{p?.name.trim() || name}</span>
+            <span className="chat-cue-name">{(p && labelOf(p).trim()) || name}</span>
           </span>
         );
       })}
