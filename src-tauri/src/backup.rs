@@ -44,10 +44,27 @@ fn story_file(name: &str) -> bool {
     !n.starts_with("world.db") && !n.ends_with(".tmp") && !n.ends_with(".next") && !n.starts_with("state.damaged")
 }
 
-fn json_files(dir: &Path) -> Vec<PathBuf> {
-    fs::read_dir(dir)
-        .map(|rd| rd.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))).collect())
-        .unwrap_or_default()
+// A new installation may have no library yet. Any other enumeration
+// failure must abort the archive before its final name is published.
+fn entries(dir: &Path, optional: bool, directories: bool) -> Result<Vec<PathBuf>, String> {
+    let error = |e: std::io::Error| format!("couldn't read {}: {e}", dir.display());
+    let rd = match fs::read_dir(dir) {
+        Err(e) if optional && e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r.map_err(error)?,
+    };
+    let mut paths = Vec::new();
+    for entry in rd {
+        let entry = entry.map_err(error)?;
+        let kind = entry.file_type().map_err(error)?;
+        if if directories { kind.is_dir() } else { kind.is_file() } {
+            paths.push(entry.path());
+        }
+    }
+    Ok(paths)
+}
+
+fn json_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    Ok(entries(dir, true, false)?.into_iter().filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))).collect())
 }
 
 fn id_of(bytes: &[u8]) -> Option<String> {
@@ -61,7 +78,7 @@ fn id_of(bytes: &[u8]) -> Option<String> {
 pub async fn app_backup(app: AppHandle) -> Result<String, String> {
     use tauri_plugin_opener::OpenerExt;
     let (data, dir) = (folder::data(), folder::backups());
-    let path = tauri::async_runtime::spawn_blocking(move || write_backup(&data, &dir)).await.map_err(io)??;
+    let path = tauri::async_runtime::spawn_blocking(move || crate::store::alone(|| write_backup(&data, &dir))).await.map_err(io)??;
     crate::logs::line(&format!("[backup] written to {}", path.display()));
     let _ = app.opener().reveal_item_in_dir(&path);
     Ok(path.display().to_string())
@@ -96,13 +113,13 @@ fn write_zip(data: &Path, to: &Path) -> Result<(), String> {
         zip.write_all(bytes).map_err(io)
     };
     for kind in LIBRARY {
-        for f in json_files(&data.join(kind)) {
+        for f in json_files(&data.join(kind))? {
             let Some(name) = f.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
             add(&mut zip, &format!("{kind}/{name}"), &fs::read(&f).map_err(io)?)?;
         }
     }
     let saves = data.join("Saves");
-    let stories: Vec<PathBuf> = fs::read_dir(&saves).map(|rd| rd.filter_map(Result::ok).map(|e| e.path()).filter(|d| d.is_dir()).collect()).unwrap_or_default();
+    let stories = entries(&saves, true, true)?;
     // Each world is copied whole through SQLite, so one being written right now still comes out
     // complete. The copy waits in the cache folder, which is safe to lose.
     let scratch = data.join("Cache");
@@ -110,10 +127,10 @@ fn write_zip(data: &Path, to: &Path) -> Result<(), String> {
     crate::world::memory::register_vec();
     for story in stories {
         let Some(folder_name) = story.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
-        if !story.join("chat.json").is_file() {
+        let files = entries(&story, false, false)?;
+        if !files.iter().any(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("chat.json"))) {
             continue;
         }
-        let files: Vec<PathBuf> = fs::read_dir(&story).map(|rd| rd.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_file()).collect()).unwrap_or_default();
         for f in files {
             let Some(name) = f.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
             if story_file(&name) {
@@ -121,7 +138,7 @@ fn write_zip(data: &Path, to: &Path) -> Result<(), String> {
             }
         }
         let db = story.join("world.db");
-        if db.is_file() {
+        if db.try_exists().map_err(io)? {
             let copy = scratch.join(format!("backup-{folder_name}.db"));
             let _ = fs::remove_file(&copy);
             let made = (|| -> Result<Vec<u8>, String> {
@@ -358,7 +375,11 @@ fn apply(data: &Path, backup: Backup) -> Restored {
         let made = fs::create_dir_all(&dir);
         // What's there now, by id.
         let mut here: HashMap<String, Vec<PathBuf>> = HashMap::new();
-        for p in json_files(&dir) {
+        let Ok(existing) = json_files(&dir) else {
+            failed.extend(files.iter().map(|f| f.name.clone()));
+            continue;
+        };
+        for p in existing {
             if let Some(id) = fs::read(&p).ok().and_then(|b| id_of(&b)) {
                 here.entry(id).or_default().push(p);
             }
@@ -503,6 +524,18 @@ mod tests {
     }
 
     #[test]
+    fn a_bad_directory_cannot_publish_an_incomplete_archive() {
+        for kind in ["Saves", "Cards"] {
+            let (data, out) = (temp(), temp());
+            fs::write(data.join(kind), "not a directory").unwrap();
+            assert!(write_backup(&data, &out).is_err());
+            assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+            fs::remove_dir_all(data).unwrap();
+            fs::remove_dir_all(out).unwrap();
+        }
+    }
+
+    #[test]
     fn a_backup_comes_back_and_replaces_only_what_has_the_same_id() {
         let (data, out) = (temp(), temp());
         fs::create_dir_all(data.join("Cards")).unwrap();
@@ -583,7 +616,7 @@ mod tests {
             // What WUPI does when it starts again, before anything opens a story.
             recover(&data);
             assert!(!data.join("Restore").exists(), "step {steps} left something behind");
-            let cards = json_files(&data.join("Cards"));
+            let cards = json_files(&data.join("Cards")).unwrap();
             assert!(!cards.is_empty() && cards.iter().all(|c| id_of(&fs::read(c).unwrap()).is_some()), "step {steps} lost the card");
             match era(&data).as_str() {
                 "Now" => kept += 1,

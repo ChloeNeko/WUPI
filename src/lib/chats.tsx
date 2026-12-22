@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Card, PlayerCard } from "@/lib/cards";
 import { fillNames, smartQuotes } from "@/lib/chatText";
 import { onDisk, readAll, writer } from "@/lib/disk";
@@ -180,7 +180,7 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
     };
   }, [attempt]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (loaded) write.current?.(chats);
   }, [chats, loaded]);
 

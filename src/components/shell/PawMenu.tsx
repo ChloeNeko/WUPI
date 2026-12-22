@@ -17,7 +17,7 @@ export function PawMenu() {
 
   const act = (fn: () => Promise<void>) => () => {
     setOpen(false);
-    void fn();
+    void fn().catch(console.error);
   };
 
   const updateItem: Record<UpdatePhase, { icon: LucideIcon; label: string }> = {

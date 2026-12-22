@@ -28,6 +28,7 @@ import { takeSettingsSection, type SettingsSection } from "@/lib/settingsSection
 import { GeneralForm, ProfileForm } from "@/components/settings/ProfileForm";
 import { ConfirmButton, Divider, Note, Row, STATE, Value, Warning, size, useEngineInfo, type Loaded } from "@/components/settings/parts";
 import type { Card, Codex, PlayerCard } from "@/lib/cards";
+import { reason } from "@/lib/disk";
 import { useChats, type Chat } from "@/lib/chats";
 import { useLibrary } from "@/lib/library";
 import { backUp, clearCache, openFolder, resetMemory, restoreBackup } from "@/lib/narrator";
@@ -150,8 +151,7 @@ function Storage({ info, reload }: Loaded) {
     try {
       await job();
     } catch (e) {
-      const why = String(e);
-      setNote({ text: why.charAt(0).toUpperCase() + why.slice(1), error: true });
+      setNote({ text: reason(e), error: true });
     } finally {
       setWorking(null);
     }

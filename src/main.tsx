@@ -1,4 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { closeAsked } from "./lib/system";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
@@ -20,5 +22,9 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
  * hidden page's timers are slowed and it may not draw at all.
  */
 const fadeIn = () => window.setTimeout(() => document.documentElement.setAttribute("data-shown", ""), 60);
-if (isTauri()) void invoke("app_ready").catch(() => {}).finally(fadeIn);
+if (isTauri()) {
+  void listen("wupi-save-and-quit", () => {
+    void closeAsked().catch(console.error);
+  }).then(() => invoke("app_ready")).catch(console.error).finally(fadeIn);
+}
 else fadeIn();

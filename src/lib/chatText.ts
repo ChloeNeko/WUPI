@@ -18,6 +18,21 @@ export function fillNames(text: string, char: string, user: string): string {
   return text.replace(/\{\{\s*(char|user)\s*\}\}/gi, (m, who: string) => name(who, m)).replace(/<(BOT|USER)>/g, (m, who: string) => name(who, m));
 }
 
+/**
+ * The messages without what the narrator hasn't finished writing into message `id`: a new message
+ * goes, a reroll goes back to its last version. Nothing written is ever dropped (the words on
+ * screen only join the message once it's done).
+ */
+export function withoutUnwritten<M extends { id: string; versions: string[]; current: number }>(messages: M[], id: string): M[] {
+  const i = messages.findIndex((m) => m.id === id);
+  if (i < 0 || messages[i].versions[messages[i].current]?.trim()) return messages;
+  const versions = messages[i].versions.filter((_, j) => j !== messages[i].current);
+  const next = messages.slice();
+  if (versions.length) next[i] = { ...messages[i], versions, current: versions.length - 1 };
+  else next.splice(i, 1);
+  return next;
+}
+
 /** A highlighted range of a message, in character offsets. */
 export interface Mark {
   start: number;

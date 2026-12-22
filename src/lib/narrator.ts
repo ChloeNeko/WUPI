@@ -2,7 +2,7 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import type { Card, CodexEntry } from "@/lib/cards";
 import type { ChatRole, Legacy } from "@/lib/chats";
 import { fillNames } from "@/lib/chatText";
-import { flushWrites, stopWrites } from "@/lib/disk";
+import { withSavedData } from "@/lib/disk";
 import type { Profile, Systems } from "@/lib/prefs";
 
 /**
@@ -31,6 +31,8 @@ export interface NarratorContext {
   rerollOf?: string;
   /** The newest message, just reworded with Fix Wording: its words changed, what happened stays. */
   reworded?: string;
+  /** The reply whose world update kept failing, when the player chose to go on without it. */
+  skipUpdate?: string;
 }
 
 export interface Passage {
@@ -141,8 +143,7 @@ export async function resetMemory(): Promise<number> {
  *  to the WUPI folder's Backups and shows it (src-tauri/src/backup.rs). Returns where it went. */
 export async function backUp(): Promise<string | null> {
   if (!isTauri()) return null;
-  await flushWrites();
-  return invoke<string>("app_backup");
+  return withSavedData(() => invoke<string>("app_backup"));
 }
 
 /** What bringing a backup back did: an older backup (the library as JSON) comes back as its
@@ -154,10 +155,7 @@ export type Restored =
 /** Asks for a backup file and brings it back. Null when nothing was picked. */
 export async function restoreBackup(): Promise<Restored | null> {
   if (!isTauri()) return null;
-  await flushWrites();
-  const r = await invoke<Restored | null>("app_restore");
-  if (r?.kind === "zip") stopWrites();
-  return r;
+  return withSavedData(() => invoke<Restored | null>("app_restore"), (r) => r?.kind === "zip");
 }
 
 /** A Scenario's Goal field joins its description as a "# Goal" section, which the backend cuts out
@@ -196,6 +194,7 @@ function story(ctx: NarratorContext) {
     legacy: ctx.legacy ? { previousName: ctx.legacy.previousName, epilogue: ctx.legacy.epilogue, elapsed: ctx.legacy.elapsed } : null,
     rerollOf: ctx.rerollOf ?? null,
     reworded: ctx.reworded ?? null,
+    skipUpdate: ctx.skipUpdate ?? null,
   };
 }
 

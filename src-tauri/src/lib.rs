@@ -17,10 +17,11 @@ mod store;
 mod update;
 mod world;
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, RunEvent,
+    AppHandle, Emitter, Manager, RunEvent,
 };
 
 /// Bring WUPI back from the tray, still borderless fullscreen.
@@ -70,10 +71,97 @@ fn show_first(app: &AppHandle) {
     }
 }
 
+/// The page is listening for requests to close (app_ready).
+static SAVE_READY: AtomicBool = AtomicBool::new(false);
+
+/// Which request to close is the newest, and the newest one the page has answered.
+static CLOSE_ASKED: AtomicU64 = AtomicU64::new(0);
+static CLOSE_HEARD: AtomicU64 = AtomicU64::new(0);
+/// How long the page has to answer one. It answers at once and then saves, so this only runs out
+/// on a page that's frozen, gone, or stuck on closing already.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Whether close request `id` still waits for the page's answer. An older one never does: the
+/// newest asks for both.
+fn unheard(id: u64, asked: u64, heard: u64) -> bool {
+    id == asked && heard < id
+}
+
+/// The window's close button or the tray's Shutdown: the page saves what's open and quits
+/// (system.ts). WUPI can always be closed: when the page doesn't answer, the player is asked.
+fn request_shutdown(app: &AppHandle) {
+    if !SAVE_READY.load(Ordering::Acquire) {
+        app.exit(0);
+        return;
+    }
+    wake(app);
+    let id = CLOSE_ASKED.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Err(e) = app.emit("wupi-save-and-quit", ()) {
+        eprintln!("[save] couldn't request shutdown: {e}");
+        ask_to_close(app, "WUPI's window isn't responding.", false);
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(CLOSE_WAIT);
+        if unheard(id, CLOSE_ASKED.load(Ordering::SeqCst), CLOSE_HEARD.load(Ordering::SeqCst)) {
+            ask_to_close(&app, "WUPI's window isn't responding.", false);
+        }
+    });
+}
+
+/// Asks whether to close (or restart) without saving. Windows' own box, not one on the page,
+/// which may be frozen or held still while something saves.
+fn ask_to_close(app: &AppHandle, why: &str, restart: bool) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    eprintln!("[save] asking whether to {} anyway: {why}", if restart { "restart" } else { "close" });
+    wake(app);
+    let what = if restart { "Restart" } else { "Close" };
+    let mut ask = app
+        .dialog()
+        .message(format!("{why}\n\n{what} WUPI anyway? Anything that isn't saved yet will be lost."))
+        .title("WUPI")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::YesNo);
+    if let Some(window) = app.get_webview_window("main") {
+        ask = ask.parent(&window);
+    }
+    let app = app.clone();
+    ask.show(move |yes| {
+        ASKING.store(false, Ordering::SeqCst);
+        eprintln!("[save] the player chose to {}", if yes { "go ahead" } else { "stay" });
+        if !yes {
+            return;
+        }
+        if restart {
+            tauri::async_runtime::spawn(app_restart(app));
+        } else {
+            app.exit(0);
+        }
+    });
+}
+
+/// The page is there and closing WUPI (main.tsx).
+#[tauri::command]
+fn app_close_heard() {
+    CLOSE_HEARD.store(CLOSE_ASKED.load(Ordering::SeqCst), Ordering::SeqCst);
+}
+
+/// The page couldn't save everything before closing or restarting: the player decides.
+#[tauri::command]
+fn app_close_ask(app: AppHandle, why: String, restart: bool) {
+    ask_to_close(&app, &why, restart);
+}
+
 /// The page is running (main.tsx): the window can appear, already dark, and the app fades in
 /// over it (index.html).
 #[tauri::command]
 fn app_ready(app: AppHandle) {
+    SAVE_READY.store(true, Ordering::Release);
     show_first(&app);
 }
 
@@ -182,7 +270,7 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "wake" => wake(app),
-                    "quit" => app.exit(0),
+                    "quit" => request_shutdown(app),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -201,11 +289,21 @@ pub fn run() {
             tray.build(app)?;
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main" && SAVE_READY.load(Ordering::Acquire)
+            {
+                api.prevent_close();
+                request_shutdown(window.app_handle());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             app_ready,
             app_sleep,
             app_restart,
             app_quit,
+            app_close_heard,
+            app_close_ask,
             backup::app_backup,
             backup::app_restore,
             app_log,
@@ -290,4 +388,17 @@ pub fn run() {
             update::install_on_exit(app, false);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unheard;
+
+    #[test]
+    fn only_the_newest_unanswered_request_to_close_asks_the_player() {
+        assert!(unheard(1, 1, 0), "the page never answered");
+        assert!(!unheard(1, 1, 1), "it answered");
+        assert!(!unheard(1, 2, 0), "asked again since: that one asks");
+        assert!(unheard(2, 2, 1), "it answered the first, then froze");
+    }
 }

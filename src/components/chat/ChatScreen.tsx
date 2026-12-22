@@ -1,3 +1,5 @@
+import { flushSync } from "react-dom";
+import { beforeFlush } from "@/lib/disk";
 import {
   ChevronLeft,
   ChevronRight,
@@ -48,7 +50,7 @@ import { RETRY_TURN } from "@/components/shell/ApiNotice";
 import { castOf, KIND_BY_ID, PLAYER_META, playerLabel, type Card, type PlayerCard } from "@/lib/cards";
 import { NARRATION_CUE, partsOf, sameName, tintOf } from "@/lib/speakers";
 import { MAX_KEPT_NUDGES, messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/chats";
-import { fillNames, smartQuotes, snapToWords, toParagraphs, type Mark } from "@/lib/chatText";
+import { fillNames, smartQuotes, snapToWords, toParagraphs, withoutUnwritten, type Mark } from "@/lib/chatText";
 import { assistCard, draftOf, fromDraft, quickStart } from "@/lib/designer";
 import { useLibrary } from "@/lib/library";
 import { log } from "@/lib/log";
@@ -400,7 +402,9 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     setCue(next);
   };
   /* Something failed three times in a row: an error card with a retry. */
-  const [failure, setFailure] = useState<{ title: string; retry: () => void } | null>(null);
+  const [failure, setFailure] = useState<{ title: string; retry: () => void; goOn?: () => void } | null>(null);
+  // The reply the player chose to go on without a world update for, told to the next run only.
+  const skipUpdate = useRef<string | undefined>(undefined);
   // Something wrong with this story's save, as the backend found it (Fate.warning).
   const [warning, setWarning] = useState<string | null>(null);
   const failed = failure?.title;
@@ -484,10 +488,27 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
      epilogue (then afterword, as after giving up). */
   const ending = fate?.ending && !ended && !dead && chat.endingSeen !== fate.ending.name ? fate.ending : null;
 
+  // Include the debounced edit, but never persist a streaming placeholder.
+  // Closing WUPI doesn't wait for a reply: the story is saved without the unwritten one, and
+  // a message left unanswered gets its answer when the story opens again (resync's resume).
+  useEffect(() => beforeFlush((closing) => {
+    const writing = busy || running.current;
+    if (writing && !closing) throw new Error("Finish or stop the current reply before continuing.");
+    const current = latest.current;
+    const messages = writing && pending ? withoutUnwritten(current.messages, pending.id) : current.messages;
+    if (messages !== current.messages) {
+      flushSync(() => saveChat({ ...current, messages }));
+    } else if (current !== baseline.current) {
+      flushSync(() => saveChat(current));
+      baseline.current = current;
+    }
+  }), [busy, pending, saveChat]);
+
   /* Saving: quietly after changes settle, and once more when leaving. */
   useEffect(() => {
     if (busy || chat === baseline.current) return;
     const t = window.setTimeout(() => {
+      if (chat === baseline.current) return;
       saveChat(chat);
       baseline.current = chat;
     }, 300);
@@ -818,7 +839,9 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     setPending(target);
     let text = "";
     let created = !target.fresh;
-    const ctx = ctxFor(history, opts.rerollOf);
+    let worldPending = false;
+    const ctx: NarratorContext = { ...ctxFor(history, opts.rerollOf), skipUpdate: skipUpdate.current };
+    skipUpdate.current = undefined;
     // Up to three tries. A try that errors or writes nothing counts as a failure.
     for (let attempt = 1; attempt <= 3 && !ctrl.signal.aborted; attempt++) {
       text = "";
@@ -843,6 +866,12 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
         }
       } catch (e) {
         text = "";
+        // The tracker has already exhausted its retries. Keep the player's
+        // message and offer a manual retry without another round of model calls.
+        if (String(e).includes("world update pending")) {
+          worldPending = true;
+          break;
+        }
         // The online storyteller already tried its ten times: asking again here would make it
         // thirty. The popup asks whether the local model takes over (ApiNotice).
         if (String(e).includes("didn't answer after")) break;
@@ -880,8 +909,20 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       }
     }
     setChat((c) => ({ ...c, messages: next }));
-    resync(next);
-    if (!final) setFailure({ title: "The Narrator Couldn't Answer", retry: opts.onFail ?? (() => {}) });
+    if (!worldPending) resync(next);
+    if (!final) {
+      const retry = opts.onFail ?? (() => {});
+      // The reply the backend couldn't read: the newest one it was sent (Ai::catch_up).
+      const behind = worldPending ? ctx.history.filter((h) => h.role === "narrator").pop()?.id : undefined;
+      const goOn = behind
+        ? () => {
+            act(`went on without the world update for ${behind}`);
+            skipUpdate.current = behind;
+            retry();
+          }
+        : undefined;
+      setFailure({ title: worldPending ? "Couldn't Finish Updating the Previous Turn" : "The Narrator Couldn't Answer", retry, goOn });
+    }
     return final ? { text: final, list: next } : null;
   };
 
@@ -1767,6 +1808,20 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
                 >
                   <RefreshCw />
                 </button>
+                {failure.goOn && (
+                  <button
+                    type="button"
+                    className="chat-fate-btn is-again"
+                    onClick={() => {
+                      const f = failure;
+                      setFailure(null);
+                      f.goOn?.();
+                    }}
+                  >
+                    <Play strokeWidth={2.4} />
+                    Continue Anyway
+                  </button>
+                )}
                 <button type="button" className="chat-db" aria-label="Dismiss" onClick={() => setFailure(null)}>
                   <X strokeWidth={2.4} />
                 </button>

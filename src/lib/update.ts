@@ -1,3 +1,4 @@
+import { reason, withSavedData } from "./disk";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 
@@ -94,10 +95,9 @@ export async function installUpdate(): Promise<void> {
   const on = new Channel<Progress>();
   on.onmessage = (p) => set({ phase: p.stage === "install" ? "installing" : "downloading", done: p.done, total: p.total });
   try {
-    await invoke("app_update_install", { on });
+    await withSavedData(() => invoke("app_update_install", { on }), () => true);
   } catch (e) {
-    const why = String(e);
-    set({ phase: "failed", error: why.charAt(0).toUpperCase() + why.slice(1) });
+    set({ phase: "failed", error: reason(e) });
   }
 }
 

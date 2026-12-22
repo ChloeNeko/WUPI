@@ -5,6 +5,7 @@ use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 
 type Answer = dyn Fn(&str) -> Option<String> + Send + Sync;
+type Observe = dyn Fn(&Value) + Send + Sync;
 
 /// The stand in. `asked` holds each request's body in the order they came.
 struct Fake {
@@ -15,6 +16,11 @@ struct Fake {
 impl Fake {
     /// `answer` sees each prompt and says what the model writes ("{}" when it says nothing).
     fn new(answer: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> Fake {
+        Self::observing(answer, |_| {})
+    }
+
+    fn observing(answer: impl Fn(&str) -> Option<String> + Send + Sync + 'static, observe: impl Fn(&Value) + Send + Sync + 'static) -> Fake {
+        let observe: Arc<Observe> = Arc::new(observe);
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let asked: Arc<StdMutex<Vec<Value>>> = Default::default();
@@ -22,7 +28,8 @@ impl Fake {
         std::thread::spawn(move || {
             for c in l.incoming().flatten() {
                 let (kept, answer) = (kept.clone(), answer.clone());
-                std::thread::spawn(move || serve(c, &kept, &*answer));
+                let observe = observe.clone();
+                std::thread::spawn(move || serve(c, &kept, &*answer, &*observe));
             }
         });
         Fake { port, asked }
@@ -52,7 +59,7 @@ impl Fake {
     }
 }
 
-fn serve(c: std::net::TcpStream, kept: &StdMutex<Vec<Value>>, answer: &Answer) {
+fn serve(c: std::net::TcpStream, kept: &StdMutex<Vec<Value>>, answer: &Answer, observe: &Observe) {
     let mut r = BufReader::new(c.try_clone().unwrap());
     let mut c = c;
     loop {
@@ -76,6 +83,7 @@ fn serve(c: std::net::TcpStream, kept: &StdMutex<Vec<Value>>, answer: &Answer) {
             return;
         }
         let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        observe(&v);
         let out = if head.starts_with("POST /completion") || head.starts_with("POST /v1/completions") {
             lock(kept).push(v.clone());
             let text = if v["n_predict"] == 0 { String::new() } else { answer(v["prompt"].as_str().unwrap_or("")).unwrap_or_else(|| "{}".into()) };
@@ -113,6 +121,84 @@ fn message(id: &str, role: &str, text: &str) -> compose::MessageIn {
 
 const SHEET: &str = "<character name=";
 const START: &str = "<start/>";
+
+#[tokio::test]
+async fn repeated_segments_count_every_position_with_one_lookup_per_distinct_text() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let requests = calls.clone();
+    let fake = Fake::observing(model, move |body| {
+        if body.get("content").is_some() {
+            requests.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let (ai, dir) = start("counts", &fake);
+    let lines = ["abcdefgh", "", "abcdefgh", "abcd", "abcdefgh", "abcd"].map(String::from);
+    for _ in 0..2 {
+        assert_eq!(ai.segment_counts(&lines).await, [2, 0, 2, 1, 2, 1]);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+    drop(ai);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn slow_narrator_cache_fill_never_holds_up_tracking_or_the_next_slot_owner() {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let signal = started.clone();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = StdMutex::new(wait);
+    let fake = Fake::observing(model, move |body| {
+        if body["id_slot"] == SLOT_NARRATOR && body["n_predict"] == 0 {
+            assert!(body["prompt"].as_str().unwrap().contains("The town gives answer 0."));
+            signal.notify_one();
+            let _ = lock(&wait).recv_timeout(Duration::from_secs(15));
+        }
+    });
+    let (ai, dir) = start("interrupt", &fake);
+    let mut s = opened("turns", SQUARE);
+    exchanges(&mut s, 0, 1);
+    tokio::time::timeout(Duration::from_secs(5), prewarm_story(ai.clone(), s.clone())).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), started.notified()).await.unwrap();
+    let world = ai.world("turns").unwrap();
+    assert_eq!(lock(&world).meta("tracked:n0").unwrap(), Some(story::variant(&s.history.last().unwrap().text)));
+    assert!(lock(&world).told_at("n0").unwrap().is_some());
+    // The stand-in still hasn't answered the cache request. Even a slot
+    // user without TURN priority (e.g. a story switch) must get through.
+    let mut slot = tokio::time::timeout(Duration::from_secs(2), ai.slot0.lock()).await.unwrap();
+    assert_eq!(slot.as_deref(), Some("turns"));
+    *slot = Some("other".into());
+    drop(slot);
+    let _ = release.send(());
+    drop(world);
+    drop(ai);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn superseded_warmups_never_submit_the_old_story() {
+    let fake = Fake::new(model);
+    let (ai, dir) = start("stale", &fake);
+    let seq = ai.bump("turns");
+    ai.warm_narrator("turns", seq, "wrong owner".into(), ai.slot0.interrupt.subscribe()).await;
+    *ai.slot0.lock().await = Some("turns".into());
+    let ticket = ai.slot0.interrupt.subscribe();
+    drop(ai.slot0.lock().await);
+    ai.warm_narrator("turns", seq, "obsolete".into(), ticket).await;
+    ai.bump("turns");
+    ai.warm_narrator("turns", seq, "outdated".into(), ai.slot0.interrupt.subscribe()).await;
+    assert!(lock(&fake.asked).is_empty());
+    assert_eq!(ai.gpu.busy(), (0, 0));
+    let next = ai.bump("turns");
+    ai.warm_narrator("turns", next, "current story".into(), ai.slot0.interrupt.subscribe()).await;
+    let requests = lock(&fake.asked).clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["prompt"], "current story");
+    assert_eq!(requests[0]["n_predict"], 0);
+    assert_eq!(requests[0]["id_slot"], SLOT_NARRATOR);
+    drop(ai);
+    let _ = std::fs::remove_dir_all(dir);
+}
 
 fn model(prompt: &str) -> Option<String> {
     // The newest thing asked: what follows the last user turn.
@@ -213,7 +299,7 @@ fn readings_cover_every_message_once_and_always_end() {
     for (roles, first) in [("pn".repeat(20), Some(0)), ("npn".to_string(), None), ("pnnnnnnnnnnnn".to_string(), Some(1)), ("pppppppppppn".to_string(), Some(0)), ("pn".repeat(3), Some(6))] {
         let h = h(&roles);
         let mut after = first;
-        let mut covered = first.unwrap_or(h.len().saturating_sub(6));
+        let mut covered = first.unwrap_or(0);
         for step in 0.. {
             assert!(step < 30, "{roles} never ends");
             let r = Ai::next_reading(&h, after);
@@ -245,7 +331,7 @@ async fn objectives_from_a_fast_stretch_are_all_read_once_and_in_order() {
     }
     ai.sync_memory(&s).unwrap();
     let seq = ai.bump("turns");
-    ai.clone().keep_threads(s.clone(), seq).await;
+    ai.clone().keep_threads(Arc::new(s.clone()), seq).await;
     // Nine more exchanges before it gets to read again, an hour of story time each.
     for i in 1..10 {
         exchanges(&mut s, i, 1);
@@ -253,7 +339,7 @@ async fn objectives_from_a_fast_stretch_are_all_read_once_and_in_order() {
         ai.sync_memory(&s).unwrap();
     }
     let seq = ai.bump("turns");
-    ai.clone().keep_threads(s.clone(), seq).await;
+    ai.clone().keep_threads(Arc::new(s.clone()), seq).await;
     let got = read(&fake);
     assert_eq!(got.concat(), (0..10).collect::<Vec<_>>(), "{got:?}");
     assert!(got.iter().all(|r| r.len() <= 3));
@@ -261,7 +347,7 @@ async fn objectives_from_a_fast_stretch_are_all_read_once_and_in_order() {
     let due = lock(&world).open_threads().unwrap()[0].due_at.unwrap();
     assert_eq!(due, 1000 + 60 * 3 + 5 * 60);
     // Nothing new: nothing read, after reopening the story too.
-    ai.clone().keep_threads(s.clone(), seq).await;
+    ai.clone().keep_threads(Arc::new(s.clone()), seq).await;
     drop(world);
     drop(ai);
     let paths = Paths::online(dir.clone());
@@ -269,7 +355,7 @@ async fn objectives_from_a_fast_stretch_are_all_read_once_and_in_order() {
     engine.narrator = engine::Server::at(fake.port);
     let ai = Ai::with_engine(paths, engine).unwrap();
     let seq = ai.bump("turns");
-    ai.clone().keep_threads(s.clone(), seq).await;
+    ai.clone().keep_threads(Arc::new(s.clone()), seq).await;
     assert_eq!(read(&fake).len(), got.len());
     drop(ai);
     let _ = std::fs::remove_dir_all(dir);
@@ -285,12 +371,12 @@ async fn a_reading_overtaken_by_the_story_is_done_again_for_the_newest() {
     lock(&ai.world("turns").unwrap()).ensure_player("Wren", "Westport").unwrap();
     let mut s = story(json!([{ "id": "intro", "role": "narrator", "text": "You stand in East Square." }]));
     exchanges(&mut s, 0, 1);
-    let first = tokio::spawn(ai.clone().keep_threads(s.clone(), ai.bump("turns")));
+    let first = tokio::spawn(ai.clone().keep_threads(Arc::new(s.clone()), ai.bump("turns")));
     // Two more turns come in while the first is read: the last one's reading counts.
     for i in 1..3 {
         tokio::time::sleep(Duration::from_millis(60)).await;
         exchanges(&mut s, i, 1);
-        ai.clone().keep_threads(s.clone(), ai.bump("turns")).await;
+        ai.clone().keep_threads(Arc::new(s.clone()), ai.bump("turns")).await;
     }
     first.await.unwrap();
     let upto = lock(&ai.world("turns").unwrap()).meta("threads_upto").unwrap().unwrap();
@@ -323,8 +409,15 @@ async fn a_reply_the_tracker_missed_is_tracked_before_the_next_turn_and_only_onc
     assert!(ai.track(&s).await.is_err());
     let failed = tracked();
     assert!(failed >= 2);
-    broken.store(false, std::sync::atomic::Ordering::SeqCst);
     s.history.push(message("p1", "player", "I wait by the fountain."));
+    let pending = ai.resolve_turn(&s).await.err().unwrap();
+    assert!(pending.contains("world update pending"));
+    let world = ai.world("turns").unwrap();
+    assert!(lock(&world).meta("tracked:n0").unwrap().is_none());
+    assert!(lock(&ai.stories).get("turns").notes.is_empty());
+    drop(world);
+    let failed = tracked();
+    broken.store(false, std::sync::atomic::Ordering::SeqCst);
     ai.resolve_turn(&s).await.unwrap().unwrap();
     assert_eq!(tracked(), failed + 1, "read before the turn");
     let world = ai.world("turns").unwrap();
@@ -333,6 +426,47 @@ async fn a_reply_the_tracker_missed_is_tracked_before_the_next_turn_and_only_onc
     s.history.last_mut().unwrap().text = "I sit by the fountain.".into();
     ai.resolve_turn(&s).await.unwrap().unwrap();
     assert_eq!(tracked(), failed + 1);
+    drop(world);
+    drop(ai);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_player_can_go_on_when_the_last_reply_never_reads() {
+    // The tracker and the Performer never answer in a way anything can read.
+    let fake = Fake::new(|p| Some(model(p).unwrap_or_else(|| "not json".into())));
+    let (ai, dir) = start("go-on", &fake);
+    let mut s = story(json!([{ "id": "intro", "role": "narrator", "text": "You stand in East Square." }]));
+    s.history.push(message("p0", "player", "I look around."));
+    ai.setup(&s, queue::TURN).await.unwrap();
+    s.history.push(message("n0", "narrator", "Rain falls on the square."));
+    s.history.push(message("p1", "player", ""));
+    let world = ai.world("turns").unwrap();
+    let marks = || ["tracked:n0", "performed:n0"].map(|k| lock(&world).meta(k).unwrap());
+    // Trying again fails again, and so does a choice made about another reply.
+    for skip in [None, None, Some("intro".to_string())] {
+        s.skip_update = skip;
+        assert!(ai.catch_up(&s).await.unwrap_err().contains("world update pending"));
+        assert_eq!(marks()[0], None);
+    }
+    let before = lock(&world).now().unwrap();
+    let asked = lock(&fake.asked).len();
+    s.skip_update = Some("n0".into());
+    ai.catch_up(&s).await.unwrap();
+    assert_eq!(lock(&fake.asked).len(), asked, "nothing is asked again");
+    let read = Some(story::variant("Rain falls on the square."));
+    assert_eq!(marks(), [read.clone(), read]);
+    assert_eq!(lock(&world).now().unwrap(), before, "the world is as it was");
+    // Every later turn goes on too, without choosing again.
+    s.skip_update = None;
+    ai.catch_up(&s).await.unwrap();
+    assert_eq!(lock(&fake.asked).len(), asked);
+    // Another version of that reply is a new one to read.
+    s.history[2].text = "Snow falls on the square.".into();
+    assert!(ai.catch_up(&s).await.is_err());
+    // Deleting the reply takes the marks back with it.
+    lock(&world).undo(&["n0".to_string()]).unwrap();
+    assert_eq!(marks(), [None, None]);
     drop(world);
     drop(ai);
     let _ = std::fs::remove_dir_all(dir);
@@ -370,7 +504,11 @@ fn stands_at(ai: &Ai, chat: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_opening_place_is_built_while_the_introduction_is_read() {
-    let fake = Fake::new(model);
+    let fake = Fake::new(|prompt| {
+        model(prompt).map(|answer| if prompt.contains("in my bedroom, alone") {
+            answer.replace("East Square", "Bedroom")
+        } else { answer })
+    });
     let (ai, dir) = start("opening", &fake);
     let starts = || fake.wrote(START).into_iter().map(|p| p.rsplit("<|turn>user").next().unwrap().to_string()).filter(|p| p.contains(START)).collect::<Vec<_>>();
     for (chat, answer, rebuilt) in [("stays", "I walk over to the boy on the steps. \"Who sent you?\"", false), ("moves", "I start in Atlanta instead, in my kitchen.", true)] {
@@ -389,6 +527,17 @@ async fn the_opening_place_is_built_while_the_introduction_is_read() {
             assert!(all.last().unwrap().contains("Atlanta"), "{chat}: the answer is read");
         }
         assert_eq!(stands_at(&ai, chat), "East Square");
+    }
+    for chat in ["warm", "cold"] {
+        let mut s = opened(chat, SQUARE);
+        if chat == "warm" {
+            ai.clone().start_ahead(&s);
+            assert!(lock(&ai.starts).contains_key(chat));
+        }
+        s.history.push(message("p1", "player", "I am in my bedroom, alone."));
+        ai.resolve_turn(&s).await.unwrap().unwrap();
+        assert_eq!(stands_at(&ai, chat), "Bedroom");
+        assert_eq!(lock(&ai.world(chat).unwrap()).people_names().unwrap(), ["Wren"]);
     }
     drop(ai);
     let _ = std::fs::remove_dir_all(dir);
@@ -451,15 +600,100 @@ fn only_a_set_scene_is_built_before_the_answer() {
         s.history.push(message("p", "player", answer));
         compose::answer_keeps_start(&s)
     };
-    for yes in ["I walk over to the boy.", "\"Who are you?\"", "Wren pulls her hood up and heads for the customs house.", "I check my satchel for the letter, then cross East Square.", "*I wave at him.* \"Atlanta? Never heard of it.\"", ""] {
+    for yes in ["I walk to the cafe.", "I walk over to the boy.", "\"Who are you?\"", "Wren pulls her hood up and heads for the customs house.", "I check my satchel for the letter, then cross East Square.", "*I wave at him.* \"Atlanta? Never heard of it.\"", ""] {
         assert!(keeps(yes), "{yes}");
     }
     for no in [
         "Atlanta, Georgia.", "I'm in my kitchen in Atlanta.", "I wake up in a hospital bed.", "I am a blacksmith with a shop on the hill.", "It is 1923 and I am on a train.", "Two hours later, I reach the inn.",
+        "I am in my bedroom, alone.", "I am at home, not in the square.", "I am on a ship at sea.", "I'm aboard a ship.", "We are inside a cave.", "I am alone.",
+        "Wren is in a tiny room.", "I am not here.", "I sit inside a cabin.",
         "A small farm outside the walls.", "Let's start on the ship instead.",
     ] {
         assert!(!keeps(no), "{no}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_objective_scan_and_long_backlog_do_not_skip_promises() {
+    let fake = Fake::new(|p| {
+        let first = p.rsplit("<|turn>user").next().unwrap().contains("answer 0.");
+        first.then(|| json!({"update":[],"open":[{"kind":"promise","text":"Bring Mira the herbs","who":"Mira","due_hours":5,"on_player":true}]}).to_string())
+    });
+    let (ai, dir) = start("first-reading", &fake);
+    let mut s = opened("turns", SQUARE);
+    let world = ai.world("turns").unwrap();
+    lock(&world).ensure_player("Wren", "Westport").unwrap();
+    for (start, count) in [(0, 10), (10, 35)] {
+        exchanges(&mut s, start, count);
+        ai.sync_memory(&s).unwrap();
+        ai.clone().keep_threads(Arc::new(s.clone()), ai.bump("turns")).await;
+        assert_eq!(read(&fake).concat(), (0..start + count).collect::<Vec<_>>());
+        assert_eq!(lock(&world).open_threads().unwrap().len(), 1);
+    }
+    // A deliberate pause has its own boundary. Do not charge the GPU for the paused turns.
+    s.systems.archivist = false;
+    exchanges(&mut s, 45, 4);
+    ai.sync_world(&s).unwrap();
+    s.systems.archivist = true;
+    exchanges(&mut s, 49, 1);
+    ai.clone().keep_threads(Arc::new(s), ai.bump("turns")).await;
+    assert_eq!(read(&fake).last().unwrap(), &[49]);
+    drop(world);
+    drop(ai);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn taking_over_a_paused_place_never_restarts_its_finished_cast() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let first = Arc::new(AtomicBool::new(true));
+    let flag = first.clone();
+    let fake = Fake::new(move |p| {
+        if p.rsplit("<|turn>user").next().unwrap().contains("<people/>") && flag.swap(false, Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(900));
+        }
+        Some("{}".into())
+    });
+    let (ai, dir) = start("prefetch", &fake);
+    let s = opened("turns", SQUARE);
+    let world = ai.world("turns").unwrap();
+    let loc = {
+        let w = lock(&world);
+        let player = w.add_entity("player", "Wren", None, 2).unwrap();
+        let st: build::StartIn = serde_json::from_value(json!({
+            "area":{"name":"Westport"},"place":{"name":"Square"},"exits":[{"name":"Tea Shop","kind":"building","way":"door"}]
+        })).unwrap();
+        let at = w.apply_start(&mut Referee::seeded(42), player, &st).unwrap();
+        w.unbuilt_exits(at).unwrap()[0]
+    };
+    let bg = tokio::spawn(ai.clone().prefetch(Arc::new(s.clone()), ai.bump("turns")));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while first.load(Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(5)).await; }
+    }).await.unwrap();
+    let hold = ai.gpu.hold(queue::TURN);
+    ai.build_place(&s, loc, queue::TURN).await.unwrap();
+    assert!(lock(&world).is_built(loc).unwrap());
+    drop(hold);
+    bg.await.unwrap();
+    let calls = fake.slot(if loc % 2 == 0 { SLOT_BUILDER } else { engine::SLOT_BUILDER_B });
+    assert_eq!(calls.iter().filter(|p| p.contains("<people/>")).count(), 2, "{calls:?}");
+    assert_eq!(calls.iter().filter(|p| p.contains("<build/>")).count(), 1);
+    assert!(lock(&ai.queued).is_empty());
+    drop(world);
+    drop(ai);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_blank_card_keeps_named_possessions_without_inventing_work_clothes() {
+    let mut s = opened("blank", "The brass key is in your hand.");
+    s.card.description = "<player_role>Wren runs a potion shop and wears a silver rapier.</player_role>".into();
+    s.player.description.clear();
+    let mut sheet: SheetIn = serde_json::from_value(json!({"gear":[
+        {"name":"potion shop apron"}, {"name":"silver rapier"}, {"name":"brass key"}
+    ]})).unwrap();
+    compose::prepare_sheet(&s, "", &mut sheet);
+    assert_eq!(sheet.gear.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["silver rapier", "brass key"]);
 }
 
 /// On a real model: a blank Player Card still gets what the story says they are and carry.
@@ -482,6 +716,18 @@ async fn lab_blank_player_live() {
         assert!(compose::player_described(&s));
         let sheet = ai.ask::<Value>(queue::TURN, "crafter", || Ai::crafter(&compose::crafter_prompt(&s, "Wren", ""))).await.unwrap();
         println!("=== SHEET {sheet}");
+        let w = World::in_memory().unwrap();
+        let player = w.add_entity("player", "Wren", None, 2).unwrap();
+        let mut parsed: SheetIn = serde_json::from_value(sheet.clone()).unwrap();
+        compose::prepare_sheet(&s, "", &mut parsed);
+        w.apply_sheet(&mut Referee::seeded(42), player, &parsed).unwrap();
+        let items: String = w.db.query_row("SELECT coalesce(group_concat(name), '') FROM items WHERE owner_id=?1", [player], |r| r.get(0)).unwrap();
+        let items = items.to_lowercase();
+        if card.contains("<player_role>") {
+            assert!(items.contains("rapier") && !items.contains("shop"), "{items}");
+        } else {
+            assert!(items.contains("key") && items.contains("crossbow"), "{items}");
+        }
         out.push(sheet.to_string().to_lowercase());
     }
     ai.engine.stop();

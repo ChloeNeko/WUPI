@@ -1,5 +1,6 @@
+import { saveQueue } from "./disk";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { log } from "@/lib/log";
 
 export const PRONOUNS = ["He/Him", "She/Her", "They/Them"] as const;
@@ -289,20 +290,8 @@ interface PrefsCtx {
 
 const Ctx = createContext<PrefsCtx | null>(null);
 
-/** Settings waiting to be written, and the write in progress: one at a time, the newest wins. */
-let unsaved: Prefs | null = null;
-let saving: Promise<void> = Promise.resolve();
-
-function saveToDisk(prefs: Prefs) {
-  const queued = unsaved !== null;
-  unsaved = prefs;
-  if (queued) return;
-  saving = saving.then(async () => {
-    const next = unsaved;
-    unsaved = null;
-    if (next) await invoke("store_set_prefs", { prefs: next }).catch((e) => console.error("settings couldn't be saved", e));
-  });
-}
+const saveToDisk = saveQueue<Prefs>((prefs) => invoke<void>("store_set_prefs", { prefs }),
+  (e) => console.error("settings couldn't be saved", e));
 
 const colorOf = <T extends string>(list: Swatch<T>[], id: T) => (list.find((x) => x.id === id) ?? list[0]).color;
 
@@ -322,7 +311,7 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
       .finally(() => setRead(true));
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     try {
       localStorage.setItem(KEY, JSON.stringify(prefs));
     } catch {

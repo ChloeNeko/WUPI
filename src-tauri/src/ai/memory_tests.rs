@@ -550,13 +550,20 @@ async fn lab_campaign_memory_live() {
         s.history.push(serde_json::from_value(json!({"id":"ask","role":"player","text":""})).unwrap());
         for (question, expected) in [
             ("Where did Aiko say she would wait for me?", "cherry tree"),
-            ("I ask Kaito how his shoulder wound is healing.", "three deep gashes"),
+            ("I ask Kaito how his shoulder wound is healing.", "direct"),
+            ("What happened to Kaito's shoulder?", "three deep gashes"),
             ("Which official can be paid off?", "Captain Holt"),
             ("Where does the dragon live?", ""),
             ("Which doctor can heal my broken arm?", ""),
         ] {
             s.history.last_mut().unwrap().text = question.into();
             let q = ai.turn_query(&s).await;
+            if expected == "direct" {
+                // A question addressed to an NPC cannot be answered from global memory.
+                assert!(q.base.is_none());
+                assert!(ai.recall_for(&s, 2050, &[], &q).memories.is_empty());
+                continue;
+            }
             assert!(q.base.is_some());
             let result = ai.recall_for(&s, 2050, &[], &q);
             let prompt = ai.narrator_prompt(&s, Open::Reply, None, &q).await;
@@ -578,7 +585,13 @@ async fn lab_campaign_memory_live() {
                     body["seed"] = json!(7000);
                     let reply = llama::complete(&ai.http, &ai.engine.narrator, body).await?;
                     eprintln!("First exchange recalled by narrator: {reply}");
-                    assert!(!reply.trim().is_empty());
+                    let answer = reply.to_lowercase();
+                    for fact in ["shrine", "cherry", "lantern"] {
+                        assert!(answer.contains(fact), "{answer}");
+                    }
+                    for invented in ["offering box", "moss", "weren't lit yet", "you've got time", "still some way off"] {
+                        assert!(!answer.contains(invented), "{answer}");
+                    }
                 }
             }
         }

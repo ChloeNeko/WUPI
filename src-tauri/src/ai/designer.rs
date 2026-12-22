@@ -319,6 +319,7 @@ fn story_of(d: &DraftIn, members: &[PersonIn], player: PersonIn, profile: &Profi
         systems: super::systems::Systems::all_on(),
         kept: Vec::new(),
         reworded: None,
+        skip_update: None,
     }
 }
 

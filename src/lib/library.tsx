@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Card, Codex, PlayerCard } from "@/lib/cards";
 import { onDisk, readAll, writer } from "@/lib/disk";
 
@@ -101,13 +101,13 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     };
   }, [attempt]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (loaded) writers.current?.cards(cards);
   }, [cards, loaded]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (loaded) writers.current?.players(players);
   }, [players, loaded]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (loaded) writers.current?.codex(codex);
   }, [codex, loaded]);
 

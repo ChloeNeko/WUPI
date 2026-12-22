@@ -46,21 +46,95 @@ export async function readAll<T>(kind: Kind): Promise<T[]> {
   return invoke<T[]>("store_list", { kind });
 }
 
-/** The newest write of each list, done or not. */
-const writing = new Set<() => Promise<void>>();
+// Keep the newest snapshot until the backend acknowledges it.
+const writing = new Set<{ drain: () => Promise<void>; resume: () => void }>();
+const beforeSave = new Set<(closing: boolean) => void>();
+let revision = 0;
 let held = false;
+let saving = false;
 
-/** Waits for every change made so far to reach the disk, but never long enough to hang on. */
-export async function flushWrites(limit = 5000): Promise<void> {
-  // A change made this instant is handed to its writer after the next render.
-  await new Promise((r) => setTimeout(r, 50));
-  await Promise.race([Promise.all([...writing].map((w) => w())), new Promise((r) => setTimeout(r, limit))]);
+/** `save` hands over what a screen hasn't saved yet. It may throw to put the operation off, but
+ * never when WUPI is `closing`: then it saves what it can. */
+export function beforeFlush(save: (closing: boolean) => void) {
+  beforeSave.add(save);
+  return () => { beforeSave.delete(save); };
 }
 
-/** Nothing more is written from this page: what's on disk is newer than what it holds, and it's
- *  about to read it all again. */
-export function stopWrites() {
-  held = true;
+/** What went wrong, in words for the player. The backend's errors are plain text already. */
+export function reason(e: unknown): string {
+  const why = e instanceof Error ? e.message : String(e);
+  return why.charAt(0).toUpperCase() + why.slice(1);
+}
+
+export function saveQueue<T>(persist: (value: T) => Promise<void>, onError: (e: unknown) => void) {
+  let pending: { value: T } | undefined;
+  let queue: Promise<void> = Promise.resolve();
+  let active = false;
+  function resume() {
+    if (held || active || !pending) return;
+    active = true;
+    queue = Promise.resolve().then(async () => {
+      try {
+        while (pending) {
+          const snapshot = pending;
+          pending = undefined;
+          try {
+            await persist(snapshot.value);
+          } catch (e) {
+            onError(e);
+            if (!pending) {
+              pending = snapshot;
+              throw e;
+            }
+          }
+        }
+      } finally {
+        active = false;
+      }
+    });
+    // Background errors are reported immediately. The next barrier also sees the failure.
+    void queue.catch(() => {});
+  }
+  writing.add({ resume, drain: () => queue });
+  return (value: T) => {
+    pending = { value };
+    revision++;
+    resume();
+  };
+}
+
+/** Freeze the UI, drain every revision including those submitted while waiting,
+ * and hold new writes across the disk operation. Resume on cancellation or failure. */
+export async function withSavedData<T>(run: () => Promise<T>, leaving: (result: T) => boolean = () => false, limit = 5000, closing = false): Promise<T> {
+  if (saving) throw new Error("Another save or update is in progress.");
+  saving = true;
+  const wasInert = document.body.inert;
+  document.body.inert = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let keep = false;
+  try {
+    for (const save of beforeSave) save(closing);
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Saving is taking too long. Please try again.")), limit);
+    });
+    let seen;
+    do {
+      seen = revision;
+      await Promise.race([Promise.all([...writing].map((w) => w.drain())), timeout]);
+    } while (revision !== seen);
+    clearTimeout(timer);
+    held = true;
+    const result = await run();
+    keep = leaving(result);
+    return result;
+  } finally {
+    clearTimeout(timer);
+    if (!keep) {
+      saving = held = false;
+      document.body.inert = wasInert;
+      for (const w of writing) w.resume();
+    }
+  }
 }
 
 /**
@@ -73,33 +147,22 @@ export function writer<T extends { id: string }>(kind: Kind, start: T[], onError
   const written = new Map(start.map((x) => [x.id, JSON.stringify(x)]));
   // The object each item was last seen as: one the app didn't touch isn't read again.
   const seen = new Map(start.map((x) => [x.id, x]));
-  let queue = Promise.resolve();
-  writing.add(() => queue);
-  return (list: T[]) => {
-    // Diff against acknowledged writes inside the worker. A failed batch may have
-    // saved only some items, and a later snapshot may already be waiting.
+  return saveQueue<T[]>(async (list) => {
     const desired = new Map(list.map((x) => [x.id, x]));
-    queue = queue.then(async () => {
-      if (held) return;
-      try {
-        for (const [id, item] of desired) {
-          if (seen.get(id) === item) continue;
-          const text = JSON.stringify(item);
-          if (written.get(id) !== text) {
-            await invoke("store_put", { kind, item });
-            written.set(id, text);
-          }
-          seen.set(id, item);
-        }
-        for (const id of written.keys()) {
-          if (desired.has(id)) continue;
-          await invoke("store_delete", { kind, id });
-          written.delete(id);
-          seen.delete(id);
-        }
-      } catch (e) {
-        onError(e);
+    for (const [id, item] of desired) {
+      if (seen.get(id) === item) continue;
+      const text = JSON.stringify(item);
+      if (written.get(id) !== text) {
+        await invoke("store_put", { kind, item });
+        written.set(id, text);
       }
-    });
-  };
+      seen.set(id, item);
+    }
+    for (const id of written.keys()) {
+      if (desired.has(id)) continue;
+      await invoke("store_delete", { kind, id });
+      written.delete(id);
+      seen.delete(id);
+    }
+  }, onError);
 }

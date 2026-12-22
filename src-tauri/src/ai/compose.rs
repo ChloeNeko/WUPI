@@ -112,6 +112,10 @@ pub struct StoryIn {
     /// stays (World::sync_as).
     #[serde(default)]
     pub reworded: Option<String>,
+    /// The reply whose world update kept failing and the player chose to go on without
+    /// (Ai::catch_up). It names that reply, so it can never let a later one through.
+    #[serde(default)]
+    pub skip_update: Option<String>,
 }
 
 /* Gemma 4 template */
@@ -438,6 +442,35 @@ pub fn player_turn(text: &str, note: &str) -> String {
 /// stories, src/lib/speakers.ts NARRATION_CUE): the world's own part, rendered <scene/>.
 pub const SCENE_CUE: &str = "[Scene]";
 
+/// Whether a turn only asks what was said or done earlier ("Where did Aiko say she'd wait?"), with
+/// a memory at hand to answer from. A question about the scene ("What is behind the door?", "Did
+/// she hear me?") is played like any other turn, whatever old moment it brought up, and so is one
+/// that comes with something to narrate: an event, an outcome, an arrival, the player's own word.
+fn recollects(text: &str, note: &str) -> bool {
+    const PLAYED: [&str; 6] = ["<outcome>", "<scene>", "<event>", "<ending>", "<direction>", "<decree>"];
+    const ASKS: [&str; 10] = ["where", "when", "who", "what", "which", "how", "why", "did", "was", "were"];
+    // Said to someone there, or about this very moment.
+    const PRESENT: [&str; 7] = ["you", "your", "now", "just", "here", "this", "these"];
+    const TOLD: [&str; 8] = ["said", "told", "promised", "agreed", "mentioned", "warned", "swore", "asked"];
+    const TELL: [&str; 8] = ["say", "tell", "promise", "agree", "mention", "warn", "swear", "ask"];
+    const PAST: [&str; 4] = ["did", "was", "were", "had"];
+    const THEN: [&str; 6] = ["yesterday", "ago", "earlier", "first", "last", "before"];
+    const ABOUT: [&str; 7] = ["to", "with", "at", "when", "after", "between", "during"];
+    let Some(asked) = text.strip_suffix('?') else { return false };
+    // One plain question: anything around it is something they do or say.
+    if asked.contains(['.', '!', '?', '\n', '*']) || speech::dialogue_question(text)
+        || !note.contains("<memory when=") || PLAYED.iter().any(|p| note.contains(p))
+    {
+        return false;
+    }
+    let words = crate::world::words::normalize(asked);
+    let words: Vec<&str> = words.split_whitespace().collect();
+    let has = |list: &[&str]| words.iter().any(|w| list.contains(w));
+    words.first().is_some_and(|w| ASKS.contains(w))
+        && !has(&PRESENT)
+        && (has(&TOLD) || (has(&PAST) && (has(&TELL) || has(&THEN))) || words.windows(2).any(|w| w[0] == "happened" && ABOUT.contains(&w[1])))
+}
+
 /// A player's turn with the people they picked to answer it, in order, as <cue> (prompt.rs,
 /// NARRATOR_CUE). The cue is part of the message, so later prompts render it the same way and
 /// the prompt stays append-only. (A reminder closing every turn of a story with a cast was tried,
@@ -457,6 +490,11 @@ pub fn cued_turn(text: &str, cue: &[String], note: &str) -> String {
             }
         }
         body += "\n</cue>";
+    }
+    // A direct recollection is a request for evidence, not a scene continuation.
+    // Keep this local to the turn so the ordinary story prefix stays reusable.
+    if cue.is_empty() && recollects(&t, note) {
+        return turn("user", &format!("{body}\n<gm>\n{note}\n<craft>Answer the question in one brief sentence using only recorded facts. Preserve who said what and any conditions. If unknown, say so. Add no scenery, timing assumptions or next steps. Stop after the answer.</craft>\n</gm>"));
     }
     if note.is_empty() { turn("user", &body) } else { turn("user", &format!("{body}\n<gm>\n{note}\n</gm>")) }
 }
@@ -799,6 +837,33 @@ pub fn player_described(s: &StoryIn) -> bool {
     words.iter().enumerate().any(|(i, w)| (["your", "my"].contains(w) || *w == name.trim()) && words[i + 1..].iter().take(3).any(|x| HELD.contains(x)))
 }
 
+fn player_role(s: &StoryIn) -> String {
+    s.card.description.split_once("<player_role>").map(|(_, r)| clean(r.split("</player_role>").next().unwrap_or(r))).unwrap_or_default()
+}
+
+fn sheet_opening(s: &StoryIn) -> String {
+    scene_messages(&s.history, 0).find(|m| m.role == "narrator").map(|m| clean(&speech::without(&m.text))).unwrap_or_default()
+}
+
+/// An inferred role is not permission to furnish a blank card with occupational gear.
+/// Match the item noun, so "potion shop" cannot by itself justify "potion shop apron".
+pub fn prepare_sheet(s: &StoryIn, description: &str, sheet: &mut crate::world::build::SheetIn) {
+    use crate::world::{build, words};
+    let blank = description.trim().is_empty();
+    let role = if blank { player_role(s) } else { description.to_owned() };
+    let source = format!("{role} {}", sheet_opening(s));
+    build::mend_names(sheet, &source);
+    if blank {
+        let evidence = words::normalize(&source);
+        sheet.gear.retain(|item| {
+            let name = words::normalize(&item.name);
+            let noun = name.split_whitespace().take_while(|w| !matches!(*w, "of" | "with" | "from" | "for")).last();
+            noun.is_some_and(|n| !words::positions(&evidence, n).is_empty()
+                || n.strip_suffix('s').is_some_and(|singular| singular.len() > 2 && !words::positions(&evidence, singular).is_empty()))
+        });
+    }
+}
+
 /// A character sheet from a name and description.
 pub fn crafter_prompt(s: &StoryIn, name: &str, description: &str) -> String {
     // The card and any members, without the story's player block (the character is the subject).
@@ -809,7 +874,7 @@ pub fn crafter_prompt(s: &StoryIn, name: &str, description: &str) -> String {
     // a retired duelist with a rapier came out a penniless beginner (lab, Dec 2026).
     let mut description = clean(description);
     if description.trim().is_empty() {
-        let role = s.card.description.split_once("<player_role>").map(|(_, r)| clean(r.split("</player_role>").next().unwrap_or(r))).unwrap_or_default();
+        let role = player_role(s);
         description = match role.trim() {
             "" => "Nothing is written about them: an ordinary adult of this world, of modest means.".into(),
             r => r.chars().take(2000).collect(),
@@ -817,7 +882,7 @@ pub fn crafter_prompt(s: &StoryIn, name: &str, description: &str) -> String {
     }
     let mut user = format!("<character name=\"{}\">\n{description}\n</character>", attr(&clean(name)));
     // How the story opens can say what they're carrying and how much money they have.
-    let opening = scene_messages(&s.history, 0).find(|m| m.role == "narrator").map(|m| clean(&speech::without(&m.text))).unwrap_or_default();
+    let opening = sheet_opening(s);
     if !opening.is_empty() {
         user += &format!("\n<opening>\n{opening}\n</opening>");
     }
@@ -921,6 +986,14 @@ pub fn answer_keeps_start(s: &StoryIn) -> bool {
         return false;
     }
     let lower = |t: &str| t.to_lowercase().replace('\u{2019}', "'");
+    // A first-person location or a correction of who is present overrides
+    // the introduction, including lowercase places and contracted forms.
+    static CHANGE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(
+        r"\b(?:(?:am|are|is|i'm|we're|i|we) (?:now |still |really |currently |actually |already |back )?(?:in|at|on|inside|outside|aboard|near|under|beside|behind|alone|with|somewhere|elsewhere)|(?:not|isn't|aren't|never) (?:in|at|on|here|there|inside|outside|with|alone)|(?:i|we) (?:stand|sit|lie|find myself|find ourselves) (?:in|at|on|inside|outside|aboard|near)|alone|no one else|nobody else|only me|just me)\b"
+    ).unwrap());
+    if CHANGE.is_match(&crate::world::words::normalize(&reply)) {
+        return false;
+    }
     let mut known = lower(&format!("{} {} {} {} {}", opening_text(s), s.card.name, s.card.description, s.player.name, s.player.description));
     for m in &s.members {
         known += &lower(&format!(" {} {}", m.name, m.description));
@@ -1183,6 +1256,31 @@ mod kind_tests {
         for p in [prompt::NARRATOR_PARTS, prompt::NARRATOR_CUE] {
             assert!(!p.contains('\u{2014}') && !p.contains('\u{2013}'), "no dashes in prompts");
         }
+    }
+
+    #[test]
+    fn only_a_question_about_the_past_gets_a_plain_answer() {
+        let memory = "<memory when=\"two days ago\">\nAiko promised to wait.\n</memory>";
+        let brief = |t: &str, note: &str| player_turn(t, note).contains("one brief sentence");
+        for yes in [
+            "Where did Aiko say she would wait for me?", "What happened to Kaito\u{2019}s shoulder?", "Who told Mira about the letter?", "When did I first meet Holt?",
+            "What did Mira promise me?", "Did Holt agree to the price?", "Why was Kaito at the shrine yesterday?",
+        ] {
+            assert!(brief(yes, memory), "{yes}");
+            assert!(!brief(yes, "<here>The inn</here>"), "no memory to answer from: {yes}");
+            for played in ["<event>\nThe bells ring.\n</event>", "<outcome>\nIt opens.\n</outcome>", "<scene>\nThe shrine.\n</scene>", "<ending>\nDawn.\n</ending>", "<direction>\nSlow.\n</direction>", "<decree>\nIt rains.\n</decree>"] {
+                assert!(!brief(yes, &format!("{played}\n{memory}")), "{yes} with {played}");
+            }
+        }
+        for no in [
+            "What is behind the shrine door?", "What do I see?", "Where is everyone?", "Did she hear me?", "What was that sound?", "How do I open the gate?", "What happened here?",
+            "Who is the woman by the well?", "What should I say to her?", "Who told you that?", "What did he just say?", "Where did she go? I run after her. Do I see her?",
+            "I ask Kaito how his shoulder is healing.", "\"Where did Aiko say she would wait?\"", "Where did Aiko say she would wait for me",
+        ] {
+            assert!(!brief(no, memory), "{no}");
+        }
+        // Someone picked to answer it answers in the story.
+        assert!(!cued_turn("What did Mira promise me?", &["Mira".to_string()], memory).contains("one brief sentence"));
     }
 
     #[test]

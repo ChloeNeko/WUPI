@@ -1416,6 +1416,22 @@ impl World {
         // The effects and the idempotency marker must survive or roll back together.
         if let Some((key, variant)) = marker {
             self.set_meta(key, variant)?;
+            // A fast next turn can index this exchange before recovery has
+            // applied its travel or time. Correct metadata in the same commit,
+            // leaving text, corrections, ids and embeddings intact.
+            if !deltas.is_empty() && let Some(turn) = key.strip_prefix("tracked:") {
+                let now = self.now()?;
+                let loc = player.map(|p| self.entity_location(p)).transpose()?.flatten();
+                let updated = self.db.execute(
+                    "UPDATE memory_sources SET at=?2, place=(SELECT name FROM locations WHERE id=?3)
+                     WHERE turn=?1 AND substr(revision, -length(?4)-1) = ':'||?4",
+                    params![turn, now, loc, variant],
+                ).map_err(err)?;
+                if updated > 0 {
+                    self.db.execute("UPDATE memories SET at=?2, location_id=?3 WHERE turn=?1 AND kind LIKE 'turn.%'",
+                        params![turn, now, loc]).map_err(err)?;
+                }
+            }
         }
         tx.commit().map_err(err)?;
         Ok(Ok(deltas.len()))
@@ -1878,7 +1894,9 @@ mod tests {
         assert!(w.apply_tracked(&batch,text,false,Some(("tracked:broken","a"))).is_err());
         assert_eq!(w.now().unwrap(),before);
         assert_eq!(w.meta("tracked:broken").unwrap(),None);
+        w.db.execute("INSERT INTO memory_sources(turn,revision,at) VALUES ('ok','1:p:b',?1)", [before]).unwrap();
         assert!(w.apply_tracked(&batch,text,false,Some(("tracked:ok","b"))).unwrap().is_ok());
+        assert_eq!(w.told_at("ok").unwrap(), Some(before + 60));
         assert_eq!(w.now().unwrap(),before+60);
         assert_eq!(w.meta("tracked:ok").unwrap().as_deref(),Some("b"));
     }

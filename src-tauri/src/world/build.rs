@@ -286,6 +286,14 @@ fn names_a_part(name: &str, place: &str) -> bool {
     place_words(name).1 != place_words(place).1
 }
 
+/// A shop is a holding. Its key, ledger and deed can still be carried.
+fn names_premises(name: &str) -> bool {
+    let words = super::words::normalize(name);
+    let head = words.split_whitespace().next_back().unwrap_or("");
+    matches!(head, "shop" | "store" | "tavern" | "inn" | "bakery" | "brewery" | "workshop" | "warehouse" | "farm" | "ranch" | "estate" | "restaurant" | "business" | "clinic" | "bookshop")
+        && !["portable", "miniature", "toy", "model", "deed", "map", "key", "keys", "title", "license", "permit", "picture", "photo", "painting"].iter().any(|w| words.split_whitespace().any(|t| t == *w))
+}
+
 /// Everyday tools and sticks people fight with when they have to.
 fn improvised(name: &str) -> bool {
     const TOOLS: [&str; 24] = [
@@ -1076,7 +1084,7 @@ impl World {
         let mut weapon_drawn = false;
         for g in s.gear.iter().take(10) {
             let n = clean(&g.name, 60);
-            if n.is_empty() {
+            if n.is_empty() || names_premises(&n) {
                 continue;
             }
             let kind = pick(&GEAR_KINDS, &g.kind, "other");
@@ -2416,6 +2424,20 @@ mod tests {
         // The tavern is already connected, so only one new way out was added.
         let names: Vec<String> = w.neighbors(street).unwrap().into_iter().map(|(_, n)| n).collect();
         assert_eq!(names.len(), 2, "{names:?}");
+    }
+
+    #[test]
+    fn premises_are_not_equipment_but_their_keys_and_deeds_are() {
+        let w = World::in_memory().unwrap();
+        let p = w.add_entity("player", "Wren", None, 2).unwrap();
+        let mut sheet = SheetIn::default();
+        for name in ["potion shop", "family farm", "silver rapier", "shop key", "deed to the farm", "miniature shop"] {
+            sheet.gear.push(GearIn { name: name.into(), kind: "other".into(), ..Default::default() });
+        }
+        w.apply_sheet(&mut Referee::seeded(2), p, &sheet).unwrap();
+        let mut stmt = w.db.prepare("SELECT name FROM items WHERE owner_id=?1 ORDER BY name").unwrap();
+        let actual: Vec<String> = stmt.query_map([p], |r| r.get(0)).unwrap().collect::<std::result::Result<_, _>>().unwrap();
+        assert_eq!(actual, ["deed to the farm", "miniature shop", "shop key", "silver rapier"]);
     }
 
     #[test]
