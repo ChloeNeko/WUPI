@@ -46,6 +46,23 @@ export async function readAll<T>(kind: Kind): Promise<T[]> {
   return invoke<T[]>("store_list", { kind });
 }
 
+/** The newest write of each list, done or not. */
+const writing = new Set<() => Promise<void>>();
+let held = false;
+
+/** Waits for every change made so far to reach the disk, but never long enough to hang on. */
+export async function flushWrites(limit = 5000): Promise<void> {
+  // A change made this instant is handed to its writer after the next render.
+  await new Promise((r) => setTimeout(r, 50));
+  await Promise.race([Promise.all([...writing].map((w) => w())), new Promise((r) => setTimeout(r, limit))]);
+}
+
+/** Nothing more is written from this page: what's on disk is newer than what it holds, and it's
+ *  about to read it all again. */
+export function stopWrites() {
+  held = true;
+}
+
 /**
  * Saves a whole list as it changes, writing only the items that changed and removing the ones
  * that are gone. `start` is the list as it was read, so nothing is written back for nothing.
@@ -57,29 +74,30 @@ export function writer<T extends { id: string }>(kind: Kind, start: T[], onError
   // The object each item was last seen as: one the app didn't touch isn't read again.
   const seen = new Map(start.map((x) => [x.id, x]));
   let queue = Promise.resolve();
+  writing.add(() => queue);
   return (list: T[]) => {
-    const now = new Map<string, string>();
-    for (const x of list) if (seen.get(x.id) !== x) now.set(x.id, JSON.stringify(x));
-    const ids = new Set(list.map((x) => x.id));
-    const puts = list.filter((x) => now.has(x.id) && written.get(x.id) !== now.get(x.id));
-    const gone = [...written.keys()].filter((id) => !ids.has(id));
-    for (const x of list) seen.set(x.id, x);
-    for (const x of puts) written.set(x.id, now.get(x.id)!);
-    for (const id of gone) {
-      written.delete(id);
-      seen.delete(id);
-    }
-    if (!puts.length && !gone.length) return;
+    // Diff against acknowledged writes inside the worker. A failed batch may have
+    // saved only some items, and a later snapshot may already be waiting.
+    const desired = new Map(list.map((x) => [x.id, x]));
     queue = queue.then(async () => {
+      if (held) return;
       try {
-        for (const item of puts) await invoke("store_put", { kind, item });
-        for (const id of gone) await invoke("store_delete", { kind, id });
-      } catch (e) {
-        // Written again with the next change.
-        for (const item of puts) if (written.get(item.id) === now.get(item.id)) {
-          written.delete(item.id);
-          seen.delete(item.id);
+        for (const [id, item] of desired) {
+          if (seen.get(id) === item) continue;
+          const text = JSON.stringify(item);
+          if (written.get(id) !== text) {
+            await invoke("store_put", { kind, item });
+            written.set(id, text);
+          }
+          seen.set(id, item);
         }
+        for (const id of written.keys()) {
+          if (desired.has(id)) continue;
+          await invoke("store_delete", { kind, id });
+          written.delete(id);
+          seen.delete(id);
+        }
+      } catch (e) {
         onError(e);
       }
     });

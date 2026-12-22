@@ -81,12 +81,18 @@ fn file_name(name: &str) -> String {
 }
 
 fn write(path: &Path, item: &Value) -> Result<(), String> {
-    if let Some(d) = path.parent() {
-        fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(item).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())
+    let text = serde_json::to_string_pretty(item).map_err(|e| e.to_string())?;
+    folder::write_whole(path, text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Held by whatever is changing the library's files: the page's saves wait while a backup is
+/// being brought back, so none lands in a folder that's being swapped.
+static CHANGING: Mutex<()> = Mutex::new(());
+
+/// Runs `f` with nothing else changing the library.
+pub fn alone<R>(f: impl FnOnce() -> R) -> R {
+    let _g = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    f()
 }
 
 fn read(path: &Path) -> Option<Value> {
@@ -157,17 +163,24 @@ fn delete_in(data: &Path, kind: Kind, id: &str) -> Result<(), String> {
     if kind == Kind::Chats {
         // The story's world and notes go with it (ai_story_delete); the folder goes once it's empty.
         let dir = kind.dir(data).join(story(id));
-        let _ = fs::remove_file(dir.join("chat.json"));
+        gone(fs::remove_file(dir.join("chat.json")))?;
         let _ = fs::remove_dir(&dir);
         return Ok(());
     }
-    if let Some(p) = path {
-        match fs::remove_file(&p) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
-            _ => {}
-        }
+    if let Some(p) = path && let Err(e) = gone(fs::remove_file(&p)) {
+        // Still there: remembered, so the page's next try finds it again.
+        places(|m| m.insert((kind, id.to_string()), p));
+        return Err(e);
     }
     Ok(())
+}
+
+/// A file that's already gone counts as removed.
+fn gone(r: std::io::Result<()>) -> Result<(), String> {
+    match r {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
 }
 
 fn prefs_file(data: &Path) -> PathBuf {
@@ -183,13 +196,13 @@ pub async fn store_list(kind: String) -> Result<Vec<Value>, String> {
 #[tauri::command]
 pub async fn store_put(kind: String, item: Value) -> Result<(), String> {
     let kind = Kind::parse(&kind)?;
-    tauri::async_runtime::spawn_blocking(move || put_in(&folder::data(), kind, &item)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || alone(|| put_in(&folder::data(), kind, &item))).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub async fn store_delete(kind: String, id: String) -> Result<(), String> {
     let kind = Kind::parse(&kind)?;
-    tauri::async_runtime::spawn_blocking(move || delete_in(&folder::data(), kind, &id)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || alone(|| delete_in(&folder::data(), kind, &id))).await.map_err(|e| e.to_string())?
 }
 
 /// Settings as last saved, or nothing before they ever were.

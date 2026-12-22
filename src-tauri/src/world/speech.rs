@@ -91,9 +91,27 @@ pub fn has_speech(text: &str) -> bool {
     pieces(text).iter().any(|(said, _)| *said)
 }
 
+/// Only attribution outside the quotation can make this a private exchange.
+/// A character saying "never whisper" is not an instruction to the game.
+pub fn private_exchange(text: &str) -> bool {
+    static PRIVATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+        regex::Regex::new(r"(?i)\b(?:whisper(?:s|ed|ing)?|confid(?:e|es|ed|ing)|privately|in private|in confidence|only to|out of earshot|into [^.!?\n]{1,60}['’]s ear)\b").unwrap());
+    PRIVATE.is_match(text) && pieces(text).iter().any(|(quoted, part)| !quoted && PRIVATE.is_match(part))
+}
+
+/// A spoken question can mention a bystander without addressing them. When
+/// attribution fails, don't search everyone's memories for a plausible answer.
+pub fn dialogue_question(text: &str) -> bool {
+    let t = text.trim_start();
+    (t.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("I ask ")) ||
+        (t.contains('?') && pieces(t).iter().any(|(said,part)| *said && part.contains('?'))))
+        && !is_ooc(t)
+}
+
 /// Words that only frame a line of dialogue ("I tell him quietly", "she says") and don't make an
 /// action of their own.
 const FRAMING: &[&str] = &[
+    "everyone", "everybody", "both", "all", "privately", "only", "confide", "into", "ear",
     "i", "me", "my", "myself", "m", "ll", "d", "s", "re", "ve", "we", "us", "our", "you", "your", "he", "him", "his", "she", "her", "they", "them",
     "their", "it", "its", "to", "at", "toward", "towards", "the", "a", "an", "and", "then", "but", "so", "as", "with", "in", "on", "under", "out",
     "back", "up", "over", "again", "just", "simply", "also", "too", "still", "once", "more", "voice", "low", "tone", "breath", "quietly", "softly",

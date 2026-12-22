@@ -8,19 +8,17 @@
 //!   caught stealing, a lie seen through, a threat), Rust records it as a fact and gives a belief
 //!   to each named person who perceived it. A crowd seeds the town's hearsay instead: nobody
 //!   tracks every drinker. No witness, no fact: what happens in the secret dungeon stays there.
-//! - **Claims.** What someone is told becomes their belief, at the confidence the Performer
-//!   judges (a lie the referee let through is believed; one it caught isn't).
+//! - **Claims.** Deliveries carry their own confidence. Dialogue stays attributed to its speaker.
 //! - **Secrets are choices.** A person with a mind decides what to do with what they know about
 //!   the player: keep it, tell someone, report it to the law, spread it, or use it as leverage.
 //!   People without a mind gossip by rule.
 //! - **Hearsay** is what a whole town has heard, as a share of it. It grows faster the juicier
 //!   it is, dull talk dies out, and once a town is talking it travels along the roads at the
-//!   setting's speed of news to towns further away. Each resident has either heard or not
-//!   (stable per person), so the innkeeper who's heard stays heard.
+//!   setting's speed of news to towns further away. It never grants personal knowledge by itself.
 //! - **The law.** A crime reported to it, witnessed by someone of it, or talked about by most
 //!   of a town makes the culprit wanted there.
 
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap};
 
 use rusqlite::{params, OptionalExtension};
 
@@ -66,12 +64,7 @@ fn fnv(s: &str) -> u64 {
     h
 }
 
-/// Whether one particular person has heard one particular piece of talk: a stable draw, so
-/// someone who has heard stays heard.
-fn stable_draw(a: i64, b: i64) -> f64 {
-    (fnv(&format!("{a}:{b}")) % 10_000) as f64 / 10_000.0
-}
-
+/// Distinguish a claim from an event even when the listener believes it.
 fn belief_words(b: &Belief) -> String {
     let lead = match (b.how.as_str(), b.confidence) {
         ("saw", _) => "saw it happen",
@@ -110,9 +103,11 @@ impl World {
     fn believe(&self, knower: i64, fact: i64, how: &str, confidence: i32, from: Option<i64>) -> Result<()> {
         self.db
             .execute(
-                "INSERT INTO beliefs (entity_id, fact_id, how, confidence, at, from_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(entity_id, fact_id) DO UPDATE SET confidence = MAX(confidence, excluded.confidence)",
-                params![knower, fact, how, confidence.clamp(0, 100), self.now()?, from],
+                "INSERT INTO beliefs (entity_id, fact_id, how, confidence, at, from_id, source_turn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULLIF(?7,''))
+                 ON CONFLICT(entity_id, fact_id) DO UPDATE SET confidence=excluded.confidence,
+                    how=excluded.how, from_id=excluded.from_id, at=excluded.at, source_turn=excluded.source_turn
+                 WHERE beliefs.how <> 'saw' AND (excluded.how='saw' OR excluded.confidence>beliefs.confidence)",
+                params![knower, fact, how, confidence.clamp(0, 100), self.now()?, from, self.turn],
             )
             .map_err(err)?;
         Ok(())
@@ -146,6 +141,19 @@ impl World {
     /// of their own, in which case it's their choice (see `act_on_secret`). Returns the fact, or
     /// None when nobody saw. Call with the turn set.
     pub fn witnessed(&self, f: &FactIn, witnesses: &[i64]) -> Result<Option<i64>> {
+        // Filter before disguise checks too. A stale roster must not give a departed
+        // character the disguised actor's real identity or count a witness twice.
+        let mut present = Vec::new();
+        let mut check = self.db.prepare_cached(
+            "SELECT 1 FROM entities WHERE id=?1 AND alive=1 AND health>5 AND (?2 IS NULL OR location_id=?2)"
+        ).map_err(err)?;
+        for &id in witnesses {
+            if Some(id) != f.actor && !present.contains(&id) && check.exists(params![id, f.location]).map_err(err)? {
+                present.push(id);
+            }
+        }
+        if present.is_empty() {return Ok(None)}
+        let witnesses = present.as_slice();
         // In disguise, it was a stranger who did it, except to those who saw through it.
         let (masked, knew) = self.mask_fact(&mut super::referee::Referee::new(), f, witnesses)?;
         if masked.actor != f.actor {
@@ -207,41 +215,18 @@ impl World {
         Ok(id)
     }
 
-    /// What someone believes that involves `subject` (as the one who did it, or to whom it was
-    /// done), most important first: firsthand and told beliefs, plus town talk they've heard.
+    /// Town reach describes public circulation. Only recorded deliveries and witnesses
+    /// can supply an individual's beliefs, even when all of town is talking.
     pub fn beliefs_about(&self, knower: i64, subject: i64, n: usize) -> Result<Vec<Belief>> {
-        let mut out: Vec<Belief> = {
-            let mut stmt = self
-                .db
-                .prepare(
-                    "SELECT f.id, f.summary, b.how, b.confidence, f.crime, f.juice, b.acted FROM beliefs b JOIN facts f ON f.id = b.fact_id
-                     WHERE b.entity_id = ?1 AND (f.actor_id = ?2 OR f.victim_id = ?2) ORDER BY f.crime DESC, f.juice DESC, b.at DESC",
-                )
-                .map_err(err)?;
-            let rows = stmt
-                .query_map(params![knower, subject], |r| {
-                    Ok(Belief { fact: r.get(0)?, summary: r.get(1)?, how: r.get(2)?, confidence: r.get(3)?, crime: r.get(4)?, juice: r.get(5)?, acted: r.get(6)? })
-                })
-                .map_err(err)?;
-            rows.collect::<std::result::Result<_, _>>().map_err(err)?
-        };
-        let loc: Option<i64> = self.db.query_row("SELECT location_id FROM entities WHERE id = ?1", params![knower], |r| r.get(0)).optional().map_err(err)?.flatten();
-        if let Some(town) = self.settlement_id(loc)? {
-            let have: HashSet<i64> = out.iter().map(|b| b.fact).collect();
-            let mut stmt = self
-                .db
-                .prepare("SELECT f.id, f.summary, f.crime, f.juice, h.reach FROM hearsay h JOIN facts f ON f.id = h.fact_id WHERE h.location_id = ?1 AND (f.actor_id = ?2 OR f.victim_id = ?2)")
-                .map_err(err)?;
-            let rows: Vec<(i64, String, bool, i32, f64)> =
-                stmt.query_map(params![town, subject], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(err)?.collect::<std::result::Result<_, _>>().map_err(err)?;
-            for (fact, summary, crime, juice, reach) in rows {
-                if !have.contains(&fact) && stable_draw(knower, fact) < reach {
-                    out.push(Belief { fact, summary, how: "rumor".into(), confidence: 50, crime, juice, acted: String::new() });
-                }
-            }
-        }
-        out.truncate(n);
-        Ok(out)
+        let mut stmt = self.db.prepare_cached(
+            "SELECT f.id, f.summary, b.how, b.confidence, f.crime, f.juice, b.acted FROM beliefs b JOIN facts f ON f.id = b.fact_id
+             WHERE b.entity_id = ?1 AND (f.actor_id = ?2 OR f.victim_id = ?2)
+             ORDER BY f.crime DESC, f.juice DESC, b.at DESC, f.id DESC LIMIT ?3"
+        ).map_err(err)?;
+        let rows = stmt.query_map(params![knower,subject,n as i64], |r| {
+            Ok(Belief { fact: r.get(0)?, summary: r.get(1)?, how: r.get(2)?, confidence: r.get(3)?, crime: r.get(4)?, juice: r.get(5)?, acted: r.get(6)? })
+        }).map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)
     }
 
     /// A person's beliefs about the player, as lines for prompts.
@@ -522,7 +507,7 @@ mod tests {
         let oda = npc(&w, "Oda", inn, "the barkeep", true);
         let elsewhere = npc(&w, "Mira", salt, "a fishwife", true);
         assert!(w.witnessed(&theft(p, oda, inn), &[]).unwrap().is_none(), "the secret dungeon stays secret");
-        w.witnessed(&theft(p, oda, inn), &[oda]).unwrap().unwrap();
+        w.witnessed(&theft(p, oda, inn), &[oda, oda, elsewhere]).unwrap().unwrap();
         assert_eq!(w.knows_lines(oda, p, 5).unwrap(), vec!["saw it happen: Wren was caught stealing from Oda at The Lantern".to_string()]);
         assert!(w.knows_lines(elsewhere, p, 5).unwrap().is_empty(), "nobody is omniscient");
     }
@@ -592,17 +577,15 @@ mod tests {
     }
 
     #[test]
-    fn residents_who_have_heard_stay_heard() {
+    fn public_reach_does_not_create_a_personal_witness() {
         let (w, town, inn, _, _, p) = world();
         let oda = npc(&w, "Oda", inn, "the barkeep", true);
+        let pell = npc(&w, "Pell", inn, "a local", true);
         let f = w.witnessed(&theft(p, oda, inn), &[oda]).unwrap().unwrap();
-        w.seed_hearsay(town, f, 0.5).unwrap();
-        let folk: Vec<i64> = (0..40).map(|i| npc(&w, &format!("Local {i}"), inn, "a local", true)).collect();
-        let heard: Vec<bool> = folk.iter().map(|&n| !w.beliefs_about(n, p, 3).unwrap().is_empty()).collect();
-        let count = heard.iter().filter(|h| **h).count();
-        assert!(count > 8 && count < 32, "about half: {count}");
-        let again: Vec<bool> = folk.iter().map(|&n| !w.beliefs_about(n, p, 3).unwrap().is_empty()).collect();
-        assert_eq!(heard, again);
+        w.seed_hearsay(town, f, 1.0).unwrap();
+        assert!(w.beliefs_about(pell, p, 3).unwrap().is_empty());
+        w.believe(pell, f, "told", 60, Some(oda)).unwrap();
+        assert_eq!(w.beliefs_about(pell, p, 3).unwrap()[0].how, "told");
     }
 
     #[test]

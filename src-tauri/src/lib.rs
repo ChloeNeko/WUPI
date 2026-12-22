@@ -153,6 +153,8 @@ pub fn run() {
             start_logs();
             moved.iter().for_each(|m| logs::line(m));
             logs::line(&format!("[folder] {}", folder::root().display()));
+            // A restore that was cut off is settled before the AI or the page opens a story.
+            backup::recover(&folder::data()).iter().for_each(|n| logs::line(n));
 
             let state = start_ai(app.handle());
             app.manage(state);

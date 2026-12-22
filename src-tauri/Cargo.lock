@@ -10,6 +10,7 @@ dependencies = [
  "futures-util",
  "rand",
  "rand_chacha",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",

@@ -24,6 +24,7 @@ pub mod legacy;
 pub mod map;
 pub mod memory;
 pub mod minds;
+pub(crate) mod perceptions;
 pub mod party;
 pub mod pressure;
 pub mod referee;
@@ -55,7 +56,9 @@ const SCHEMA: &str = include_str!("schema.sql");
 // v13: what's left on the dead is marked, for scavengers.
 // v14: indexes on who did what (facts) and who knows it (beliefs), read every turn; journal
 // triggers rebuilt so an update that changes nothing isn't journaled.
-const VERSION: i64 = 15;
+// v16: revision-aware memory, manual corrections and resumable vector indexing.
+// v17: searchable personal memories with turn provenance.
+const VERSION: i64 = 17;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -72,6 +75,24 @@ pub struct World {
 /// True for SQLite's "the file is busy" refusals, which are worth trying again a moment later.
 pub fn is_busy(e: &str) -> bool {
     e.contains("database is locked") || e.contains("database table is locked")
+}
+
+/// Whether a save can be played: it opens, reads through as sound, and isn't from a newer WUPI,
+/// whose tables this one wouldn't know. Changes nothing in it.
+pub fn check_save(path: &Path) -> Result<()> {
+    memory::register_vec();
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(err)?;
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| format!("its world is damaged: {e}"))?;
+    if version > VERSION {
+        return Err("it was saved by a newer WUPI".into());
+    }
+    let mut stmt = db.prepare("PRAGMA quick_check").map_err(|e| format!("its world is damaged: {e}"))?;
+    let found = stmt.query_map([], |r| r.get::<_, String>(0)).and_then(|rows| rows.collect::<std::result::Result<Vec<_>, _>>()).map_err(|e| format!("its world is damaged: {e}"))?;
+    // A search index that has slipped isn't a damaged save: it's made from the rows beside it.
+    match found.iter().find(|l| *l != "ok" && !l.contains("inverted index")) {
+        Some(l) => Err(format!("its world is damaged: {l}")),
+        None => Ok(()),
+    }
 }
 
 impl World {
@@ -106,6 +127,8 @@ impl World {
             .map_err(err)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(err)?;
         if version < VERSION {
+            // A failed schema installation must leave the previous version usable.
+            let migration = db.unchecked_transaction().map_err(err)?;
             // Columns added since a save was made. On a new save the tables don't exist yet and
             // these fail harmlessly; the schema below creates them with every column.
             let mut alters: Vec<&str> = Vec::new();
@@ -194,12 +217,25 @@ impl World {
                 // already in a save keeps how they feel: only a bond set on the card changes it.
                 alters.extend(["ALTER TABLE npc_minds ADD COLUMN bond TEXT NOT NULL DEFAULT ''", "UPDATE npc_minds SET bond = 'kept'"]);
             }
+            if version > 0 && version < 17 {
+                alters.push("ALTER TABLE npc_memories ADD COLUMN source_turn TEXT");
+                alters.push("ALTER TABLE beliefs ADD COLUMN source_turn TEXT");
+            }
             for s in alters {
-                let _ = db.execute(s, []);
+                // Already there, or a table the schema below makes whole. Anything else (a full
+                // disk, a damaged page) must not be marked as a finished upgrade.
+                if let Err(e) = db.execute(s, []) && !["duplicate column", "no such table"].iter().any(|k| e.to_string().contains(k)) {
+                    return Err(format!("this save couldn't be brought up to date: {e}"));
+                }
             }
             db.execute_batch(SCHEMA).map_err(err)?;
+            if version > 0 && version < 17 {
+                db.execute_batch("INSERT INTO npc_memory_fts(npc_memory_fts) VALUES('rebuild');
+                                  INSERT INTO fact_fts(fact_fts) VALUES('rebuild');").map_err(err)?;
+            }
             undo::install(&db)?;
             db.execute_batch(&format!("PRAGMA user_version = {VERSION}")).map_err(err)?;
+            migration.commit().map_err(err)?;
         }
         // Never leave journaling on from a crash mid turn.
         db.execute("UPDATE undo_state SET turn = NULL WHERE id = 1", []).map_err(err)?;

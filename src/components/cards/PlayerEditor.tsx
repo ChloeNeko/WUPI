@@ -1,7 +1,7 @@
 import { CodexPicker } from "@/components/cards/CodexPicker";
 import { EditorShell } from "@/components/cards/EditorShell";
 import { Assist } from "@/components/common/Assist";
-import { Field, Input, Textarea } from "@/components/common/Field";
+import { Field, Input, LongNote, Textarea } from "@/components/common/Field";
 import { assistPerson } from "@/lib/designer";
 import { PLAYER_META, type PlayerCard } from "@/lib/cards";
 import { useEditing, useLibrary } from "@/lib/library";
@@ -73,6 +73,10 @@ export function PlayerEditor({ initial, isNew, onClose }: PlayerEditorProps) {
           value={player.description}
           onChange={(e) => patch({ description: e.target.value })}
         />
+        <LongNote text={player.description} />
+        <p className="mt-2 text-sm text-muted-foreground">
+          Wrap private background in <code>[private]…[/private]</code> to keep it on this card and out of story prompts.
+        </p>
       </Field>
     </EditorShell>
   );

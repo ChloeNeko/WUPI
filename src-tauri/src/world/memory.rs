@@ -14,6 +14,9 @@ use serde::Serialize;
 
 use super::{err, Result, World};
 
+mod index;
+pub(crate) use index::Source;
+
 pub const DIMS: usize = 768;
 /// The usual RRF constant. Higher flattens the difference between rank 1 and rank 10.
 const RRF_K: f64 = 60.0;
@@ -71,7 +74,7 @@ pub fn clip(text: &str, max: usize) -> &str {
 }
 
 /// Turns free text into a safe FTS5 query: every word becomes a quoted term, joined with OR.
-fn fts_query(text: &str) -> Option<String> {
+pub(super) fn fts_query(text: &str) -> Option<String> {
     let mut seen = HashSet::new();
     let terms: Vec<String> = text
         .split(|c: char| !c.is_alphanumeric())
@@ -108,10 +111,8 @@ pub struct Found {
 /// neighbors are packed together so no passage is a lonely line.
 pub fn passages(player: Option<(&str, &str)>, narration: &str) -> Vec<String> {
     let mut units: Vec<String> = Vec::new();
-    if let Some((name, text)) = player {
-        for (i, s) in split_long(text.trim()).into_iter().enumerate() {
-            units.push(if i == 0 { format!("{name}: {s}") } else { s });
-        }
+    if let Some((name, text)) = player.filter(|(_, text)| !text.trim().is_empty()) {
+        units.extend(split_long(&format!("{name}: {}", text.trim())));
     }
     for para in narration.split('\n').map(str::trim).filter(|p| !p.is_empty()) {
         units.extend(split_long(para));
@@ -144,6 +145,17 @@ fn split_long(p: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     for s in sentences(p) {
+        // Dialogue and imported prose can contain a whole page without a full stop.
+        let mut s = s;
+        while s.len() > PASSAGE_CHARS {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            let prefix = clip(s, PASSAGE_CHARS);
+            let end = prefix.rfind(char::is_whitespace).filter(|&i| i > 0).unwrap_or(prefix.len());
+            out.push(s[..end].to_owned());
+            s = s[end..].trim_start();
+        }
         if !cur.is_empty() && cur.len() + 1 + s.len() > PASSAGE_CHARS {
             out.push(std::mem::take(&mut cur));
         }
@@ -210,11 +222,19 @@ pub struct Hit {
     pub place: Option<String>,
 }
 
+impl Hit {
+    pub fn when(&self) -> String {
+        if self.at < 0 { "earlier, time unknown".into() } else { super::clock::describe(self.at) }
+    }
+}
+
 impl World {
     /// Runs a keyword search on `fts` and a meaning search on `vec` (two indexes sharing rowids)
     /// and fuses them. Keyword only candidates get their similarity measured too, so the caller
     /// can judge every candidate the same way. Best first.
-    fn hybrid(&self, fts: &str, vec: &str, query: &str, embedding: Option<&[f32]>, pool: usize) -> Result<Vec<Found>> {
+    fn hybrid(&self, fts: &str, vec: &str, query: &str, embedding: Option<&[f32]>, excluded: &HashSet<i64>) -> Result<Vec<Found>> {
+        // Overfetch by the exact number of ineligible passages, then rank eligible rows only.
+        let pool = POOL + excluded.len();
         let mut found: HashMap<i64, Found> = HashMap::new();
         if let Some(q) = fts_query(query) {
             let mut stmt = self.db.prepare(&format!("SELECT rowid FROM {fts} WHERE {fts} MATCH ?1 ORDER BY rank LIMIT ?2")).map_err(err)?;
@@ -223,7 +243,7 @@ impl World {
                 .map_err(err)?
                 .collect::<std::result::Result<_, _>>()
                 .map_err(err)?;
-            for (rank, id) in ids.into_iter().enumerate() {
+            for (rank, id) in ids.into_iter().filter(|id| !excluded.contains(id)).take(POOL).enumerate() {
                 let f = found.entry(id).or_insert(Found { id, rrf: 0.0, sim: None, keyword: false });
                 f.rrf += 1.0 / (RRF_K + rank as f64 + 1.0);
                 f.keyword = true;
@@ -231,16 +251,19 @@ impl World {
         }
         if let Some(v) = embedding {
             check_dims(v)?;
-            let mut stmt = self
-                .db
-                .prepare(&format!("SELECT rowid, distance FROM {vec} WHERE embedding MATCH ?1 AND k = ?2 ORDER BY distance"))
-                .map_err(err)?;
+            // vec0 limits k to 4096. Large explicit skip lists use exact cosine instead.
+            let sql = if pool > 4096 {
+                format!("SELECT rowid, vec_distance_cosine(embedding,?1) AS distance FROM {vec} ORDER BY distance LIMIT ?2")
+            } else {
+                format!("SELECT rowid, distance FROM {vec} WHERE embedding MATCH ?1 AND k = ?2 ORDER BY distance")
+            };
+            let mut stmt = self.db.prepare(&sql).map_err(err)?;
             let rows: Vec<(i64, f64)> = stmt
                 .query_map(params![blob(v), pool as i64], |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(err)?
                 .collect::<std::result::Result<_, _>>()
                 .map_err(err)?;
-            for (rank, (id, distance)) in rows.into_iter().enumerate() {
+            for (rank, (id, distance)) in rows.into_iter().filter(|(id, _)| !excluded.contains(id)).take(POOL).enumerate() {
                 let f = found.entry(id).or_insert(Found { id, rrf: 0.0, sim: None, keyword: false });
                 f.rrf += 1.0 / (RRF_K + rank as f64 + 1.0);
                 f.sim = Some(1.0 - distance as f32);
@@ -271,6 +294,7 @@ impl World {
 
     /// Stores a finished turn as passages (see `passages`), each with its own vector, replacing
     /// whatever an earlier version of the turn left behind (a reroll).
+    #[cfg(test)]
     pub fn remember_turn(&self, turn: &str, parts: &[(String, Option<Vec<f32>>)], location: Option<i64>) -> Result<()> {
         for v in parts.iter().filter_map(|p| p.1.as_deref()) {
             check_dims(v)?;
@@ -289,16 +313,18 @@ impl World {
     }
 
     fn insert_memory(&self, turn: &str, kind: &str, text: &str, importance: i32, location: Option<i64>, embedding: Option<&[f32]>) -> Result<i64> {
+        let id: i64 = self.db.query_row("UPDATE memory_sequence SET last_id=last_id+1 RETURNING last_id", [], |r| r.get(0)).map_err(err)?;
         self.db
             .execute(
-                "INSERT INTO memories (at, turn, kind, text, importance, location_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![self.now()?, turn, kind, text, importance, location],
+                "INSERT INTO memories (id, at, turn, kind, text, importance, location_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, self.now()?, turn, kind, text, importance, location],
             )
             .map_err(err)?;
-        let id = self.db.last_insert_rowid();
         self.db.execute("INSERT INTO memories_fts (rowid, text) VALUES (?1, ?2)", params![id, text]).map_err(err)?;
         if let Some(v) = embedding {
             self.db.execute("INSERT INTO memories_vec (rowid, embedding) VALUES (?1, ?2)", params![id, blob(v)]).map_err(err)?;
+        } else {
+            self.db.execute("INSERT INTO memory_pending(id) VALUES (?1)", [id]).map_err(err)?;
         }
         Ok(id)
     }
@@ -323,6 +349,11 @@ impl World {
         rows.collect::<std::result::Result<_, _>>().map_err(err)
     }
 
+    /// The story's time when this reply was told, if it's known.
+    pub fn told_at(&self, turn: &str) -> Result<Option<i64>> {
+        self.db.query_row("SELECT at FROM memory_sources WHERE turn = ?1 AND at >= 0", [turn], |r| r.get(0)).optional().map_err(err)
+    }
+
     /// Drops every memory of a turn (the message was deleted).
     pub fn forget_turn(&self, turn: &str) -> Result<()> {
         for k in self.turn_kinds(turn)? {
@@ -332,12 +363,13 @@ impl World {
     }
 
     /// Settings > Storage > Reset Memory: drops every passage kept from the story's turns (the
-    /// next sync stores them again from the messages, ai::backfill_memory) and every Codex vector
+    /// next sync stores them again from the messages, Ai::sync_memory) and every Codex vector
     /// (made again from the card's entries), so all of it comes back made by the memory model
     /// there is now. Facts added through WUPI can't be rebuilt from anything: they stay, without
     /// their vectors, and are handed back to be given new ones (`set_memory_vector`).
     pub fn reset_memory(&self) -> Result<Vec<(i64, String)>> {
         let tx = self.tx()?;
+        self.db.execute("UPDATE memory_sources SET ready=0", []).map_err(err)?;
         let turns: Vec<(i64, String)> = {
             let mut stmt = self.db.prepare("SELECT id, text FROM memories WHERE kind = 'turn' OR kind LIKE 'turn.%'").map_err(err)?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
@@ -356,6 +388,7 @@ impl World {
         for (id, _) in &facts {
             self.db.execute("DELETE FROM memories_vec WHERE rowid = ?1", params![id]).map_err(err)?;
         }
+        self.db.execute("INSERT OR IGNORE INTO memory_pending SELECT id FROM memories", []).map_err(err)?;
         self.db.execute("DELETE FROM codex_vec", []).map_err(err)?;
         self.db.execute("UPDATE codex SET embedded = 0", []).map_err(err)?;
         tx.commit().map_err(err)?;
@@ -363,9 +396,13 @@ impl World {
     }
 
     /// A memory's new vector, after Reset Memory.
-    pub fn set_memory_vector(&self, id: i64, v: &[f32]) -> Result<()> {
+    pub fn set_memory_vector(&self, id: i64, text: &str, v: &[f32]) -> Result<()> {
         check_dims(v)?;
         let tx = self.tx()?;
+        // The embedder can finish after an edit, a branch change, a reset or a deletion.
+        if self.db.execute("DELETE FROM memory_pending WHERE id=?1 AND EXISTS (SELECT 1 FROM memories WHERE id=?1 AND text=?2)", params![id, text]).map_err(err)? == 0 {
+            return Ok(());
+        }
         self.db.execute("DELETE FROM memories_vec WHERE rowid = ?1", params![id]).map_err(err)?;
         self.db.execute("INSERT INTO memories_vec (rowid, embedding) VALUES (?1, ?2)", params![id, blob(v)]).map_err(err)?;
         tx.commit().map_err(err)?;
@@ -384,12 +421,35 @@ impl World {
     /// only brings back what has scrolled out of view. Ranked, not judged: every hit carries its
     /// similarity and whether it matched a keyword, and the caller decides what's relevant.
     pub fn recall(&self, query: &str, embedding: Option<&[f32]>, k: usize, skip: &HashSet<String>) -> Result<Vec<Hit>> {
+        self.recall_unseen(query, embedding, k, skip, &HashSet::new())
+    }
+
+    pub(crate) fn recall_unseen(&self, query: &str, embedding: Option<&[f32]>, k: usize, skip: &HashSet<String>, seen: &HashSet<String>) -> Result<Vec<Hit>> {
+        let mut excluded = HashSet::new();
+        if !skip.is_empty() {
+            let mut stmt = self.db.prepare_cached("SELECT id FROM memories WHERE turn IN (SELECT value FROM json_each(?1))").map_err(err)?;
+            let rows = stmt.query_map([serde_json::to_string(skip).map_err(err)?], |r| r.get::<_,i64>(0)).map_err(err)?;
+            for id in rows {
+                excluded.insert(id.map_err(err)?);
+            }
+        }
+        if !seen.is_empty() {
+            let mut stmt = self.db.prepare_cached("SELECT id FROM memories WHERE turn=?1 AND kind=?2").map_err(err)?;
+            for key in seen {
+                if let Some((turn,kind)) = key.rsplit_once('/')
+                    && let Some(id) = stmt.query_row(params![turn,kind], |r| r.get::<_,i64>(0)).optional().map_err(err)? {
+                    excluded.insert(id);
+                }
+            }
+        }
         let mut hits = Vec::new();
-        for f in self.hybrid("memories_fts", "memories_vec", query, embedding, POOL)? {
+        for f in self.hybrid("memories_fts", "memories_vec", query, embedding, &excluded)? {
             let row: Option<(String, String, String, i32, i64, Option<String>)> = self
                 .db
                 .query_row(
-                    "SELECT m.turn, m.kind, m.text, m.importance, m.at, l.name FROM memories m LEFT JOIN locations l ON l.id = m.location_id WHERE m.id = ?1",
+                    "SELECT m.turn, m.kind, m.text, m.importance, m.at, COALESCE(s.place,l.name)
+                     FROM memories m LEFT JOIN locations l ON l.id=m.location_id
+                     LEFT JOIN memory_sources s ON s.turn=m.turn WHERE m.id=?1",
                     params![f.id],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
                 )
@@ -402,7 +462,7 @@ impl World {
             // Important memories (the archivist's facts, later) get a small nudge.
             hits.push(Hit { id: f.id, turn, kind, text, score: f.rrf + importance as f64 * 0.002, sim: f.sim, keyword: f.keyword, at, place });
         }
-        hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal));
+        hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal).then_with(|| a.id.cmp(&b.id)));
         hits.truncate(k);
         Ok(hits)
     }
@@ -508,7 +568,7 @@ impl World {
     /// Hybrid search over the Codex. Ranked, not judged, like `recall`.
     pub fn search_codex(&self, query: &str, embedding: Option<&[f32]>, k: usize) -> Result<Vec<CodexHit>> {
         let mut out = Vec::new();
-        for f in self.hybrid("codex_fts", "codex_vec", query, embedding, POOL)? {
+        for f in self.hybrid("codex_fts", "codex_vec", query, embedding, &HashSet::new())? {
             let entry: Option<String> = self.db.query_row("SELECT entry FROM codex WHERE id = ?1", params![f.id], |r| r.get(0)).optional().map_err(err)?;
             if let Some(entry) = entry {
                 out.push(CodexHit { entry, sim: f.sim, keyword: f.keyword });
@@ -595,7 +655,7 @@ mod tests {
         // The fact stays findable by its words, and by meaning once it has its new vector.
         assert_eq!(w.recall("boats", None, 5, &HashSet::new()).unwrap().len(), 1);
         assert!(w.recall("zzz", Some(&vec_for(2)), 5, &HashSet::new()).unwrap().iter().all(|h| h.sim.is_none_or(|s| s < 0.9)));
-        w.set_memory_vector(fact, &vec_for(2)).unwrap();
+        w.set_memory_vector(fact, "Wren hates boats.", &vec_for(2)).unwrap();
         assert!(w.recall("zzz", Some(&vec_for(2)), 5, &HashSet::new()).unwrap()[0].sim.unwrap() > 0.99);
     }
 
@@ -645,6 +705,74 @@ mod tests {
         let hits = w.recall("ring", None, 5, &skip).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].turn, "old");
+    }
+
+    #[test]
+    fn upgrades_v15_and_resumes_missing_vectors_without_replacing_valid_ones() {
+        let w = World::in_memory().unwrap();
+        let vector = vec_for(4);
+        w.set_now(701).unwrap();
+        w.remember_turn("old", &[("The captain has a compass.".into(),Some(vector.clone()))],None).unwrap();
+        let fact = w.wupi_add_memory("A handwritten fact.",None).unwrap();
+        w.db.execute_batch("DROP TABLE memory_sources; DROP TABLE memory_edits; DROP TABLE memory_pending;
+            DROP TABLE memory_sequence; DROP TABLE memory_encoder; PRAGMA user_version=15;").unwrap();
+        let w = World::init(w.db).unwrap();
+        let source = Source {turn:"old",revision:"v1".into(),latest:false};
+        w.sync_passages(&[source], |_| vec!["The captain has a compass.".into()]).unwrap();
+        assert_eq!(w.pending_passages(10).unwrap(),vec![(fact,"A handwritten fact.".to_string())]);
+        w.use_encoder("model1").unwrap();
+        let hit = &w.recall("",Some(&vector),1,&HashSet::new()).unwrap()[0];
+        assert_eq!(hit.at,701);
+        w.use_encoder("model2").unwrap();
+        assert!(w.recall("",Some(&vector),1,&HashSet::new()).unwrap().is_empty());
+        assert_eq!(w.pending_passages(10).unwrap().len(),2);
+        assert_eq!(w.recall("compass",None,1,&HashSet::new()).unwrap()[0].id,hit.id);
+        w.wupi_forget_memory(fact).unwrap();
+        assert!(w.wupi_add_memory("A later fact.",None).unwrap()>fact);
+    }
+
+    #[test]
+    fn only_switching_the_latest_reply_restamps_the_scene() {
+        let w = World::in_memory().unwrap();
+        let sync = |time, revision: &str, latest| {
+            w.set_now(time).unwrap();
+            let src = Source { turn: "reply", revision: revision.into(), latest };
+            w.sync_passages(&[src], |_| vec!["The compass points north.".into()]).unwrap();
+            w.recall("compass", None, 1, &HashSet::new()).unwrap()[0].at
+        };
+        assert_eq!(sync(700, "1:p:a", true), 700);
+        assert_eq!(sync(800, "1:q:a", true), 700);
+        assert_eq!(sync(900, "1:q:b", true), 900);
+        assert_eq!(sync(950, "1:q:c", false), 900);
+        w.reset_memory().unwrap();
+        assert_eq!(sync(980, "1:q:c", true), 900);
+    }
+
+    #[test]
+    fn excludes_visible_rows_before_ranking_both_indexes() {
+        let w = World::in_memory().unwrap();
+        let target = vec_for(1);
+        let mut skip = HashSet::new();
+        let mut seen = HashSet::new();
+        for i in 0..85 {
+            let turn = format!("recent{i}");
+            w.remember(&turn, "turn.0", "sapphire", 1, None, Some(&target)).unwrap();
+            if i < 45 { skip.insert(turn); } else { seen.insert(format!("{turn}/turn.0")); }
+        }
+        w.remember("original", "turn.0", "The sapphire was hidden in the mill at midnight.", 1, None, Some(&vec_for(2))).unwrap();
+        for (q, v) in [("sapphire", None), ("", Some(target.as_slice())), ("sapphire", Some(target.as_slice()))] {
+            let hits = w.recall_unseen(q, v, 3, &skip, &seen).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].turn, "original");
+        }
+    }
+
+    #[test]
+    fn unbroken_text_and_multibyte_names_fit_the_passage_limit() {
+        let text = "猫".repeat(2201);
+        let parts = passages(Some(("Wren", &text)), &text);
+        assert!(parts.iter().all(|p| !p.is_empty() && p.len() <= PASSAGE_CHARS));
+        assert_eq!(parts.concat().matches('猫').count(), 4402);
     }
 
     #[test]

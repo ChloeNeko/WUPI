@@ -20,7 +20,7 @@ use tauri::State;
 
 use super::{compose, engine, llama, lock, profiles, prompt, queue, sanitize, Ai, AiState};
 use crate::world::assist::{self, AFFECTION, FEAR, GREED, HONESTY, TRUST};
-use crate::world::{clock, memory, threads, words};
+use crate::world::{memory, threads, words};
 
 /// The conversation is cut from the front, a whole exchange at a time, past this many characters
 /// (about 12K tokens), so a long chat never crowds the shared cache.
@@ -590,6 +590,11 @@ pub async fn ai_wupi_tool(ai: State<'_, AiState>, chat_id: String, tool: String,
     };
     let world = ai.world(&chat_id)?;
     let w = lock(&world);
+    let changed = if matches!(tool.as_str(), "edit_memory" | "forget_memory") {
+        w.db.query_row("SELECT turn FROM memories WHERE id=?1", [int(&args, "memory")?], |r| r.get::<_, String>(0)).ok()
+    } else {
+        None
+    };
     let undo = |t: &str, a: Value| json!([{ "tool": t, "args": a }]);
     let out = match tool.as_str() {
         "story_status" => json!({ "result": w.wupi_status()? }),
@@ -607,7 +612,7 @@ pub async fn ai_wupi_tool(ai: State<'_, AiState>, chat_id: String, tool: String,
             let hits = w.recall(str_arg(&args, "query"), vec.as_deref(), 10, &Default::default())?;
             let list: Vec<Value> = hits
                 .into_iter()
-                .map(|h| json!({ "memory": h.id, "text": memory::clip(&h.text, 500), "when": clock::describe(h.at), "where": h.place, "added_by_hand": h.kind == "fact" }))
+                .map(|h| json!({ "memory": h.id, "text": memory::clip(&h.text, 500), "when": h.when(), "where": h.place, "added_by_hand": h.kind == "fact" }))
                 .collect();
             json!({ "result": list })
         }
@@ -667,6 +672,12 @@ pub async fn ai_wupi_tool(ai: State<'_, AiState>, chat_id: String, tool: String,
         }
         other => return Err(format!("there's no story tool called {other}")),
     };
+    drop(w);
+    if let Some(turn) = changed {
+        let mut st = lock(&ai.stories);
+        st.get(&chat_id).invalidate_memories(&[turn].into_iter().collect());
+        st.save(&chat_id);
+    }
     Ok(out)
 }
 

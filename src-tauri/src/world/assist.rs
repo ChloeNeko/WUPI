@@ -406,27 +406,36 @@ impl World {
 
     /// Rewrites a memory in place. Returns the old text.
     pub fn wupi_edit_memory(&self, id: i64, text: &str, vec: Option<&[f32]>) -> Result<String> {
+        let tx = self.tx()?;
         let (old, _) = self.wupi_memory(id)?.ok_or_else(|| format!("there's no memory {id}"))?;
         let text = tidy(text, 1200);
         if text.chars().count() < 3 {
             return Err("the memory is empty".into());
         }
         self.db.execute("INSERT INTO memories_fts (memories_fts, rowid, text) VALUES ('delete', ?1, ?2)", params![id, old]).map_err(err)?;
+        self.override_passage(id, Some(&text))?;
         self.db.execute("UPDATE memories SET text = ?2 WHERE id = ?1", params![id, text]).map_err(err)?;
         self.db.execute("INSERT INTO memories_fts (rowid, text) VALUES (?1, ?2)", params![id, text]).map_err(err)?;
         self.db.execute("DELETE FROM memories_vec WHERE rowid = ?1", params![id]).map_err(err)?;
         if let Some(v) = vec {
             self.db.execute("INSERT INTO memories_vec (rowid, embedding) VALUES (?1, ?2)", params![id, super::memory::blob(v)]).map_err(err)?;
+            self.db.execute("DELETE FROM memory_pending WHERE id=?1", [id]).map_err(err)?;
+        } else {
+            self.db.execute("INSERT OR IGNORE INTO memory_pending VALUES (?1)", [id]).map_err(err)?;
         }
+        tx.commit().map_err(err)?;
         Ok(old)
     }
 
     /// Removes a memory. Returns its text.
     pub fn wupi_forget_memory(&self, id: i64) -> Result<String> {
+        let tx = self.tx()?;
         let (old, _) = self.wupi_memory(id)?.ok_or_else(|| format!("there's no memory {id}"))?;
+        self.override_passage(id, None)?;
         self.db.execute("INSERT INTO memories_fts (memories_fts, rowid, text) VALUES ('delete', ?1, ?2)", params![id, old]).map_err(err)?;
         self.db.execute("DELETE FROM memories_vec WHERE rowid = ?1", params![id]).map_err(err)?;
         self.db.execute("DELETE FROM memories WHERE id = ?1", params![id]).map_err(err)?;
+        tx.commit().map_err(err)?;
         Ok(old)
     }
 

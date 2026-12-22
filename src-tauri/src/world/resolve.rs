@@ -92,6 +92,32 @@ pub fn price_only(text: &str) -> bool {
     })
 }
 
+/// Whether words said to someone who sells could be an order, a sale or a hire. Leans toward
+/// yes: a missed order is worse than a second's wait, so only talk with no sign of one is let go.
+pub fn may_be_deal(said: &[String], scene: &Scene) -> bool {
+    const SIGNS: &[&str] = &[
+        "buy", "buying", "sell", "selling", "trade", "swap", "barter", "pay", "paying", "paid", "coin", "coins", "copper", "coppers", "silver", "silvers", "gold", "money", "price", "cost", "how much",
+        "worth", "offer", "take", "taking", "want", "need", "i'd like", "we'd like", "would like", "give", "get", "grab", "bring", "fetch", "pour", "fill", "serve", "order", "another", "again", "same",
+        "usual", "round", "rounds", "drink", "drinks", "ale", "beer", "wine", "food", "meal", "eat", "hungry", "thirsty", "room", "rooms", "bed", "bunk", "stay", "rent", "hire", "work", "job", "help",
+        "guard", "escort", "join", "come with", "deal", "done", "agreed", "fair", "fine", "sure", "yes", "yeah", "aye", "okay", "please", "whatever", "something", "anything", "everything", "spare",
+        "i'll have", "we'll have", "do you have", "have you got", "got any", "let me have", "have a", "have some", "keep", "change",
+    ];
+    const COUNTS: [&str; 13] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "dozen", "half", "pair"];
+    let all = said.join(" ");
+    if all.contains(|c: char| c.is_ascii_digit()) || super::words::any(&all, SIGNS) || super::words::any(&all, &COUNTS) {
+        return true;
+    }
+    // "Stew and bread." A few words that ask nothing can be an order in full.
+    if said.iter().any(|w| !w.contains('?') && w.split_whitespace().count() <= 6) {
+        return true;
+    }
+    // Anything for sale here, or carried, by any word of its name.
+    scene.things.iter().filter(|t| matches!(t.kind, Kind::Ware | Kind::Carried)).any(|t| {
+        let name = super::words::normalize(&t.name);
+        name.split_whitespace().filter(|w| w.chars().count() > 2 && !["the", "and", "for"].contains(w)).any(|w| super::words::mentions(&all, w))
+    })
+}
+
 /// What a price question asks about: "how much for a private room" -> "private room", "what
 /// does the loft bunk cost" -> "loft bunk", "the price of a cork float" -> "cork float".
 pub fn price_subject(text: &str) -> Option<String> {
@@ -308,21 +334,11 @@ impl Scene {
         }
     }
 
-    /// Who a line of dialogue is aimed at: the first person present whose name comes up in what
-    /// the player wrote, or the only person here.
+    /// Use the same recipient as the personal evidence ledger. A name in the
+    /// middle of a report need not be the one being spoken to.
     pub fn find_addressee(&self, text: &str) -> Option<i64> {
-        let words: Vec<String> = text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
-        let mut best: Option<(usize, i64)> = None;
-        for t in self.of(Kind::Person) {
-            let parts: Vec<String> = t.name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 3).map(String::from).collect();
-            if let Some(pos) = words.iter().position(|w| parts.contains(w)) && best.is_none_or(|(b, _)| pos < b) {
-                best = Some((pos, t.local));
-            }
-        }
-        best.map(|(_, l)| l).or_else(|| {
-            let people: Vec<&Thing> = self.of(Kind::Person).collect();
-            if people.len() == 1 { Some(people[0].local) } else { None }
-        })
+        let people: Vec<_> = self.of(Kind::Person).map(|t| (t.local, t.name.clone())).collect();
+        super::perceptions::listener(&people, text)
     }
 
     fn of(&self, kind: Kind) -> impl Iterator<Item = &Thing> {
@@ -3366,6 +3382,23 @@ mod tests {
         let back = s2.unpin(&pinned);
         assert_eq!(back.actions[0].target, Some(local(&s2, "tallow candle")));
         assert_ne!(local(&s, "tallow candle"), local(&s2, "tallow candle"));
+    }
+
+    #[test]
+    fn only_words_that_could_be_a_deal_are_read_again() {
+        let thing = |kind: Kind, name: &str| Thing { local: 1, kind, id: 1, name: name.into(), attitude: String::new(), qty: 1, equipped: false, far: false, owner: None };
+        let s = Scene { trades: true, things: vec![thing(Kind::Ware, "smoked eel"), thing(Kind::Carried, "brass sextant")], ..Default::default() };
+        let read = |t: &str| may_be_deal(&[t.to_string()], &s);
+        for yes in [
+            "Two of those, please, and whatever's hot.", "The usual.", "Stew, bread and a corner table.", "Deal.", "Who's buying the first round?", "I'll have what he's having tonight, thanks.",
+            "Is that eel as good as it smells from the street outside?", "Would you look at this sextant and tell me who made it?", "Would you guard my wagon as far as Fenford this week?", "Fill it to the top, and one for the captain too.",
+            "Keep the rest for yourself, you look like you could use it.", "Any chance of a bed under this roof before the storm breaks?",
+        ] {
+            assert!(read(yes), "{yes}");
+        }
+        for no in ["What do you make of the captain by the fire? He hasn't stopped staring.", "Has anyone been asking after a courier since the storm broke?", "Do you know where the harbor master went after the bells rang?"] {
+            assert!(!read(no), "{no}");
+        }
     }
 
     #[test]

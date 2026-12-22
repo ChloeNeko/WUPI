@@ -427,6 +427,36 @@ impl Gpu {
         }
     }
 
+    /// Runs one idle call the player's turn may take over. Waits its turn like any idle call. Once
+    /// outranked it goes on for `wait`, and is dropped unless it's claimed by then; claimed, it
+    /// runs to its end, since whoever claimed it is waiting for it. None when it was dropped, or
+    /// claimed before it had started.
+    pub async fn run_claimed<T>(&self, prio: u8, claim: &mut watch::Receiver<super::Claim>, wait: Duration, call: impl Future<Output = T>) -> Option<T> {
+        use super::Claim;
+        let id = self.id();
+        let _hold = tokio::select! {
+            h = self.admit(prio, id) => h,
+            _ = claim.wait_for(|c| *c != Claim::Open) => return None,
+        };
+        tokio::pin!(call);
+        let mut claim = claim.clone();
+        let given_up = async {
+            let decided = async { claim.wait_for(|c| *c != Claim::Open).await.is_ok_and(|c| *c == Claim::Taken) };
+            tokio::pin!(decided);
+            let taken = tokio::select! {
+                t = &mut decided => t,
+                _ = self.outranked_wait(prio, id) => tokio::time::timeout(wait, &mut decided).await.unwrap_or(false),
+            };
+            if taken {
+                std::future::pending::<()>().await
+            }
+        };
+        tokio::select! {
+            r = &mut call => Some(r),
+            _ = given_up => None,
+        }
+    }
+
     /// How many jobs are running or waiting, for tests.
     #[cfg(test)]
     pub fn busy(&self) -> (usize, usize) {

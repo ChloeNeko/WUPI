@@ -5,7 +5,7 @@ import { EditorShell } from "@/components/cards/EditorShell";
 import { ImagePicker } from "@/components/cards/ImagePicker";
 import { Introductions } from "@/components/cards/Introductions";
 import { Assist } from "@/components/common/Assist";
-import { Field, Input, Textarea } from "@/components/common/Field";
+import { Field, Input, LongNote, Textarea } from "@/components/common/Field";
 import { Segmented } from "@/components/common/Segmented";
 import { castOf, hasCast, KIND_BY_ID, type Card } from "@/lib/cards";
 import { assistCard, draftOf } from "@/lib/designer";
@@ -174,6 +174,7 @@ export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
       <div data-tour="card-description">
         <Field label="Description" htmlFor="card-desc" action={<Assist label="Write Description" color={color} run={writeField("description")} />}>
           <Textarea id="card-desc" className="min-h-44" value={card.description} onChange={(e) => patch({ description: e.target.value })} />
+          <LongNote text={card.description} />
         </Field>
       </div>
 

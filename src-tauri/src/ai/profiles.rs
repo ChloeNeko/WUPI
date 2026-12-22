@@ -2,8 +2,10 @@
 //! profile with dash bans and DRY, data jobs get near greedy sampling and a JSON schema.
 
 use serde_json::{json, Value};
+use std::fmt::Write;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::RwLock;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A fresh random seed per call, picked here so it can be logged and replayed.
@@ -35,8 +37,51 @@ pub fn set_layout(layout: &[u32]) {
     *LAYOUT.write().unwrap_or_else(|e| e.into_inner()) = layout.to_vec();
 }
 
+/// Ban lists already spelled out as llama-server reads them, by `bans_json`'s tag. A model has
+/// two (prose and structured jobs); a few more are kept so a request made just before the model
+/// was changed still finds its own.
+static SPELLED: Mutex<Vec<(String, Arc<str>)>> = Mutex::new(Vec::new());
+const SPELLED_MAX: usize = 8;
+const BANS_TAG: &str = "@bans:";
+
+/// A request's banned tokens. The list is about 107,000 ids and a megabyte and a half of JSON, the
+/// same on every call, and each request is copied several times on its way (the queue, the log,
+/// the server's own format). So the request carries a short tag, and llama.rs puts the list, spelled
+/// out once, in its place as the request is sent.
 fn bans_json(bans: &[u32]) -> Value {
-    Value::Array(bans.iter().map(|&id| json!([id, false])).collect())
+    if bans.is_empty() {
+        return json!([]);
+    }
+    let mut h = std::hash::DefaultHasher::new();
+    bans.hash(&mut h);
+    let tag = format!("{BANS_TAG}{:016x}:{}", h.finish(), bans.len());
+    let mut kept = SPELLED.lock().unwrap_or_else(|e| e.into_inner());
+    if !kept.iter().any(|(t, _)| *t == tag) {
+        let mut list = String::with_capacity(bans.len() * 16);
+        for (i, id) in bans.iter().enumerate() {
+            let _ = write!(list, "{}[{id},false]", if i == 0 { "[" } else { "," });
+        }
+        list.push(']');
+        if kept.len() >= SPELLED_MAX {
+            kept.remove(0);
+        }
+        kept.push((tag.clone(), list.into()));
+    }
+    Value::String(tag)
+}
+
+/// The list a tag from `bans_json` stands for, as JSON.
+pub fn spelled_bans(tag: &str) -> Option<Arc<str>> {
+    SPELLED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(t, _)| t == tag).map(|(_, l)| l.clone())
+}
+
+/// How many tokens a request's bans hold, whichever way they're written (for the session log).
+pub fn ban_count(bias: &Value) -> Option<usize> {
+    match bias {
+        Value::Array(a) => Some(a.len()),
+        Value::String(tag) => tag.strip_prefix(BANS_TAG)?.rsplit(':').next()?.parse().ok(),
+        _ => None,
+    }
 }
 
 /// A structured job's bans: `bans`, then every layout token.

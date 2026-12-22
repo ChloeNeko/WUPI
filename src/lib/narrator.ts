@@ -2,6 +2,7 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import type { Card, CodexEntry } from "@/lib/cards";
 import type { ChatRole, Legacy } from "@/lib/chats";
 import { fillNames } from "@/lib/chatText";
+import { flushWrites, stopWrites } from "@/lib/disk";
 import type { Profile, Systems } from "@/lib/prefs";
 
 /**
@@ -57,6 +58,8 @@ export interface Fate {
   /** The people who matter the player character can see now, besides the cast: their
    *  portraits join the cast's. Read with `away`. */
   here?: string[];
+  /** Something about the save the player should know, like notes that couldn't be read. Said once. */
+  warning?: string;
 }
 
 /** The change notice's Undo: takes back what the engine read from that reply. Throws when the
@@ -138,6 +141,7 @@ export async function resetMemory(): Promise<number> {
  *  to the WUPI folder's Backups and shows it (src-tauri/src/backup.rs). Returns where it went. */
 export async function backUp(): Promise<string | null> {
   if (!isTauri()) return null;
+  await flushWrites();
   return invoke<string>("app_backup");
 }
 
@@ -145,12 +149,15 @@ export async function backUp(): Promise<string | null> {
  *  text for the page to read; a newer one is already on disk. */
 export type Restored =
   | { kind: "json"; text: string }
-  | { kind: "zip"; cards: number; codex: number; players: number; stories: number; skipped: number };
+  | { kind: "zip"; cards: number; codex: number; players: number; stories: number; failed: string[] };
 
 /** Asks for a backup file and brings it back. Null when nothing was picked. */
 export async function restoreBackup(): Promise<Restored | null> {
   if (!isTauri()) return null;
-  return invoke<Restored | null>("app_restore");
+  await flushWrites();
+  const r = await invoke<Restored | null>("app_restore");
+  if (r?.kind === "zip") stopWrites();
+  return r;
 }
 
 /** A Scenario's Goal field joins its description as a "# Goal" section, which the backend cuts out

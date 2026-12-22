@@ -443,6 +443,49 @@ impl Voice {
         }
     }
 
+    /// A recipient ("to you") is not necessarily the person who ate or drank.
+    /// Require a player subject before a completed action in the quoted evidence.
+    fn consumed(&self, quote: &str, drink: bool) -> bool {
+        let words = words_of(quote);
+        let name = words_of(&self.player);
+        let mut actor = false;
+        let mut uncertain = false;
+        for (i, word) in words.iter().enumerate() {
+            let word = word.as_str();
+            let subject = match self.perspective.as_str() {
+                "first" => word == "i",
+                "third" => name.iter().any(|n| n == word),
+                _ => word == "you",
+            };
+            if subject {
+                actor = true;
+                uncertain = false;
+                continue;
+            }
+            if matches!(word, "she" | "he" | "they" | "i" | "you") {
+                actor = false;
+            }
+            if word.ends_with("n't") || matches!(word, "not" | "never" | "without" | "might" | "could" | "would" | "will" | "refuse" | "plan" | "want" | "almost") {
+                uncertain = true;
+            }
+            if !actor || uncertain { continue; }
+            let prev = i.checked_sub(1).map(|j| words[j].as_str()).unwrap_or("");
+            let action = if drink {
+                matches!(word, "drank" | "sipped" | "gulped" | "quaffed" | "chugged")
+                    || (matches!(word, "drink" | "drinks" | "sip" | "sips" | "gulp" | "gulps" | "quaff" | "chug")
+                        && (!matches!(prev, "a" | "the" | "your" | "my" | "his" | "her" | "to" | "another")
+                            || words[..i].iter().any(|w| matches!(w.as_str(), "take" | "takes" | "took")) && word != "drink"))
+            } else {
+                matches!(word, "eat" | "eats" | "ate" | "devour" | "devours" | "devoured" | "chew" | "chews" | "chewed" | "bit" | "munch" | "munches" | "munched")
+                    || (word == "bite" && words[..i].iter().any(|w| matches!(w.as_str(), "take" | "takes" | "took")))
+            };
+            if action || matches!(word, "swallow" | "swallows" | "swallowed") {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Someone other than the player character telling the story in the first person: their
     /// "I", or the name that stands for it.
     fn someone_else_says_i(&self, quote: &str) -> bool {
@@ -463,7 +506,31 @@ pub fn own_changes(deltas: Vec<Delta>, voice: &Voice, narration: &str) -> (Vec<D
     let is_player = |w: &Who| matches!(w, Who::Name(n) if n.eq_ignore_ascii_case("player"));
     let mut kept = Vec::with_capacity(deltas.len());
     let mut notes = Vec::new();
-    for d in deltas {
+    for mut d in deltas {
+        // In second person "a grin splits your face" describes the player,
+        // not a change in an NPC's feelings toward them.
+        if let Delta::Attitude { quote, .. } = &d {
+            let possessive = match voice.perspective.as_str() {
+                "first" => "my",
+                "second" => "your",
+                _ => "",
+            };
+            let words = words_of(quote);
+            if words.windows(2).enumerate().any(|(i, pair)| pair[0] == possessive &&
+                matches!(pair[1].as_str(), "face" | "eyes" | "lips" | "grin" | "smile" | "expression" | "mood") &&
+                (i == 0 || matches!(words[i-1].as_str(), "splits" | "crosses" | "spreads" | "creases" | "lights" | "fills" | "across"))) {
+                notes.push(format!("dropped {} (player expression)", d.label()));
+                continue;
+            }
+        }
+        if let Delta::Eat { food, drink, quote } = &mut d {
+            *food &= voice.consumed(quote, false);
+            *drink &= voice.consumed(quote, true);
+            if !*food && !*drink {
+                notes.push("dropped eat (no evidence of player consumption)".into());
+                continue;
+            }
+        }
         let about_player = match &d {
             Delta::Gain { who, .. } | Delta::Effect { who, .. } | Delta::Cure { who, .. } | Delta::Death { who, .. } | Delta::Heal { who, .. } | Delta::Revive { who, .. } | Delta::Lose { who, .. } => is_player(who),
             Delta::Give { from, .. } => is_player(from),
@@ -532,14 +599,7 @@ fn sentence_of(narration: &str, quote: &str) -> String {
 /// knife came out as the "gutting knife" of the solved examples), and a carried thing
 /// "identified" as one of the people present. Kept changes keep their order.
 pub fn tidy(deltas: Vec<Delta>, view: &TrackerView, narration: &str) -> (Vec<Delta>, Vec<String>) {
-    let text = words_of(narration);
-    let in_text = |w: &str| -> bool {
-        text.iter().any(|t| {
-            let common = t.chars().zip(w.chars()).take_while(|(a, b)| a == b).count();
-            t == w || (common >= 3 && common + 2 >= t.chars().count().min(w.chars().count()))
-        })
-    };
-    const LINKS: [&str; 10] = ["a", "an", "the", "of", "some", "small", "old", "with", "and", "pair"];
+    const LINKS: &[&str] = &["a", "an", "the", "of", "some", "small", "old", "with", "and", "pair", "on", "in", "to", "from", "your", "my", "his", "her", "their"];
     let people: Vec<String> = view.people.iter().map(|p| super::build::simplify(&p.1)).collect();
     let mut learned: Vec<(String, i64)> = Vec::new();
     let mut kept = Vec::with_capacity(deltas.len());
@@ -547,12 +607,31 @@ pub fn tidy(deltas: Vec<Delta>, view: &TrackerView, narration: &str) -> (Vec<Del
     for d in deltas {
         let short = words_of(d.quote()).len() < 3;
         match d {
+            Delta::Meet { ref name, ref quote, .. } if {
+                let q = normalize(quote);
+                let arrival = super::words::affirms(&q, &["arrive", "enter", "appear", "emerge", "approach", "step", "walk", "burst", "come", "came", "shuffled in", "join", "introduce", "meet", "met", "notice", "discover", "spot", "reveal"]);
+                let definite = q.starts_with("the ") || super::words::any(&q, &["glance", "look toward", "nod toward", "point at", "point to"]);
+                let object = super::words::any(name, &["switchblade", "knife", "sword", "dagger", "pistol", "coin", "mug", "cup"]);
+                !arrival && (short || definite || object)
+            } => {
+                notes.push(format!("dropped {} (no distinct arrival or discovery)", d.label()));
+            }
             Delta::Learn { ref subject, id, .. } if short || learned.contains(&(subject.clone(), id)) => {
                 notes.push(format!("dropped {} (again, or no words of its own)", d.label()));
             }
-            // "Token's pupils blow wide" learned about the permit on the desk: a quote about
-            // someone here that never names the thing it says it's about.
-            Delta::Learn { ref subject, id, ref quote } if subject != "entity" && {
+            // A line about a drink was credited to an unrelated item with
+            // the same name as an NPC. Require the item in the cited sentence
+            // and leave an ambiguous person/item match unresolved.
+            Delta::Learn { ref subject, id, ref quote } if subject == "item" && {
+                let item = names_of(view, subject, id);
+                let sentence = words_of(&sentence_of(narration, quote));
+                people.contains(&super::build::simplify(&item.join(" "))) ||
+                    !item.iter().any(|w| !LINKS.contains(&w.as_str()) && sentence.iter().any(|t| t == w || t.strip_suffix("'s") == Some(w)))
+            } => {
+                notes.push(format!("dropped {} (no clear reference to the item)", d.label()));
+            }
+            // A quote about someone here needn't reveal anything about the place.
+            Delta::Learn { ref subject, id, ref quote } if subject == "location" && {
                 let q = words_of(quote);
                 let thing = names_of(view, subject, id);
                 let about_someone = view.people.iter().any(|p| words_of(&p.1).iter().any(|n| n.len() >= 3 && q.iter().any(|w| w == n || *w == format!("{n}'s"))));
@@ -578,9 +657,26 @@ pub fn tidy(deltas: Vec<Delta>, view: &TrackerView, narration: &str) -> (Vec<Del
                 notes.push(format!("dropped {} (a person, or no words of its own)", d.label()));
             }
             Delta::Gain { who, item, item_id: None, qty, quote } => {
-                let named: Vec<&str> = item.split_whitespace().filter(|w| in_text(&normalize(w))).collect();
+                // A description elsewhere in the scene is not evidence of a pickup.
+                // The quote must name the object. Its sentence can supply the verb.
+                let evidence = words_of(&quote);
+                let named: Vec<&str> = item.split_whitespace().filter(|w| {
+                    let term = normalize(w);
+                    !term.is_empty() && evidence.iter().any(|t| t == &term || t.strip_suffix('s') == Some(&term) || term.strip_suffix('s') == Some(t))
+                }).collect();
                 if named.iter().all(|w| LINKS.contains(&w.to_lowercase().as_str())) {
-                    notes.push(format!("dropped gain {item} (the passage never names it)"));
+                    notes.push(format!("dropped gain {item} (the quote never names it)"));
+                    continue;
+                }
+                let sentence = sentence_of(narration, &quote);
+                if !super::words::affirms(&sentence, &[
+                    "pick", "take", "took", "taken", "grab", "receive", "accept", "handed", "hands", "hand you", "hand me",
+                    "give", "gave", "given", "slide", "slid", "pass", "return with", "pocket", "collect", "gather", "scoop", "stow",
+                    "acquire", "recover", "retrieve", "obtain", "keep", "kept", "claim", "catch", "caught", "snatch", "seize",
+                    "buy", "bought", "earn", "win", "won", "steal", "stole", "loot", "pull", "tuck", "slip", "press", "drop into",
+                    "put", "place", "deposit", "pack", "lift", "draw", "drew", "carry", "carried", "equip", "get", "got",
+                ]) {
+                    notes.push(format!("dropped gain {item} (no acquisition in the quoted sentence)"));
                     continue;
                 }
                 let name = named.join(" ");
@@ -1100,7 +1196,12 @@ impl World {
     /// Validates and, if everything passes, applies the whole batch in one transaction under the
     /// current turn. Refusals come back with nothing applied. `directed`: the passage was the
     /// player's word (see validate_as).
+    #[cfg(test)]
     pub fn apply_deltas_as(&self, deltas: &[Delta], narration: &str, directed: bool) -> Result<std::result::Result<usize, Vec<Rejection>>> {
+        self.apply_tracked(deltas, narration, directed, None)
+    }
+
+    pub fn apply_tracked(&self, deltas: &[Delta], narration: &str, directed: bool, marker: Option<(&str,&str)>) -> Result<std::result::Result<usize, Vec<Rejection>>> {
         let bad = self.validate_as(deltas, narration, directed)?;
         if !bad.is_empty() {
             return Ok(Err(bad));
@@ -1311,6 +1412,10 @@ impl World {
         if began == Some(self.now()?) {
             let words = narration.split_whitespace().count() as i64;
             self.advance((words / 25).clamp(3, 15))?;
+        }
+        // The effects and the idempotency marker must survive or roll back together.
+        if let Some((key, variant)) = marker {
+            self.set_meta(key, variant)?;
         }
         tx.commit().map_err(err)?;
         Ok(Ok(deltas.len()))
@@ -1739,6 +1844,46 @@ mod tests {
     }
 
     #[test]
+    fn require_consumption_and_a_distinct_arrival() {
+        let voice = Voice { perspective: "second".into(), player: "Wren".into(), narrator: None, narrator_name: None };
+        for (text, expected) in [
+            ("Mira slides one across the table to you", false),
+            ("Mira drinks her cider beside you", false),
+            ("You lift the cup but do not drink", false),
+            ("You lift the cup and drink the cider down", true),
+            ("You take a sip of the cider", true),
+        ] {
+            let d = deltas(json!([{ "op":"eat","quote":text,"food":false,"drink":true }]));
+            assert_eq!(own_changes(d,&voice,text).0.len(),usize::from(expected),"{text}");
+        }
+        for (name,text,expected) in [
+            ("broad captain","the broad captain by the fire",false),
+            ("switchblade","returns with a small, worn switchblade",false),
+            ("Lyle","A stranger named Lyle walks in through the front door",true),
+            ("another captain","The second captain steps through the door",true),
+        ] {
+            let d = deltas(json!([{ "op":"meet","quote":text,"name":name }]));
+            assert_eq!(tidy(d,&checkpoint(),text).0.len(),usize::from(expected),"{text}");
+        }
+    }
+
+    #[test]
+    fn tracker_marker_failure_rolls_back_the_whole_batch() {
+        let (w, ..) = setup();
+        let before = w.now().unwrap();
+        w.db.execute_batch("CREATE TRIGGER fail_marker BEFORE INSERT ON meta WHEN NEW.key='tracked:broken'
+            BEGIN SELECT RAISE(ABORT,'injected write failure'); END;").unwrap();
+        let text = "An hour slips by.";
+        let batch = deltas(json!([{ "op":"time","minutes":60,"quote":"An hour slips by" }]));
+        assert!(w.apply_tracked(&batch,text,false,Some(("tracked:broken","a"))).is_err());
+        assert_eq!(w.now().unwrap(),before);
+        assert_eq!(w.meta("tracked:broken").unwrap(),None);
+        assert!(w.apply_tracked(&batch,text,false,Some(("tracked:ok","b"))).unwrap().is_ok());
+        assert_eq!(w.now().unwrap(),before+60);
+        assert_eq!(w.meta("tracked:ok").unwrap().as_deref(),Some("b"));
+    }
+
+    #[test]
     fn what_the_one_telling_the_story_does_is_theirs_not_the_players() {
         let voice = Voice { perspective: "second".into(), player: "Zakari Stone".into(), narrator: Some(2), narrator_name: Some("Token".into()) };
         let narration = "My eyes are still on you, pupils wide. Under the table, my free paw reaches into the pocket of my sleeve and returns with a small, worn switchblade, which I flip open against the edge of the table without looking at it. The lamplight catches my eyes and, for one flickering half-second, the fog of manic energy drains out of the room. He slides the tin lantern across the bar to you.";
@@ -1771,6 +1916,46 @@ mod tests {
             narration,
         );
         assert!(matches!(&kept[0], Delta::Gain { who: Who::Name(n), .. } if n == "player"));
+    }
+
+    #[test]
+    fn item_discoveries_need_a_specific_object_even_when_a_person_shares_its_name() {
+        let mut view = checkpoint();
+        view.carrying.push((18, "Token".into(), 1));
+        let narration = "The drink tastes of cinnamon. Token smiles at you. The knife bears an engraved seal.";
+        let (kept, notes) = tidy(deltas(json!([
+            {"op":"learn","subject":"item","id":17,"quote":"The drink tastes of cinnamon"},
+            {"op":"learn","subject":"item","id":18,"quote":"Token smiles at you"},
+            {"op":"learn","subject":"item","id":17,"quote":"bears an engraved seal"}
+        ])), &view, narration);
+        assert_eq!(kept.len(), 1, "{notes:?}");
+        assert_eq!(kept[0].quote(), "bears an engraved seal");
+    }
+
+    #[test]
+    fn a_players_grin_is_not_an_npcs_attitude() {
+        let voice = Voice { perspective: "second".into(), player: "Rowan".into(), narrator: None, narrator_name: None };
+        let text = "A sudden wide grin splits your face. Seeing your smile, Mira finally trusts you.";
+        let (kept, _) = own_changes(deltas(json!([
+            {"op":"attitude","who":2,"attitude":"excited","quote":"A sudden wide grin splits your face"},
+            {"op":"attitude","who":2,"attitude":"trusting","quote":"Seeing your smile, Mira finally trusts you"}
+        ])), &voice, text);
+        assert_eq!(kept.iter().map(Delta::label).collect::<Vec<_>>(), ["attitude #2 trusting"]);
+    }
+
+    #[test]
+    fn descriptions_are_not_inventory_and_the_quote_must_identify_the_pickup() {
+        let narration = "You reach out again, resting a paw on the table. Her claw flicks out. A thin line of scarlet blooms. You pick up the key. You never take the map. He slides you two apples.";
+        let (kept, notes) = tidy(deltas(json!([
+            {"op":"gain","who":"player","item":"paw on the table","quote":"You reach out again"},
+            {"op":"gain","who":"player","item":"paw on the table","quote":"resting a paw on the table"},
+            {"op":"gain","who":2,"item":"thin line of scarlet","quote":"Her claw flicks out"},
+            {"op":"gain","who":"player","item":"map","quote":"You pick up the key"},
+            {"op":"gain","who":"player","item":"map","quote":"You never take the map"},
+            {"op":"gain","who":"player","item":"key","quote":"You pick up the key"},
+            {"op":"gain","who":"player","item":"apple","qty":2,"quote":"He slides you two apples"}
+        ])), &checkpoint(), narration);
+        assert_eq!(kept.iter().map(Delta::label).collect::<Vec<_>>(), ["gain player key", "gain player apple"], "{notes:?}");
     }
 
     #[test]

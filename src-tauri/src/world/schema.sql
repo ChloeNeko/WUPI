@@ -103,9 +103,11 @@ CREATE TABLE IF NOT EXISTS npc_memories (
     id           INTEGER PRIMARY KEY,
     entity_id    INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
     at           INTEGER NOT NULL,
+    source_turn  TEXT,
     text         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS npc_memories_entity ON npc_memories(entity_id);
+CREATE INDEX IF NOT EXISTS npc_memory_turn ON npc_memories(source_turn, entity_id) WHERE source_turn IS NOT NULL;
 
 /* Facts and beliefs (knowledge.rs): what happened, and who knows it. */
 CREATE TABLE IF NOT EXISTS facts (
@@ -129,11 +131,36 @@ CREATE TABLE IF NOT EXISTS beliefs (
     confidence   INTEGER NOT NULL DEFAULT 100, -- 0..100
     at           INTEGER NOT NULL,
     from_id      INTEGER,
+    source_turn  TEXT,
     acted        TEXT NOT NULL DEFAULT '',     -- kept, told, reported, spread, blackmail
     PRIMARY KEY (entity_id, fact_id)
 );
 -- Who knows a given fact (payback looks for the victim's own people among them).
 CREATE INDEX IF NOT EXISTS beliefs_fact ON beliefs(fact_id);
+CREATE INDEX IF NOT EXISTS beliefs_turn ON beliefs(source_turn, entity_id) WHERE source_turn IS NOT NULL;
+/* Maintain search from the journaled base tables, including undo and variant restores. */
+CREATE VIRTUAL TABLE IF NOT EXISTS npc_memory_fts USING fts5(text, content='npc_memories', content_rowid='id', tokenize='porter unicode61');
+CREATE TRIGGER IF NOT EXISTS personal_i AFTER INSERT ON npc_memories BEGIN
+    INSERT INTO npc_memory_fts(rowid,text) VALUES(new.id,new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS personal_d AFTER DELETE ON npc_memories BEGIN
+    INSERT INTO npc_memory_fts(npc_memory_fts,rowid,text) VALUES('delete',old.id,old.text);
+END;
+CREATE TRIGGER IF NOT EXISTS personal_u AFTER UPDATE OF text ON npc_memories WHEN new.text IS NOT old.text BEGIN
+    INSERT INTO npc_memory_fts(npc_memory_fts,rowid,text) VALUES('delete',old.id,old.text);
+    INSERT INTO npc_memory_fts(rowid,text) VALUES(new.id,new.text);
+END;
+CREATE VIRTUAL TABLE IF NOT EXISTS fact_fts USING fts5(summary, content='facts', content_rowid='id', tokenize='porter unicode61');
+CREATE TRIGGER IF NOT EXISTS fact_i AFTER INSERT ON facts BEGIN
+    INSERT INTO fact_fts(rowid,summary) VALUES(new.id,new.summary);
+END;
+CREATE TRIGGER IF NOT EXISTS fact_d AFTER DELETE ON facts BEGIN
+    INSERT INTO fact_fts(fact_fts,rowid,summary) VALUES('delete',old.id,old.summary);
+END;
+CREATE TRIGGER IF NOT EXISTS fact_u AFTER UPDATE OF summary ON facts WHEN new.summary IS NOT old.summary BEGIN
+    INSERT INTO fact_fts(fact_fts,rowid,summary) VALUES('delete',old.id,old.summary);
+    INSERT INTO fact_fts(rowid,summary) VALUES(new.id,new.summary);
+END;
 /* What a whole town has heard, as a share of it. */
 CREATE TABLE IF NOT EXISTS hearsay (
     location_id  INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
@@ -445,6 +472,32 @@ CREATE TABLE IF NOT EXISTS memories (
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(text, content='memories', content_rowid='id', tokenize='porter unicode61');
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec USING vec0(embedding float[768] distance_metric=cosine);
+
+/* Derived passages can be rebuilt. Their provenance and the player's corrections cannot.
+   A negative time means no original timestamp was available in the imported transcript. */
+CREATE TABLE IF NOT EXISTS memory_sources (
+    turn TEXT PRIMARY KEY,
+    revision TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    place TEXT,
+    ready INTEGER NOT NULL DEFAULT 1
+);
+INSERT OR IGNORE INTO memory_sources(turn, revision, at, place)
+    SELECT m.turn, '', MIN(m.at), l.name FROM memories m LEFT JOIN locations l ON l.id=m.location_id
+    WHERE m.kind='turn' OR m.kind LIKE 'turn.%' GROUP BY m.turn;
+CREATE TABLE IF NOT EXISTS memory_edits (
+    turn TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    replacement TEXT, /* NULL means forgotten */
+    PRIMARY KEY(turn, revision, kind)
+);
+/* References handed to the assistant must never start pointing to another passage. */
+CREATE TABLE IF NOT EXISTS memory_sequence (singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_id INTEGER NOT NULL);
+INSERT OR IGNORE INTO memory_sequence SELECT 1, COALESCE(MAX(id),0) FROM memories;
+CREATE TABLE IF NOT EXISTS memory_pending (id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE);
+INSERT OR IGNORE INTO memory_pending SELECT id FROM memories WHERE id NOT IN (SELECT rowid FROM memories_vec);
+CREATE TABLE IF NOT EXISTS memory_encoder (singleton INTEGER PRIMARY KEY CHECK(singleton=1), model TEXT NOT NULL);
 
 /* Codex search: the story's Codex entries, indexed the same way as memory. A copy of the card's
    Codex kept in step every turn; `embedded` marks rows whose vector is in codex_vec. */

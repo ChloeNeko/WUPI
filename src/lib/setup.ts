@@ -119,12 +119,6 @@ export function vendorOf(sys: SystemInfo | null, backend: Backend): Vendor {
   return backend === "cuda" ? "nvidia" : "amd";
 }
 
-/** Whether a pasted link looks like a direct .gguf file (the backend checks it again). */
-export function isModelLink(link: string) {
-  const l = link.trim();
-  return /^https?:\/\/\S+$/i.test(l) && /\.gguf$/i.test(l.split(/[?#]/)[0]);
-}
-
 /** The file's own name, without the folders. */
 export const fileName = (p: string | null) => (p ? (p.split(/[\\/]/).pop() ?? p) : "");
 

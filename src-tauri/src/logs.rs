@@ -165,7 +165,7 @@ pub fn call(body: &Value, output: &str, timings: Option<&Value>, ms: u128, strea
     let prompt = settings.as_object_mut().and_then(|o| o.remove("prompt")).map(|p| p.as_str().map(str::to_string).unwrap_or_else(|| p.to_string())).unwrap_or_default();
     // The banned token ids are the same thousands of numbers on every call (most of a long
     // session's log once): how many there are says all a reader needs.
-    if let Some(bans) = settings.get("logit_bias").and_then(Value::as_array).map(Vec::len) {
+    if let Some(bans) = settings.get("logit_bias").and_then(crate::ai::profiles::ban_count) {
         settings["logit_bias"] = Value::String(format!("{bans} tokens banned"));
     }
     let mut out = format!("[{}] {summary}\n", now());

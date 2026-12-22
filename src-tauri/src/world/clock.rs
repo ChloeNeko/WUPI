@@ -56,6 +56,9 @@ pub fn opening_time(text: &str) -> Option<i64> {
 /// clock. Twice the friend's player wrote "Time skip 8 hours later" and the story's clock didn't
 /// move at all (friend's logs, Dec 2026). Minutes from `now`, at most a year.
 pub fn skip_ahead(text: &str, now: i64) -> Option<i64> {
+    if super::speech::is_ooc(text) {
+        return None;
+    }
     let t = super::words::normalize(&super::speech::without(text));
     let words: Vec<&str> = t.split_whitespace().collect();
     let marked = ["time skip", "timeskip", "time jump", "skip ahead", "fast forward", "fastforward", "skip forward"].iter().any(|m| t.contains(&format!(" {m} ")));
@@ -92,7 +95,7 @@ pub fn skip_ahead(text: &str, now: i64) -> Option<i64> {
             (Some(w), _, _) if number(w).is_some() => number(w).unwrap_or(1),
             _ => 1,
         };
-        return Some((n * u).clamp(1, 365 * DAY));
+        return Some(n.saturating_mul(u).clamp(1, 365 * DAY));
     }
     // Parts of the day and the next one: to the next time it is that.
     let next = |at: i64| -> i64 {
@@ -107,7 +110,8 @@ pub fn skip_ahead(text: &str, now: i64) -> Option<i64> {
         let pw: Vec<&str> = p.split(' ').collect();
         head.windows(pw.len()).any(|w| w == pw.as_slice())
     };
-    if has("next morning") || has("following morning") || has("next day") || has("following day") || has("the morning after") {
+    let transition = marked || matches!(head, ["next" | "following", ..] | ["the", "next" | "following", ..] | ["the", "morning", "after", ..]);
+    if transition && (has("next morning") || has("following morning") || has("next day") || has("following day") || has("the morning after")) {
         return Some(next(8 * HOUR));
     }
     for (p, at) in [("that evening", 18 * HOUR + 30), ("that night", 21 * HOUR + 30), ("later that day", now.rem_euclid(DAY) + 3 * HOUR), ("that afternoon", 15 * HOUR)] {
@@ -194,6 +198,17 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_committed_transitions_skip_time() {
+        for text in ["OOC: What happens the next day?", "I plan for the next morning.", "I will leave the next day.", "I say \"Two days later.\""] {
+            assert_eq!(skip_ahead(text, 480), None, "{text}");
+        }
+        for text in ["The next morning I leave.", "Next day, the door opens."] {
+            assert_eq!(skip_ahead(text, 480), Some(DAY));
+        }
+        assert_eq!(skip_ahead("Two days later, I leave.", 480), Some(2 * DAY));
+    }
 
     #[test]
     fn an_opening_starts_at_its_own_hour() {

@@ -134,7 +134,7 @@ impl DashFilter {
 
 /// One shot version for whole texts.
 pub fn clean_text(s: &str) -> String {
-    clean(s.trim()).trim().to_string()
+    clean(super::prose::visible(s).trim()).trim().to_string()
 }
 
 #[cfg(test)]

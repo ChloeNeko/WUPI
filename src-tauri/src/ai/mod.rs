@@ -22,6 +22,7 @@
 pub mod engine;
 pub mod api;
 mod compose;
+mod cast;
 pub mod designer;
 pub mod format;
 pub mod gguf;
@@ -30,14 +31,21 @@ mod llama;
 pub mod local;
 mod names;
 mod nudge;
+mod place_names;
 pub mod phrases;
-mod profiles;
+mod privacy;
+pub(crate) mod profiles;
 mod prompt;
+mod prose;
 mod queue;
 mod radar;
 mod refusal;
 mod sanitize;
 mod story;
+#[cfg(test)]
+mod memory_tests;
+#[cfg(test)]
+mod turn_tests;
 pub mod systems;
 pub mod wupi;
 
@@ -71,6 +79,8 @@ use story::note_key;
 const SOFT_LIMIT: usize = 18_000;
 /// ...down to about this many, so the next rebuild is many turns away.
 const TARGET: usize = 11_000;
+/// Tokens of recent story a cut always keeps, however long the cards are.
+const SCENE_ROOM: usize = 4_000;
 /// EmbeddingGemma 2 output size.
 const EMBED_DIMS: usize = 768;
 /// Epilogues get room to breathe.
@@ -143,6 +153,24 @@ fn relevant(sim: Option<f32>, keyword: bool, base: Option<f32>) -> bool {
     }
 }
 
+/// For a direct question, allow a single near-threshold paraphrase if it stands
+/// apart from the rest of the campaign. Avoid relaxing the global cutoff for
+/// ordinary actions or for several equally plausible guesses.
+fn distinct_answer(question: &str, hits: &[memory::Hit], base: Option<f32>) -> Option<i64> {
+    let first = question.trim_start_matches(|c: char| !c.is_alphanumeric()).split_whitespace().next()?.to_lowercase();
+    if !matches!(first.as_str(), "who" | "which" | "where" | "when" | "what") {
+        return None;
+    }
+    let base = base?;
+    let mut scores: Vec<_> = hits.iter().filter_map(|h| h.sim.map(|s| (s,h.id))).collect();
+    if scores.len() < 10 {
+        return None;
+    }
+    scores.sort_unstable_by(|a,b| b.0.total_cmp(&a.0));
+    let (best, id) = scores[0];
+    (best >= base - 0.020 && best - scores[1].0 >= 0.020).then_some(id)
+}
+
 /// The card's Codex as (id, keywords joined, description) for the search index.
 fn codex_rows(s: &StoryIn) -> Vec<(String, String, String)> {
     s.codex
@@ -157,11 +185,15 @@ fn codex_rows(s: &StoryIn) -> Vec<(String, String, String)> {
 /// What the newest player turn's meaning search looks for: their message, and when it's short
 /// ("I ask her about it"), the end of the narration it answers, so "it" has something to mean.
 fn query_text(s: &StoryIn) -> String {
-    let Some(last) = s.history.last() else { return String::new() };
-    let mut q = compose::clean(&last.text);
-    if q.chars().count() < 160 && let Some(prev) = s.history.iter().rev().skip(1).find(|m| m.role == "narrator") {
+    let Some(last) = s.history.len().checked_sub(1) else { return String::new() };
+    let mut q = compose::clean(&privacy::shared_text(&s.history, last));
+    // A self-contained question about Aiko should not recall a tavern just because
+    // the last reply was set there. Expand only short, referential follow-ups.
+    let lower = q.to_lowercase();
+    let refers = lower.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "he" | "she" | "him" | "her" | "them" | "they" | "it" | "that" | "there"));
+    if refers && q.split_whitespace().count() <= 7 && let Some(prev) = compose::last_scene(&s.history[..last]) {
         let t = compose::clean(&prev.text);
-        let tail: String = t.chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
+        let tail: String = t.chars().rev().take(120).collect::<Vec<_>>().into_iter().rev().collect();
         q = format!("{q}\n{}", tail.trim());
     }
     q
@@ -192,18 +224,6 @@ struct CastOut<T> {
     cast: Vec<T>,
 }
 
-/// The referee's outcome lines in a GM note, as plain text.
-fn outcome_lines(note: &str) -> String {
-    let mut out = Vec::new();
-    let mut rest = note;
-    while let Some(a) = rest.find("<outcome>") {
-        let body = &rest[a + "<outcome>".len()..];
-        let end = body.find("</outcome>").unwrap_or(body.len());
-        out.extend(body[..end].lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from));
-        rest = &body[end..];
-    }
-    out.join(" ")
-}
 
 /// A std mutex that keeps working even if a thread panicked while holding it.
 fn lock<T>(m: &StdMutex<T>) -> MutexGuard<'_, T> {
@@ -244,6 +264,17 @@ pub struct Ai {
     queued: StdMutex<std::collections::HashSet<(String, i64)>>,
     /// Places partway through being built, by story and place (see Building).
     building: StdMutex<HashMap<(String, i64), Building>>,
+    /// Player sheets the Crafter wrote while the player read the introduction (read_ahead), by the
+    /// exact request that asked for each, so one is only ever used for the very same words.
+    sheets: StdMutex<HashMap<String, SheetIn>>,
+    /// The place each story opens in, being built or built while its introduction is read
+    /// (start_ahead), by chat.
+    starts: StdMutex<HashMap<String, Arc<StartAhead>>>,
+    /// Stories the Archivist is reading now, and the newest reading asked for meanwhile
+    /// (keep_threads).
+    reading: StdMutex<HashMap<String, Option<(StoryIn, u64)>>>,
+    /// Cartographer slots used since they were last put back to their unchanging start.
+    used: StdMutex<std::collections::HashSet<u32>>,
     /// Document vectors already made this session, by the exact text the embedder read. Each
     /// story keeps its own Codex index, so every new chat with a card embedded its whole Codex
     /// again: 41 entries, half a minute of the CPU each time, four times in one session of the
@@ -251,6 +282,12 @@ pub struct Ai {
     /// (another memory model) starts with none.
     doc_vecs: StdMutex<HashMap<String, Vec<f32>>>,
 }
+
+/// The most sheets `sheets` holds before it starts over.
+const SHEETS_MAX: usize = 16;
+/// How long an introduction stays on screen before the work that doesn't depend on the player's
+/// answer begins (read_ahead). Flipping through a card's introductions starts nothing.
+const SETTLED: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 5000 });
 
 /// The most document vectors `doc_vecs` holds before it starts over.
 const DOC_VECS_MAX: usize = 4096;
@@ -299,7 +336,7 @@ impl AiState {
 struct Busy<'a>(&'a watch::Sender<bool>);
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
-        let _ = self.0.send(false);
+        self.0.send_replace(false);
     }
 }
 
@@ -360,6 +397,29 @@ enum Open {
     /// The first message of a New Life.
     NewLife,
 }
+
+/// A story's opening place, built from its introduction before the player answers. It's only used
+/// when the answer leaves the introduction's place as it is (compose::answer_keeps_start).
+struct StartAhead {
+    /// The exact request it answers.
+    prompt: String,
+    /// What the first turn decided about it.
+    claim: tokio::sync::watch::Sender<Claim>,
+    /// None while it's on its way, then the answer read and as written, or nothing.
+    done: tokio::sync::watch::Receiver<Option<Option<(build::StartIn, String)>>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Claim {
+    Open,
+    /// The first turn is waiting for it: it carries on as the player's own work.
+    Taken,
+    Dropped,
+}
+
+/// How long the opening place keeps being written once the player does something, before the turn
+/// says whether it wants it. The turn gets there in milliseconds.
+const CLAIM_WAIT: Duration = Duration::from_millis(1500);
 
 /// Runs a job up to three times, with a short pause between tries. Returns the last error if
 /// every try fails.
@@ -428,6 +488,10 @@ impl Ai {
         local::init(&paths.data);
         phrases::init(&paths.data);
         let engine = if paths.is_online() { Engine::online(&paths)? } else { Engine::start(&paths)? };
+        Self::with_engine(paths, engine)
+    }
+
+    fn with_engine(paths: Paths, engine: Engine) -> Result<Arc<Ai>, String> {
         let (narrating, _) = watch::channel(false);
         let ai = Arc::new(Ai {
             stories: StdMutex::new(story::Stories::new(paths.saves_dir())),
@@ -450,6 +514,10 @@ impl Ai {
             gpu: queue::Gpu::new(),
             queued: StdMutex::new(std::collections::HashSet::new()),
             building: StdMutex::new(HashMap::new()),
+            sheets: StdMutex::new(HashMap::new()),
+            starts: Default::default(),
+            used: StdMutex::new(std::collections::HashSet::new()),
+            reading: StdMutex::new(HashMap::new()),
             doc_vecs: StdMutex::new(HashMap::new()),
         });
         // Read the vocab while the model loads. Until it's read, no other model's token ids
@@ -500,7 +568,7 @@ impl Ai {
         use futures_util::stream::{self, StreamExt};
         let missing: Vec<&String> = {
             let map = lock(&self.tokens);
-            segs.iter().filter(|s| !map.contains_key(&story::hash(s))).collect()
+            segs.iter().filter(|s| !s.is_empty() && !map.contains_key(&story::hash(s))).collect()
         };
         stream::iter(missing)
             .for_each_concurrent(8, |s| async move {
@@ -562,58 +630,58 @@ impl Ai {
     /* Narrator prompt */
 
     /// Picks where the history window starts. Keeps the saved start until the prompt passes
-    /// SOFT_LIMIT, then cuts back to about TARGET in one go, starting on a player turn.
-    async fn window(&self, s: &StoryIn, sys_tokens: usize) -> usize {
+    /// SOFT_LIMIT, then cuts back to about TARGET in one go (more with long cards), starting on a
+    /// player turn.
+    async fn window(&self, s: &StoryIn, sys_tokens: usize, shared:bool) -> usize {
         let h = &s.history;
         let n = h.len();
         if n == 0 {
             return 0;
         }
-        let (segs, saved) = {
-            let mut st = lock(&self.stories);
-            let state = st.get(&s.chat_id);
-            (h.iter().map(|m| story::render(m, state)).collect::<Vec<_>>(), state.epoch_start.clone())
-        };
-        // Count tokens up front for everything the window could reach (4 chars per token is generous).
-        let mut chars = 0usize;
-        let reach = (0..n)
-            .rev()
-            .find(|&i| {
-                chars += segs[i].len();
-                chars > SOFT_LIMIT * 4
-            })
-            .unwrap_or(0);
-        self.prefetch_tokens(&segs[reach..]).await;
-        if let Some(i) = saved.and_then(|id| h.iter().position(|m| m.id == id)) {
-            let mut total = sys_tokens;
-            let mut over = false;
-            for seg in &segs[i..] {
-                total += self.tokens(seg).await;
-                if total > SOFT_LIMIT {
-                    over = true;
-                    break;
-                }
-            }
-            if !over {
-                return i;
-            }
-        }
+        // Count backwards in batches. A long campaign only renders the tail, including
+        // on the first open when no epoch has been saved. Remember the smaller cut
+        // while checking whether the current epoch can still be kept.
+        let saved = lock(&self.stories).get(&s.chat_id).epoch_start.clone();
+        let saved = saved.and_then(|id| h.iter().rposition(|m| m.id == id));
+        let floor = saved.unwrap_or(0);
+        let commentary = compose::ooc_turn(s);
+        // With long cards the instructions alone come near TARGET, and cutting back to it left
+        // the storyteller no earlier scene at all: a cut always keeps some of the story.
+        let target = TARGET.max((sys_tokens + SCENE_ROOM).min(SOFT_LIMIT - 1500));
         let mut total = sys_tokens;
-        let mut start = n;
-        while start > 0 {
-            let t = self.tokens(&segs[start - 1]).await;
-            if total + t > TARGET && start < n {
-                break;
+        let mut cursor = n;
+        let mut cut = None;
+        'scan: while cursor > floor {
+            let from = cursor.saturating_sub(48).max(floor);
+            let segments = {
+                let mut st = lock(&self.stories);
+                let state = st.get(&s.chat_id);
+                (from..cursor).map(|i| {
+                    if !commentary && compose::is_commentary(h,i) { String::new() }
+                    else { story::render_scene(h, i, state, shared) }
+                }).collect::<Vec<_>>()
+            };
+            self.prefetch_tokens(&segments).await;
+            for seg in segments.iter().rev() {
+                if !seg.is_empty() { total += self.tokens(seg).await; }
+                if total > target && cursor < n {
+                    cut.get_or_insert(cursor);
+                    if saved.is_none() || total > SOFT_LIMIT {
+                        break 'scan;
+                    }
+                }
+                cursor -= 1;
             }
-            total += t;
-            start -= 1;
         }
+        if let Some(i) = saved.filter(|_| total <= SOFT_LIMIT) {
+            return i;
+        }
+        let mut start = cut.unwrap_or(cursor);
         if start > 0 && let Some(j) = (start..n).find(|&j| h[j].role == "player") {
             start = j;
         }
         let mut st = lock(&self.stories);
         st.get(&s.chat_id).epoch_start = Some(h[start].id.clone());
-        st.save(&s.chat_id);
         start
     }
 
@@ -622,6 +690,9 @@ impl Ai {
     /// turn's GM note the first time the note is made, followed by the Codex lore and memories
     /// the searches found (`query` is the turn's search vector).
     async fn narrator_prompt(&self, s: &StoryIn, open: Open, turn: Option<&Resolved>, query: &Query) -> String {
+        if open == Open::Reply && let Some(answer) = self.personal_answer(s,turn) {
+            return answer;
+        }
         let (threads, taken_for) = {
             let mut st = lock(&self.stories);
             let state = st.get(&s.chat_id);
@@ -631,7 +702,9 @@ impl Ai {
         let threads = if archivist { threads } else { String::new() };
         let mut sys = compose::turn("system", &compose::narrator_system_with(s, &threads));
         let sys_t = self.tokens(&sys).await;
-        let start = self.window(s, sys_t).await;
+        let shared = s.systems.world && s.systems.performer && !(open==Open::Reply && compose::ooc_turn(s))
+            && self.world(&s.chat_id).and_then(|w|lock(&w).shared_scene()).unwrap_or(true);
+        let start = self.window(s, sys_t, shared).await;
         let h = &s.history;
         // A new epoch (the window was cut, or this is the story's first prompt): the system turn
         // is being rebuilt anyway, so the threads are retaken as they stand now. Between cuts
@@ -647,7 +720,6 @@ impl Ai {
                 let state = st.get(&s.chat_id);
                 state.threads_block = fresh.clone();
                 state.threads_epoch = epoch;
-                st.save(&s.chat_id);
             }
             if fresh != threads {
                 sys = compose::turn("system", &compose::narrator_system_with(s, &fresh));
@@ -655,13 +727,20 @@ impl Ai {
         }
         if open == Open::Reply && let Some(last) = h.last().filter(|m| m.role == "player" && !m.afterword) {
             let key = note_key(last);
-            if !lock(&self.stories).get(&s.chat_id).notes.contains_key(&key) {
+            let refresh = lock(&self.stories).get(&s.chat_id).notes.get(&key).map(|n| n.refresh_memory);
+            if refresh == Some(true) {
+                let found = self.recall_for(s, start, turn.map(|t| t.recall.as_slice()).unwrap_or(&[]), query);
+                if let Some(note) = lock(&self.stories).get(&s.chat_id).notes.get_mut(&key) {
+                    note.append_memories(found.memories.iter());
+                    note.text.truncate(note.text.trim_end().len());
+                }
+            } else if refresh.is_none() {
                 // The turn's nudges: as resolving the turn routed them, or, with no world to
                 // route anything into, all as words to the storyteller.
                 let (nudged, directed) = match turn {
                     Some(t) => (t.nudge.clone(), t.directed),
                     None => {
-                        let (this, kept) = self.nudges(s, queue::TURN).await;
+                        let (this, kept) = self.nudges(s, queue::TURN, false).await;
                         (nudge::note(this.as_ref(), &kept, false, false), nudge::directed(this.as_ref(), &kept))
                     }
                 };
@@ -698,16 +777,46 @@ impl Ai {
         } else {
             None
         };
+        // A current view is a read of the world. Do not freeze it into older GM
+        // notes where it could conflict with a later correction or a changed bond.
+        let mut views = String::new();
+        if open == Open::Reply && s.systems.world && s.systems.performer
+            && let Some(last) = h.last().filter(|m| m.role == "player" && !m.afterword && !speech::is_ooc(&m.text))
+            && let Ok(w) = self.world(&s.chat_id) {
+            let w=lock(&w);
+            let view = if shared {w.public_cast()} else {w.viewpoints(&compose::clean(&s.player.name), &last.text, &last.cue, &last.id)};
+            match view {
+                Ok(block) => views = block,
+                Err(e) => eprintln!("[ai] personal recall failed: {e}"),
+            }
+        }
         let mut st = lock(&self.stories);
         let state = st.get(&s.chat_id);
         let mut p = String::with_capacity(64 * 1024);
         p.push_str(BOS);
         p.push_str(&sys);
-        if h.get(start).is_some_and(|m| m.role != "player" && !m.epilogue && !m.opening) {
+        let commentary = compose::ooc_turn(s) && open == Open::Reply;
+        let mut visible = h.iter().enumerate().skip(start).filter(|(i,_)| commentary || !compose::is_commentary(h,*i)).peekable();
+        if visible.peek().is_some_and(|(_,m)| m.role != "player" && !m.epilogue && !m.opening) {
             p.push_str(&compose::story_start());
         }
-        for m in &h[start.min(h.len())..] {
-            p.push_str(&story::render(m, state));
+        // A long talk after the end pushes the epilogue out, and its rules with it.
+        let mut unruled = h[start.min(h.len())..].iter().any(|m| m.afterword) && !h[start.min(h.len())..].iter().any(|m| m.epilogue);
+        for (i,m) in visible {
+            if unruled && m.afterword && m.role == "player" {
+                unruled = false;
+                p.push_str(&compose::afterword_opening(&m.text));
+            } else if !views.is_empty() && i+1==h.len() {
+                let note = state.notes.get(&note_key(m)).map(|n| n.text.as_str()).unwrap_or("");
+                if shared {
+                    let note=privacy::shared_note(note);
+                    p.push_str(&compose::cued_turn(&privacy::shared_text(h,i),&m.cue,&format!("{note}\n{views}")));
+                } else {
+                    p.push_str(&compose::cued_turn(&m.text,&m.cue,&format!("{note}\n{views}")));
+                }
+            } else {
+                p.push_str(&story::render_scene(h,i,state,shared));
+            }
         }
         match open {
             Open::None => {}
@@ -731,6 +840,26 @@ impl Ai {
         }
         st.save(&s.chat_id);
         p
+    }
+
+    /// A direct recollection needs one listener's evidence. Never feed this
+    /// request the raw transcript, other cast members, biography, threads, or lore.
+    fn personal_answer(&self, s:&StoryIn, turn:Option<&Resolved>)->Option<String> {
+        let last = s.history.last()?;
+        if !speech::dialogue_question(&last.text) {return None}
+        let key = note_key(last);
+        let note = self.dialogue_note(s, turn)?;
+        if note.text.contains("<outcome>") { return None }
+        let world=self.world(&s.chat_id).ok()?;
+        let w=lock(&world);
+        let name=w.question_speaker(&last.text,&last.cue).ok()??;
+        let view=w.viewpoints(&compose::clean(&s.player.name),&last.text,&last.cue,&last.id).ok()?;
+        drop(w);
+        if view.is_empty() {return None}
+        let mut st=lock(&self.stories);
+        st.get(&s.chat_id).notes.entry(key).or_insert(note).isolated=true;
+        st.save(&s.chat_id);
+        Some(compose::personal_answer(s,&name,&last.text,&view))
     }
 
     /* Narrator slot ownership */
@@ -809,14 +938,20 @@ impl Ai {
     /// its database would bring the file right back.
     fn world(&self, chat: &str) -> Result<Arc<StdMutex<World>>, String> {
         if lock(&self.dead).contains(chat) {
-            return Err("the story was deleted".into());
+            return Err("the story was deleted, or is being brought back from a backup".into());
         }
         let mut map = lock(&self.worlds);
         if let Some(w) = map.get(chat) {
             return Ok(w.clone());
         }
         let id: String = chat.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-        let w = Arc::new(StdMutex::new(World::open(&self.paths.world_db(&id))?));
+        let world = World::open(&self.paths.world_db(&id))?;
+        if let Ok(meta) = fs::metadata(&self.paths.embed_model) {
+            let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+            let file = self.paths.embed_model.file_name().unwrap_or_default().to_string_lossy();
+            world.use_encoder(&format!("retrieval-v1:{file}:{}:{modified}", meta.len()))?;
+        }
+        let w = Arc::new(StdMutex::new(world));
         map.insert(chat.to_string(), w.clone());
         Ok(w)
     }
@@ -875,120 +1010,88 @@ impl Ai {
             .map(|m| Live { id: m.id.clone(), variant: if m.role == "narrator" { story::variant(&m.text) } else { String::new() } })
             .collect();
         let report = w.sync_as(&live, s.reroll_of.as_deref(), s.reworded.as_deref())?;
-        for t in &report.undone {
-            w.forget_turn(t)?;
-        }
+        // Reconcile passages against the live transcript in sync_memory. Undo can
+        // include still-visible turns later in the journal than the removed one.
         if report.reworded {
             eprintln!("[ai] world sync: the newest reply was reworded, what happened stays");
         }
         if !report.undone.is_empty() || !report.stashed.is_empty() || !report.restored.is_empty() {
             eprintln!("[ai] world sync: undid {}, stashed {}, restored {}", report.undone.len(), report.stashed.len(), report.restored.len());
         }
-        w.fate()
+        let fate = w.fate()?;
+        drop(w);
+        if let Some(last) = s.history.last().filter(|m| m.role == "player") {
+            let mut st = lock(&self.stories);
+            let state = st.get(&s.chat_id);
+            let prefix = format!("{}:", last.id);
+            let key = note_key(last);
+            state.notes.retain(|k, _| !k.starts_with(&prefix) || k == &key);
+            drop(st);
+            self.sync_memory(s)?;
+        }
+        Ok(fate)
     }
 
-    /// Stores the newest finished turn (player message plus narrator reply) in memory, and
-    /// forgets turns whose messages were deleted (only from a current snapshot; the turn itself is
-    /// stored even if the player has already sent their next message).
-    /// The turn is kept as short passages (the player's part first, labeled with their name),
-    /// each searchable by keyword and by meaning, tagged with when and where it happened.
-    async fn index_turn(&self, s: &StoryIn, seq: u64) -> Result<(), String> {
-        let Some(reply) = s.history.last().filter(|m| m.role == "narrator") else { return Ok(()) };
+    /// Reconcile both halves of every exchange before recall, even when the embedder
+    /// is unavailable. Only changed turns need cleaning, splitting and SQLite writes.
+    fn sync_memory(&self, s: &StoryIn) -> Result<(), String> {
         let name = compose::clean(&s.player.name);
-        // A turn the player only cued has no words of theirs to keep.
-        let player = s.history.iter().rev().nth(1).filter(|m| m.role == "player" && !m.afterword && !m.text.trim().is_empty()).map(|p| compose::clean(&p.text));
-        let parts = memory::passages(player.as_deref().map(|t| (name.as_str(), t)), &compose::clean(&reply.text));
-        let world = self.world(&s.chat_id)?;
-        // Where it happened, read now: this runs right after the prewarm, before the next turn
-        // can move the player, while the embedding below may take a moment.
-        let here = {
-            let w = lock(&world);
-            match w.player()? {
-                Some(p) => w.entity_location(p)?,
-                None => None,
-            }
-        };
-        // Online Only has no embedder: the turn is kept for keyword search alone.
-        let parts: Vec<(String, Option<Vec<f32>>)> = if self.engine.embedder.is_offline() {
-            parts.into_iter().map(|p| (p, None)).collect()
-        } else {
-            let vecs = if parts.is_empty() { Vec::new() } else { retry3("memory embedding", || self.embed(&parts, false)).await? };
-            parts.into_iter().zip(vecs.into_iter().map(Some)).collect()
-        };
-        // The turn is stored even when the player has sent another message meanwhile: it's keyed
-        // by this reply's id, so it's right whatever came after. Only the sweep of deleted turns
-        // waits for a current snapshot, since an older one could name a newer message as gone.
-        let current = self.is_current(&s.chat_id, seq);
-        let alive: std::collections::HashSet<&str> = s.history.iter().map(|m| m.id.as_str()).collect();
-        retry_busy(|| {
-            let w = lock(&world);
-            // A newer sync may already have stored another version of this message (the player
-            // cycled versions): an older snapshot never writes over it.
-            if !current && w.memory_turns("turn")?.iter().any(|t| t == &reply.id) {
-                return Ok(());
-            }
-            // The world was started over while the passages were embedded (the player flipped to
-            // another introduction): the place read before is gone, and storing it failed on its
-            // foreign key every time. An older snapshot's turn isn't kept then; the newer sync
-            // stores its own.
-            let here = match here {
-                Some(l) if !w.has_location(l)? => {
-                    if !current {
-                        return Ok(());
-                    }
-                    None
-                }
-                other => other,
-            };
-            w.remember_turn(&reply.id, &parts, here)?;
-            if current {
-                for t in w.memory_turns("turn")? {
-                    if !alive.contains(t.as_str()) {
-                        w.forget_turn(&t)?;
-                    }
-                }
-            }
-            Ok(())
-        })
-        .await
-    }
-
-    /// Stores every earlier narrator message that memory doesn't hold yet, oldest first: a story
-    /// imported from another app (its past was never played here), or a turn whose indexing
-    /// failed. The newest message is index_turn's. One turn per embedder call, so a turn's own
-    /// search never waits long behind it; stops as soon as the story moves on, and the next
-    /// sync carries on where it left off. Returns how many turns it stored.
-    async fn backfill_memory(&self, s: &StoryIn, seq: u64) -> Result<usize, String> {
-        let Some(last) = s.history.len().checked_sub(1) else { return Ok(0) };
-        let world = self.world(&s.chat_id)?;
-        let held: std::collections::HashSet<String> = retry_busy(|| lock(&world).memory_turns("turn")).await?.into_iter().collect();
-        let name = compose::clean(&s.player.name);
-        let mut stored = 0;
-        for (i, m) in s.history.iter().enumerate().take(last) {
-            if m.role != "narrator" || held.contains(&m.id) {
+        let mut sources = Vec::new();
+        let mut pairs = Vec::new();
+        for (i, reply) in s.history.iter().enumerate() {
+            if reply.role != "narrator" || reply.afterword {
                 continue;
             }
-            if !self.is_current(&s.chat_id, seq) {
+            let player = i.checked_sub(1).map(|j| &s.history[j]).filter(|m| m.role == "player");
+            if player.is_some_and(|m| m.afterword || speech::is_ooc(&m.text)) {
+                continue;
+            }
+            let player = player.filter(|m| !m.text.trim().is_empty());
+            // Re-index only sensitive legacy passages. The original text still
+            // determines edit identity, even when two whispers look alike in public.
+            let private = speech::private_exchange(&reply.text) || player.is_some_and(|m|
+                speech::private_exchange(&m.text) || (speech::dialogue_question(&m.text) && speech::has_speech(&reply.text)));
+            let revision = format!("{}:{}:{}", if private {2} else {1}, player.map(|m| story::variant(&m.text)).unwrap_or_default(), story::variant(&reply.text));
+            // The newest reply is stamped with the story's time as it stands, and so is one the
+            // player answered before it was ever indexed: nothing has moved the clock since.
+            let newest = i + 1 == s.history.len() || (i + 2 == s.history.len() && s.history[i + 1].role == "player");
+            let latest = newest && s.reworded.as_deref() != Some(reply.id.as_str());
+            sources.push(memory::Source { turn: &reply.id, revision, latest });
+            pairs.push((player, i, private));
+        }
+        let world = self.world(&s.chat_id)?;
+        let changed = lock(&world).sync_passages(&sources, |i| {
+            let (player, j, private) = pairs[i];
+            let clean = |k:usize| if private { compose::clean(&privacy::shared_text(&s.history,k)) } else { compose::clean(&s.history[k].text) };
+            let text = player.map(|_| clean(j-1));
+            memory::passages(text.as_deref().map(|t| (name.as_str(), t)), &clean(j))
+        })?;
+        if !changed.is_empty() {
+            let mut st = lock(&self.stories);
+            st.get(&s.chat_id).invalidate_memories(&changed);
+            st.save(&s.chat_id);
+        }
+        Ok(())
+    }
+
+    /// Only fill missing vectors. The row and text must still match when inference ends.
+    async fn embed_pending(&self, chat: &str, seq: u64) -> Result<(), String> {
+        if self.engine.embedder.is_offline() || !self.is_current(chat, seq) {
+            return Ok(());
+        }
+        let world = self.world(chat)?;
+        while self.is_current(chat, seq) {
+            let pending = retry_busy(|| lock(&world).pending_passages(EMBED_BATCH)).await?;
+            if pending.is_empty() {
                 break;
             }
-            let player = i.checked_sub(1).map(|j| &s.history[j]).filter(|p| p.role == "player" && !p.afterword && !p.text.trim().is_empty()).map(|p| compose::clean(&p.text));
-            let parts = memory::passages(player.as_deref().map(|t| (name.as_str(), t)), &compose::clean(&m.text));
-            if parts.is_empty() {
-                continue;
+            let texts: Vec<_> = pending.iter().map(|(_, t)| t.clone()).collect();
+            let vectors = retry3("memory embedding", || self.embed(&texts, false)).await?;
+            for ((id, text), v) in pending.iter().zip(vectors) {
+                retry_busy(|| lock(&world).set_memory_vector(*id, text, &v)).await?;
             }
-            let parts: Vec<(String, Option<Vec<f32>>)> = if self.engine.embedder.is_offline() {
-                parts.into_iter().map(|p| (p, None)).collect()
-            } else {
-                let vecs = retry3("memory embedding", || self.embed(&parts, false)).await?;
-                if !self.is_current(&s.chat_id, seq) {
-                    break;
-                }
-                parts.into_iter().zip(vecs.into_iter().map(Some)).collect()
-            };
-            retry_busy(|| lock(&world).remember_turn(&m.id, &parts, None)).await?;
-            stored += 1;
         }
-        Ok(stored)
+        Ok(())
     }
 
     /// Keeps the story's Codex index in step with the card's entries and embeds what's new or
@@ -1051,12 +1154,20 @@ impl Ai {
     /// interpreter (the embedder is on the CPU, the interpreter on the GPU), so it costs no wait.
     async fn turn_query(&self, s: &StoryIn) -> Query {
         let Some(last) = s.history.last().filter(|m| m.role == "player" && !m.afterword && !m.text.trim().is_empty()) else { return Query::default() };
-        if lock(&self.stories).get(&s.chat_id).notes.contains_key(&note_key(last)) {
+        if lock(&self.stories).get(&s.chat_id).notes.get(&note_key(last)).is_some_and(|n| !n.refresh_memory) {
             return Query::default();
         }
         // Online Only: keywords only, every turn.
         if self.engine.embedder.is_offline() {
             return Query::default();
+        }
+        if s.systems.world && s.systems.performer && (speech::dialogue_question(&last.text) || speech::private_exchange(&last.text)) {
+            // Nobody's global transcript can answer for them. Only a mixed
+            // scene might still use a semantic lore search.
+            if s.codex.is_empty() || (last.nudge.is_empty() && s.kept.is_empty()
+                && self.world(&s.chat_id).is_ok_and(|w| lock(&w).question_speaker(&last.text, &last.cue).ok().flatten().is_some())) {
+                return Query::default();
+            }
         }
         let started = std::time::Instant::now();
         let text = query_text(s);
@@ -1093,7 +1204,7 @@ impl Ai {
     /// Runs the newest turn's searches and keeps only what's relevant: Codex entries that match
     /// by meaning (exact keyword hits are added by the note whatever happens here) and memory
     /// passages from before the window. Without a search vector (the embedder is down), memory
-    /// falls back to the interpreter's search terms by keyword alone. Never fails the turn.
+    /// falls back to the player's words and the interpreter's terms. Never fails the turn.
     fn recall_for(&self, s: &StoryIn, start: usize, terms: &[String], q: &Query) -> story::Recalled {
         let mut found = story::Recalled::default();
         let Some(last) = s.history.len().checked_sub(1) else { return found };
@@ -1126,16 +1237,28 @@ impl Ai {
                 }
             }
         }
+        // In a directed exchange use only that listener's personal retrieval, even
+        // if a global passage is a much closer semantic match.
+        if s.systems.world && s.systems.performer
+            && (speech::dialogue_question(&s.history[last].text) || w.shared_scene().unwrap_or(true)
+                || w.focus_listener(&s.history[last].text, &s.history[last].cue).is_ok_and(|id| id.is_some())) {
+            return found;
+        }
         let visible: std::collections::HashSet<String> = s.history[start.min(last)..].iter().map(|m| m.id.clone()).collect();
-        let (words, limit) = if q.vec.is_some() { (format!("{}\n{}", terms.join(" "), s.history[last].text), MAX_MEMORIES) } else { (terms.join(" "), 2) };
-        match w.recall(&words, q.vec.as_deref(), 24, &visible) {
+        let words = format!("{}\n{}", terms.join(" "), s.history[last].text);
+        let limit = if q.vec.is_some() { MAX_MEMORIES } else { 2 };
+        match w.recall_unseen(&words, q.vec.as_deref(), 40, &visible, &memories_seen) {
             Ok(hits) => {
+                let answer = distinct_answer(&s.history[last].text, &hits, q.base);
                 let mut picked = Vec::new();
                 let mut chars = 0;
                 for h in hits {
                     let key = format!("{}/{}", h.turn, h.kind);
-                    let ok = if q.vec.is_some() { relevant(h.sim, h.keyword, q.base) } else { h.keyword };
-                    if !ok || memories_seen.contains(&key) || chars + h.text.len() > MEMORY_NOTE_CHARS {
+                    let ok = if h.sim.is_some() && q.base.is_some() { relevant(h.sim, h.keyword, q.base) } else { h.keyword };
+                    if (!ok && answer != Some(h.id)) || memories_seen.contains(&key) || chars + h.text.len() > MEMORY_NOTE_CHARS {
+                        continue;
+                    }
+                    if picked.iter().any(|(_, previous): &(String, memory::Hit)| previous.text == h.text) {
                         continue;
                     }
                     chars += h.text.len();
@@ -1144,10 +1267,10 @@ impl Ai {
                         break;
                     }
                 }
-                picked.sort_by_key(|(_, h)| (h.at, h.id));
+                picked.sort_by_cached_key(|(_, h)| (h.at, s.history.iter().position(|m| m.id == h.turn).unwrap_or(usize::MAX), h.id));
                 found.memories = picked
                     .into_iter()
-                    .map(|(key, h)| story::Memory { key, when: crate::world::clock::describe(h.at), place: h.place, text: h.text })
+                    .map(|(key, h)| story::Memory { key, when: h.when(), place: h.place, text: h.text })
                     .collect();
             }
             Err(e) => eprintln!("[ai] memory search failed: {e}"),
@@ -1338,6 +1461,160 @@ impl Ai {
         Ok(true)
     }
 
+    fn crafter(prompt: &str) -> Value {
+        profiles::data(SLOT_MISC, prompt, 600, 0.3, build::sheet_schema())
+    }
+
+    /// What the first turn needs and the player's answer can't change, done while they read the
+    /// introduction and type: the fixed instructions of the jobs that turn runs, read into their
+    /// slots; the player's sheet; where the cards' people stand with them; and the place the
+    /// story opens in, which the answer may still move (start_ahead).
+    ///
+    /// WUPI once built all of it before the answer and did it over for every introduction the
+    /// player flipped to. This waits for one to stay on screen, writes nothing to the world but
+    /// the reading of the bonds (kept with the words it was read from), keeps what it made by the
+    /// exact request, and gives way to anything the player does.
+    async fn read_ahead(self: Arc<Self>, s: StoryIn, seq: u64) {
+        tokio::time::sleep(SETTLED).await;
+        let sys = &s.systems;
+        self.settle_slot(&s.chat_id, seq, SLOT_BUILDER, "cartographer warmup", compose::cartographer_prefix(&s)).await;
+        if self.is_current(&s.chat_id, seq) {
+            self.clone().start_ahead(&s);
+        }
+        let description = compose::clean(&s.player.description);
+        if !description.is_empty() || compose::player_described(&s) {
+            let prompt = compose::crafter_prompt(&s, &compose::clean(&s.player.name), &description);
+            if !lock(&self.sheets).contains_key(&prompt) {
+                let made = self
+                    .gpu
+                    .run(queue::PREFETCH, "crafter ahead", || async {
+                        if !self.is_current(&s.chat_id, seq) {
+                            return Err("the story moved on".to_string());
+                        }
+                        llama::complete(&self.http, &self.engine.narrator, Self::crafter(&prompt)).await
+                    })
+                    .await;
+                // Anything but a whole answer: the first turn asks for it as it always did.
+                if let Some(sh) = made.ok().and_then(|t| serde_json::from_str::<SheetIn>(t.trim()).ok()) {
+                    let mut kept = lock(&self.sheets);
+                    if kept.len() >= SHEETS_MAX {
+                        kept.clear();
+                    }
+                    kept.insert(prompt, sh);
+                }
+            }
+        }
+        if sys.performer
+            && self.is_current(&s.chat_id, seq)
+            && let Err(e) = self.read_bonds(&s, queue::PREFETCH, Some(seq)).await
+        {
+            eprintln!("[ai] couldn't read the bonds ahead: {e}");
+        }
+        self.settle_slot(&s.chat_id, seq, engine::SLOT_BUILDER_B, "cartographer warmup", compose::cartographer_prefix(&s)).await;
+        if sys.tracker {
+            self.settle_slot(&s.chat_id, seq, engine::SLOT_TRACKER, "tracker warmup", compose::tracker_prefix(&s)).await;
+        }
+        if sys.performer {
+            self.settle_slot(&s.chat_id, seq, engine::SLOT_PERFORMER, "performer warmup", compose::performer_prefix(&s)).await;
+        }
+    }
+
+    /// Builds the place the story opens in from its introduction, in the background, when the
+    /// introduction says where that is. Nothing is written to the world: the first turn takes it
+    /// (take_start), even half written, or drops it. It was the longest wait of a story by far,
+    /// 10 to 20 seconds, while the GPU had sat idle through the introduction.
+    fn start_ahead(self: Arc<Self>, s: &StoryIn) {
+        if s.history.iter().any(|m| m.role == "player") || !compose::opening_sets_scene(s) || prompt::CARTOGRAPHER.trim().is_empty() {
+            return;
+        }
+        let known = {
+            let Ok(world) = self.world(&s.chat_id) else { return };
+            let w = lock(&world);
+            match (w.player().ok().flatten().map(|p| w.entity_location(p)), w.known_place_names(30)) {
+                (None | Some(Ok(None)), Ok(k)) => k,
+                _ => return,
+            }
+        };
+        let prompt = compose::cartographer_opening_prompt(s, &known);
+        let (claim, mut asked) = tokio::sync::watch::channel(Claim::Open);
+        let (tell, done) = tokio::sync::watch::channel(None);
+        {
+            let mut starts = lock(&self.starts);
+            match starts.get(&s.chat_id) {
+                // The same introduction, built or on its way.
+                Some(a) if a.prompt == prompt && !matches!(*a.done.borrow(), Some(None)) => return,
+                Some(a) => drop(a.claim.send_replace(Claim::Dropped)),
+                None => {}
+            }
+            if starts.len() >= SHEETS_MAX {
+                starts.retain(|_, a| a.done.borrow().is_none());
+            }
+            starts.insert(s.chat_id.clone(), Arc::new(StartAhead { prompt: prompt.clone(), claim, done }));
+        }
+        let player = compose::clean(&s.player.name);
+        tokio::spawn(async move {
+            lock(&self.used).insert(SLOT_BUILDER);
+            let body = profiles::data(SLOT_BUILDER, &prompt, 1600, 0.6, build::start_schema());
+            let made = self.gpu.run_claimed(queue::PREFETCH, &mut asked, CLAIM_WAIT, llama::complete_full(&self.http, &self.engine.narrator, body)).await;
+            let mut made = match made {
+                Some(Ok((text, _))) => serde_json::from_str::<build::StartIn>(text.trim()).ok().map(|st| (st, text)),
+                _ => None,
+            };
+            // Names that clash are replaced now too, unless the turn is already waiting: then it
+            // does that itself, with what's here.
+            let waiting = *asked.borrow() != Claim::Open;
+            if let Some((st, text)) = &mut made
+                && !waiting
+            {
+                let mut fixed = st.clone();
+                tokio::select! {
+                    _ = self.fix_start(queue::PREFETCH, &prompt, text, &player, &[], &mut fixed) => *st = fixed,
+                    _ = asked.changed() => {}
+                }
+            }
+            if made.is_some() {
+                eprintln!("[ai] the opening place was built while the introduction was read");
+            }
+            let _ = tell.send(Some(made));
+        });
+    }
+
+    /// The opening place built ahead, for a first turn that leaves it as it is, waiting for the
+    /// rest when it's half written. None: it has to be built now.
+    async fn take_start(&self, s: &StoryIn, known: &[String]) -> Option<(build::StartIn, String, String)> {
+        let ahead = lock(&self.starts).get(&s.chat_id).cloned()?;
+        if ahead.prompt != compose::cartographer_opening_prompt(s, known) || !compose::answer_keeps_start(s) {
+            ahead.claim.send_replace(Claim::Dropped);
+            lock(&self.starts).remove(&s.chat_id);
+            return None;
+        }
+        ahead.claim.send_replace(Claim::Taken);
+        let mut done = ahead.done.clone();
+        let made = done.wait_for(Option::is_some).await.ok().and_then(|d| d.clone().flatten());
+        if made.is_none() {
+            lock(&self.starts).remove(&s.chat_id);
+        }
+        made.map(|(st, answer)| (st, answer, ahead.prompt.clone()))
+    }
+
+    /// Reads a job's unchanging start into its slot in the background, unless the story has
+    /// moved on since `seq`.
+    async fn settle_slot(&self, chat: &str, seq: u64, slot: u32, label: &str, prefix: String) {
+        let body = json!({ "prompt": prefix, "id_slot": slot, "cache_prompt": true, "n_predict": 0 });
+        let r = self
+            .gpu
+            .run(queue::WARM, label, || async {
+                if !self.is_current(chat, seq) {
+                    return Ok(());
+                }
+                llama::complete(&self.http, &self.engine.narrator, body.clone()).await.map(|_| ())
+            })
+            .await;
+        if let Err(e) = r {
+            eprintln!("[ai] {label} failed: {e}");
+        }
+    }
+
     /// Before a story's first turn: the player character gets a sheet (Crafter) and the place the
     /// story opens in is built from its opening (Cartographer), both at once on their own slots.
     /// Never journaled: it's the story's starting point. Falls back to a bare place if the
@@ -1363,33 +1640,36 @@ impl Ai {
             if !needs_sheet {
                 return None;
             }
-            if description.is_empty() {
+            // A blank Player Card still says something when the story does: a card that gives the
+            // player a part to play, or an opening that puts things in their hands.
+            if description.is_empty() && !compose::player_described(s) {
                 return Some(Ok(SheetIn { tier: 2, wealth: "modest".into(), ..Default::default() }));
             }
-            Some(self.ask::<SheetIn>(prio, "crafter", || {
-                profiles::data(SLOT_MISC, &compose::crafter_prompt(s, &player_name, &description), 600, 0.3, build::sheet_schema())
-            }).await)
+            let prompt = compose::crafter_prompt(s, &player_name, &description);
+            let ready = lock(&self.sheets).get(&prompt).cloned();
+            if let Some(sh) = ready {
+                eprintln!("[ai] the player's sheet was written while they read the introduction");
+                return Some(Ok(sh));
+            }
+            Some(self.ask::<SheetIn>(prio, "crafter", || Self::crafter(&prompt)).await)
         };
         let start = async {
             if !needs_place || prompt::CARTOGRAPHER.trim().is_empty() {
                 return None;
             }
+            if let Some((mut st, answer, prompt)) = self.take_start(s, &known).await {
+                let existing = lock(&world).people_names().unwrap_or_default();
+                self.fix_start(prio, &prompt, &answer, &player_name, &existing, &mut st).await;
+                return Some(Ok(st));
+            }
             let prompt = compose::cartographer_start_prompt(s, &known);
-            let first = self.ask::<build::StartIn>(prio, "cartographer start", || profiles::data(SLOT_BUILDER, &prompt, 1600, 0.6, build::start_schema())).await;
+            lock(&self.used).insert(SLOT_BUILDER);
+            let first = self.ask_text::<build::StartIn>(prio, "cartographer start", || profiles::data(SLOT_BUILDER, &prompt, 1600, 0.6, build::start_schema())).await;
             Some(match first {
-                Ok(st) => {
+                Ok((mut st, answer)) => {
                     let existing = lock(&world).people_names().unwrap_or_default();
-                    let mut avoid = build::overused(st.people.iter().map(|p| p.name.as_str()));
-                    avoid.extend(build::taken_names(&st.people, &existing));
-                    if avoid.is_empty() {
-                        Ok(st)
-                    } else {
-                        let again = compose::avoiding(&prompt, &avoid);
-                        let mut st = self.ask::<build::StartIn>(prio, "cartographer start names", || profiles::data(SLOT_BUILDER, &again, 1600, 0.6, build::start_schema())).await.unwrap_or(st);
-                        build::unname_overused(&mut st.people);
-                        build::unname_taken(&mut st.people, &existing);
-                        Ok(st)
-                    }
+                    self.fix_start(prio, &prompt, &answer, &player_name, &existing, &mut st).await;
+                    Ok(st)
                 }
                 Err(e) => Err(e),
             })
@@ -1467,6 +1747,7 @@ impl Ai {
         // Two places can be built side by side (queue.rs), each in its own slot so neither
         // evicts the other's conversation. A place always uses the same one.
         let slot = if loc % 2 == 0 { SLOT_BUILDER } else { engine::SLOT_BUILDER_B };
+        lock(&self.used).insert(slot);
         let data = |p: &str, n: u32, schema: Value| profiles::data(slot, p, n, 0.6, schema);
         // Still worth going on? Not once it's built, or the world was started over underneath.
         let name = st.name.clone();
@@ -1488,8 +1769,7 @@ impl Ai {
             return Ok(());
         }
 
-        // Stage two: who is there. Overused names, and first names someone in this world already
-        // has, are asked again once.
+        // Stage two: keep the cast and repair only individual names.
         if st.people.is_none() {
             let (p1, a1, _) = st.place.as_ref().expect("stage one is done");
             let existing = lock(&world).people_names()?;
@@ -1497,18 +1777,8 @@ impl Ai {
             let tag = if taken.is_empty() { "<people/>".to_string() } else { format!("<people/>\n<names_taken>{}</names_taken>", taken.iter().map(|n| compose::clean(n)).collect::<Vec<_>>().join(", ")) };
             let p = compose::cartographer_next(p1, a1, &tag);
             let (mut x, mut a): (build::BuildIn, String) = self.ask_text(prio, "cartographer people", || data(&p, budget.people_tokens(), build::build_people_schema(&budget))).await?;
-            let mut asked = p.clone();
-            let mut avoid = build::overused(x.people.iter().map(|p| p.name.as_str()));
-            avoid.extend(build::taken_names(&x.people, &existing));
-            if !avoid.is_empty() {
-                let again = compose::avoiding(&p, &avoid);
-                if let Ok((y, b)) = self.ask_text::<build::BuildIn>(prio, "cartographer names", || data(&again, budget.people_tokens(), build::build_people_schema(&budget))).await {
-                    (x, a, asked) = (y, b, again);
-                }
-                build::unname_overused(&mut x.people);
-                build::unname_taken(&mut x.people, &existing);
-            }
-            st.people = Some((asked, a, x));
+            self.fix_people(prio, slot, &p, &mut a, &existing, &mut x.people).await;
+            st.people = Some((p, a, x));
             lock(&self.building).insert(key.clone(), st.clone());
         }
         if gone() {
@@ -1580,6 +1850,7 @@ impl Ai {
         let dest = match dest {
             Some(d) => Some(d),
             None => {
+                lock(&self.used).insert(SLOT_BUILDER);
                 let j: build::JourneyIn = self.ask(queue::TURN, "cartographer journey", || {
                     profiles::data(SLOT_BUILDER, &compose::cartographer_journey_prompt(s, &from, to_name, method, &known), 700, 0.5, build::journey_schema())
                 }).await?;
@@ -1613,16 +1884,14 @@ impl Ai {
         if let (Some(enc), Some(at)) = (out.encounter.as_ref(), out.at) {
             let brief = lock(&world).place_brief(at)?;
             let prompt = compose::cartographer_encounter_prompt(s, enc, &brief);
-            let met = match self.ask::<build::EncounterIn>(queue::TURN, "cartographer encounter", || profiles::data(SLOT_BUILDER, &prompt, 400, 0.6, build::encounter_schema(enc))).await {
-                Ok(x) if !build::overused([x.name.as_str()]).is_empty() => {
-                    let again = compose::avoiding(&prompt, &build::overused([x.name.as_str()]));
-                    let mut y = self.ask::<build::EncounterIn>(queue::TURN, "cartographer encounter names", || profiles::data(SLOT_BUILDER, &again, 400, 0.6, build::encounter_schema(enc))).await.unwrap_or(x);
-                    if !build::overused([y.name.as_str()]).is_empty() {
-                        y.name = build::plain_name(&y.what);
-                    }
-                    Ok(y)
+            lock(&self.used).insert(SLOT_BUILDER);
+            let met = match self.ask_text::<build::EncounterIn>(queue::TURN, "cartographer encounter", || profiles::data(SLOT_BUILDER, &prompt, 400, 0.6, build::encounter_schema(enc))).await {
+                Ok((mut x, answer)) => {
+                    let existing = lock(&world).people_names()?;
+                    self.fix_encounter(&prompt, &answer, &existing, &mut x).await;
+                    Ok(x)
                 }
-                other => other,
+                Err(e) => Err(e),
             };
             match met {
                 Ok(x) => {
@@ -1711,6 +1980,20 @@ impl Ai {
                 lock(&ai.queued).remove(&key);
             })
             .await;
+        // The Cartographer's slots end holding the last place built. Their unchanging start (the
+        // instructions and the cards) is read back in while nothing is waiting, so the next place
+        // the player walks into starts on its own words: about 2,000 tokens, ten seconds of the
+        // player's wait on a large model that doesn't fit the graphics card (Dec 2026).
+        if self.engine.narrator.is_offline() {
+            return;
+        }
+        let used: Vec<u32> = lock(&self.used).drain().collect();
+        for slot in used {
+            let body = json!({ "prompt": compose::cartographer_prefix(s), "id_slot": slot, "cache_prompt": true, "n_predict": 0 });
+            if let Err(e) = self.gpu.run(queue::WARM, "cartographer warmup", || llama::complete(&self.http, &self.engine.narrator, body.clone())).await {
+                eprintln!("[ai] cartographer warmup failed: {e}");
+            }
+        }
     }
 
     /* The player's turn */
@@ -1732,9 +2015,18 @@ impl Ai {
         if !sys.world {
             return Ok(None);
         }
-        let Some(last) = s.history.last().filter(|m| m.role == "player" && !m.afterword && !m.text.trim().is_empty()) else { return Ok(None) };
+        let Some(last) = s.history.last().filter(|m| m.role == "player" && !m.afterword) else { return Ok(None) };
         if lock(&self.stories).get(&s.chat_id).notes.contains_key(&note_key(last)) {
             return Ok(None);
+        }
+        if last.text.trim().is_empty() || speech::is_ooc(&last.text) {
+            let world = self.world(&s.chat_id)?;
+            // The previous version of this very message may have been an action.
+            let mut w = lock(&world);
+            w.undo(std::slice::from_ref(&last.id))?;
+            if last.text.trim().is_empty() { return Ok(None); }
+            let note = if sys.economy { w.currency_note()? } else { String::new() };
+            return Ok(Some(Resolved { note, recall: Vec::new(), nudge: String::new(), directed: false }));
         }
         let started = std::time::Instant::now();
         // The player picked another introduction and sent their first turn before the world
@@ -1753,6 +2045,9 @@ impl Ai {
                 None => true,
             }
         };
+        if !needs_setup {
+            self.catch_up(s).await?;
+        }
         if needs_setup {
             self.setup(s, queue::TURN).await?;
             // The first turn is where a story's world is set up (ai_prewarm builds nothing
@@ -1787,14 +2082,14 @@ impl Ai {
         scene.speech_only = speech::only_speech(&last.text, &names);
         scene.spoke = !said.is_empty();
         scene.addressed = scene.find_addressee(&last.text);
-        let choice = lock(&self.stories).get(&s.chat_id).choices.get(&story::choice_key(&last.text)).map(|c| c.pinned.clone());
+        let choice = lock(&self.stories).get(&s.chat_id).choice(&last.text, s.history.len().checked_sub(2).and_then(|i| s.history.get(i)));
         // Without the economy, selling is just talk: the narrator judges any trade by the fiction.
         if !sys.economy {
             scene.trades = false;
         }
         // The player's nudges (nudge.rs). One that overrules makes the turn theirs: nothing is
         // read or rolled, nothing comes to them by chance, and what they asked for happens.
-        let (nudged, kept) = self.nudges(s, queue::TURN).await;
+        let (nudged, kept) = self.nudges(s, queue::TURN, true).await;
         let directed = nudge::directed(nudged.as_ref(), &kept);
         let (mut intent, source) = if !sys.referee {
             // No Referee: nothing is read or rolled, and the player stays where the world has them.
@@ -1831,7 +2126,8 @@ impl Ai {
             // read as talk more often than as the order they are. Read the words alone, as a
             // turn of only speech, and keep only a deal from it.
             let deal = |i: &Intent| i.actions.iter().any(|a| crate::world::resolve::DEALS.contains(&a.kind.as_str()));
-            if scene.trades && !scene.speech_only && !said.is_empty() && !deal(&intent) {
+            // Only when they could be one: small talk isn't worth the wait.
+            if scene.trades && !scene.speech_only && !said.is_empty() && !deal(&intent) && crate::world::resolve::may_be_deal(&said, &scene) {
                 let mut spoken = scene.clone();
                 spoken.speech_only = true;
                 let only_words = said.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" ");
@@ -1849,7 +2145,7 @@ impl Ai {
         // The turn jumps the story ahead itself ("Time skip 8 hours later"): the clock goes with
         // it after everything here resolves, so a wait or rest read from the same words isn't
         // counted on top.
-        let skip = { crate::world::clock::skip_ahead(&last.text, lock(&world).now()?) };
+        let skip = if sys.time && !intent.ooc { crate::world::clock::skip_ahead(&last.text, lock(&world).now()?) } else { None };
         if skip.is_some() {
             intent.actions.retain(|a| a.kind != "wait" && a.kind != "rest");
         }
@@ -1911,6 +2207,13 @@ impl Ai {
         // A turn that sets out somewhere does what's aimed at something here first, then goes,
         // then does the rest where it arrives ("I walk to the coach yard and buy a pie").
         let leaving = intent.travel.is_some();
+        if sys.performer && !leaving && (!said.is_empty() || last.text.to_ascii_lowercase().contains(" that ")) {
+            let mut w = lock(&world);
+            w.set_turn(&last.id, "")?;
+            let result = w.record_perceptions(&last.text, Some(&player_name));
+            w.set_turn("", "")?;
+            result?;
+        }
         let here_first = Intent { actions: intent.actions.iter().filter(|a| !leaving || crate::world::resolve::stays_here(a)).cloned().collect(), ..intent.clone() };
         let there: Vec<crate::world::resolve::Action> = if leaving { intent.actions.iter().filter(|a| !crate::world::resolve::stays_here(a)).cloned().collect() } else { Vec::new() };
         let mut resolution = if !sys.referee || directed {
@@ -2007,7 +2310,13 @@ impl Ai {
                                 aims.iter().map(|(id, intent, feeling)| format!("#{id} {feeling}, {intent:?}")).collect::<Vec<_>>().join("; ")
                             );
                         }
-                        let people = if sys.performer { w.people_note(l, p, &player_name)? } else { None };
+                        let people = if sys.performer && !w.shared_scene()? {
+                            match w.focus_listener(&last.text, &last.cue)? {
+                                Some(listener) => w.people_for(l, p, &player_name, Some(listener))?,
+                                None if speech::dialogue_question(&last.text) => None,
+                                None => w.people_note(l, p, &player_name)?,
+                            }
+                        } else { None };
                         let rumor = if sys.rumors { w.rumor_note(l, p, &player_name)? } else { None };
                         Ok::<_, String>([people, rumor].into_iter().flatten().collect::<Vec<_>>().join("\n"))
                     })();
@@ -2034,6 +2343,23 @@ impl Ai {
             w.set_turn("", "")?;
             r?
         };
+        if let Some(m) = skip.filter(|_| !resolution.player_died) {
+            let mut w = lock(&world);
+            w.set_turn(&last.id, "")?;
+            // The narration's own words for the jump ("eight hours later") aren't more time on
+            // top, and the tracker may follow the story to wherever it finds the player then.
+            let r = (|| {
+                let t = w.advance(m)?;
+                w.set_meta("rested", "1")?;
+                w.set_meta("skipped_turn", &last.id)?;
+                Ok::<_, String>(t)
+            })();
+            w.set_turn("", "")?;
+            let t = r?;
+            let span = crate::world::clock::span(m);
+            eprintln!("[ai] time skip: {span}, to {}", crate::world::clock::describe(t));
+            resolution.lines.push(format!("Time moves on {span}, to {}.", crate::world::clock::describe(t)));
+        }
         // The scenario moves on: milestones reached (each a checkpoint), an ending reached (told
         // by ending_note below), timeline entries come due. Its own switch, Events or not.
         let mut scenario_lines = if !sys.scenario {
@@ -2068,23 +2394,6 @@ impl Ai {
             }
         };
         let event_note = crate::world::events::with_event_lines(scenario_lines, event_note);
-        if let Some(m) = skip.filter(|_| !resolution.player_died) {
-            let mut w = lock(&world);
-            w.set_turn(&last.id, "")?;
-            // The narration's own words for the jump ("eight hours later") aren't more time on
-            // top, and the tracker may follow the story to wherever it finds the player then.
-            let r = (|| {
-                let t = w.advance(m)?;
-                w.set_meta("rested", "1")?;
-                w.set_meta("skipped_turn", &last.id)?;
-                Ok::<_, String>(t)
-            })();
-            w.set_turn("", "")?;
-            let t = r?;
-            let span = crate::world::clock::span(m);
-            eprintln!("[ai] time skip: {span}, to {}", crate::world::clock::describe(t));
-            resolution.lines.push(format!("Time moves on {span}, to {}.", crate::world::clock::describe(t)));
-        }
         // The time of day, when it moved on to a new part of the day.
         let time_note = if !sys.time {
             None
@@ -2168,7 +2477,20 @@ impl Ai {
             // The tracker sees one number per thing (ShownIds); ids in its answer are limited to
             // the ones in this view, and turned back into the world's own before anything else.
             let (shown, ids) = view.shown();
-            let json = serde_json::to_string(&shown).map_err(|e| e.to_string())?;
+            let mut state = json!(shown);
+            // Preserve the displayed IDs and give the tracker short identity cues
+            // so a description of an existing character can be resolved by sight.
+            let mut descriptions = Vec::new();
+            for ((id, _, _), (shown_id, _, _)) in view.people.iter().zip(&shown.people) {
+                let detail: String = w.db.query_row("SELECT substr(detail,1,100) FROM entities WHERE id=?1", [id], |r| r.get(0)).map_err(|e| e.to_string())?;
+                if !detail.is_empty() {
+                    descriptions.push(json!([shown_id, compose::clean(&detail)]));
+                }
+            }
+            if !descriptions.is_empty() {
+                state["descriptions"] = json!(descriptions);
+            }
+            let json = state.to_string();
             let schema = crate::world::delta::schema_for(&shown, directed);
             let voice = compose::voice_of(s, &view);
             (view, json, schema, ids, voice)
@@ -2190,6 +2512,14 @@ impl Ai {
             w.keep_tracked_span(&reply.id, &format!("{from},{to},{variant}"))?;
             Ok(TrackedChanges { reply: reply.id.clone(), lines: w.notice_for(&seen, deltas, rested)? })
         };
+        // Read to the end with nothing the world would take: that's an answer too. Unmarked, the
+        // same reply was read again, three calls long, on every sync until the next one.
+        let settle = |w: &mut crate::world::World| -> Result<(), String> {
+            w.set_turn(&reply.id, &variant)?;
+            let r = w.set_meta(&marker, &variant);
+            w.set_turn("", "")?;
+            r
+        };
         let mut retry: Option<(String, String)> = None;
         let mut failed_calls = 0;
         // The last answer Rust could read, and which of its changes the world refused.
@@ -2207,7 +2537,7 @@ impl Ai {
                 }
             };
             // What it's shown of this attempt if it has to try again.
-            let mut attempt = text.clone();
+            let mut shown = text.clone();
             let refused = match crate::world::delta::parse(&text) {
                 Err(r) => {
                     last = None;
@@ -2232,19 +2562,14 @@ impl Ai {
                     // The refusals count the changes that are left, so a retry is shown those,
                     // in the ids the tracker was shown.
                     if deltas.len() != proposed || !moved.is_empty() || !tidied.is_empty() {
-                        attempt = json!({ "changes": ids.shown_again(&deltas) }).to_string();
+                        shown = json!({ "changes": ids.shown_again(&deltas) }).to_string();
                     }
                     let rested = w.meta("rested")?.as_deref() == Some("1");
                     let from = w.journal_end()?;
                     w.set_turn(&reply.id, &variant)?;
                     // Quotes are checked against the narration without its dialogue: a change
                     // quoting what someone said is refused.
-                    let result = w.apply_deltas_as(&deltas, &plain, directed).and_then(|r| {
-                        if r.is_ok() {
-                            w.set_meta(&marker, &variant)?;
-                        }
-                        Ok(r)
-                    });
+                    let result = w.apply_tracked(&deltas, &plain, directed, Some((&marker,&variant)));
                     w.set_turn("", "")?;
                     match result? {
                         Ok(n) => {
@@ -2264,7 +2589,7 @@ impl Ai {
             // copy, and the player's next turn is waiting on this.
             let same = reasons == told;
             told = reasons.clone();
-            retry = Some((attempt, reasons));
+            retry = Some((shown, reasons));
             if same {
                 break;
             }
@@ -2277,6 +2602,7 @@ impl Ai {
         // It kept proposing something the world refuses. The changes it got right still happened
         // in the story (the hours that passed, the thing picked up), so those are kept and only
         // the refused ones are dropped, checked once more as a batch of their own.
+        let unreadable = last.is_none();
         if let Some((deltas, bad)) = last {
             let keep: Vec<crate::world::delta::Delta> = deltas.into_iter().enumerate().filter(|(i, _)| !bad.contains(i)).map(|(_, d)| d).collect();
             if !keep.is_empty() {
@@ -2284,10 +2610,7 @@ impl Ai {
                 let rested = w.meta("rested")?.as_deref() == Some("1");
                 let from = w.journal_end()?;
                 w.set_turn(&reply.id, &variant)?;
-                let result = w.apply_deltas_as(&keep, &plain, directed).and_then(|r| {
-                    w.set_meta(&marker, &variant)?;
-                    Ok(r)
-                });
+                let result = w.apply_tracked(&keep, &plain, directed, Some((&marker,&variant)));
                 w.set_turn("", "")?;
                 return match result? {
                     Ok(n) => {
@@ -2296,20 +2619,62 @@ impl Ai {
                     }
                     Err(_) => {
                         eprintln!("[ai] tracker gave up on this turn; the world stays as it was");
+                        settle(&mut w)?;
                         Ok(None)
                     }
                 };
             }
         }
-        // Nothing it proposed could stand. Nothing changes, the story carries on, and this
-        // version isn't tracked again (deleting the message clears the mark).
-        eprintln!("[ai] tracker gave up on this turn; the world stays as it was");
-        let mut w = lock(&world);
-        w.set_turn(&reply.id, &variant)?;
-        let marked = w.set_meta(&marker, &variant);
-        w.set_turn("", "")?;
-        marked?;
+        // A failed parse is retryable. Never record an unapplied batch as successful.
+        if unreadable {
+            return Err("the tracker could not read the reply; retry to update the world".into());
+        }
+        eprintln!("[ai] tracker: no proposed change had sufficient evidence");
+        settle(&mut lock(&world))?;
         Ok(None)
+    }
+
+    /// The reply before the player's new message, when what happened in it was never written to
+    /// the world: the tracker couldn't be read or reached, WUPI was closed, or the next message was
+    /// in before the sync began. Only the newest reply is ever tracked, so without this whatever
+    /// it moved, gave or took was lost for good. Called before anything of the new turn is
+    /// resolved, while the world still stands where that reply left it. One try: a failure here
+    /// is logged and the turn goes on.
+    async fn catch_up(&self, s: &StoryIn) -> Result<(), String> {
+        let n = s.history.len() - 1;
+        let Some(reply) = s.history[..n].last().filter(|m| m.role == "narrator" && !m.epilogue && !m.afterword && !m.opening) else { return Ok(()) };
+        if !s.history[..n].iter().any(|m| m.role == "player" && !m.afterword) {
+            return Ok(());
+        }
+        let variant = story::variant(&reply.text);
+        let world = self.world(&s.chat_id)?;
+        let missed = |job: &str| -> Result<bool, String> { Ok(lock(&world).meta(&format!("{job}:{}", reply.id))?.as_deref() != Some(variant.as_str())) };
+        let track = s.systems.tracker && missed("tracked")?;
+        let perform = s.systems.performer && missed("performed")?;
+        if !track && !perform {
+            return Ok(());
+        }
+        let mut before = s.clone();
+        before.history.truncate(n);
+        if compose::ooc_turn(&before) {
+            return Ok(());
+        }
+        eprintln!("[ai] the last reply was never {}; doing it before this turn", if track { "tracked" } else { "reacted to" });
+        if track {
+            match tokio::time::timeout(PREP_LIMIT, self.track(&before)).await {
+                Ok(Err(e)) => eprintln!("[ai] couldn't catch up on the last reply: {e}"),
+                Err(_) => eprintln!("[ai] catching up on the last reply took too long, skipped"),
+                Ok(Ok(_)) => {}
+            }
+        }
+        if perform {
+            match tokio::time::timeout(PREP_LIMIT, self.perform(&before)).await {
+                Ok(Err(e)) => eprintln!("[ai] couldn't catch up on the last reactions: {e}"),
+                Err(_) => eprintln!("[ai] catching up on the last reactions took too long, skipped"),
+                Ok(Ok(())) => {}
+            }
+        }
+        Ok(())
     }
 
     /* NPC minds */
@@ -2320,49 +2685,8 @@ impl Ai {
     /// player and a sworn enemy hating them, never all neutral. Rust applies it every turn, so
     /// someone met later gets theirs when they appear.
     async fn bond_people(&self, s: &StoryIn) -> Result<(), String> {
-        if prompt::BONDS.trim().is_empty() {
-            return Ok(());
-        }
+        let Some((cards, whole_group, read)) = self.read_bonds(s, queue::PREP, None).await? else { return Ok(()) };
         let world = self.world(&s.chat_id)?;
-        let solo = s.card.kind == "character" && s.card.cast.as_deref() != Some("group");
-        // (label, name, description): the label names the card in the answer.
-        let mut cards: Vec<(String, String, String)> = Vec::new();
-        if solo {
-            cards.push(("card".into(), compose::clean(&s.card.name), s.card.description.clone()));
-        }
-        for (i, m) in s.members.iter().enumerate() {
-            cards.push((format!("member{}", i + 1), compose::clean(&m.name), m.description.clone()));
-        }
-        // A Group with no members of its own is read as one card for everyone it names.
-        let whole_group = s.card.kind == "character" && !solo && s.members.is_empty();
-        if whole_group {
-            cards.push(("card".into(), String::new(), s.card.description.clone()));
-        }
-        cards.retain(|c| !c.2.trim().is_empty());
-        if cards.is_empty() {
-            return Ok(());
-        }
-        let key = story::variant(&format!("{cards:?}|{}|{}", s.player.description.trim(), compose::opening_text(s).trim()));
-        let cached = lock(&world).meta("bonds")?.and_then(|c| serde_json::from_str::<(String, BondsRead)>(&c).ok()).filter(|(k, _)| *k == key).map(|(_, r)| r);
-        let read = match cached {
-            Some(r) => r,
-            None => {
-                let labels: Vec<String> = cards.iter().map(|c| c.0.clone()).collect();
-                let prompt = compose::bonds_prompt(s, &cards);
-                let schema = minds::bonds_schema(&labels);
-                match self.ask::<BondsRead>(queue::PREP, "bonds", || profiles::data(SLOT_MISC, &prompt, 400, 0.2, schema.clone())).await {
-                    Ok(r) => {
-                        lock(&world).set_meta("bonds", &serde_json::to_string(&(key, &r)).unwrap_or_default())?;
-                        eprintln!("[ai] read the cards' bonds: {}", r.people.iter().map(|p| format!("{} {}", p.name, p.bond)).collect::<Vec<_>>().join(", "));
-                        r
-                    }
-                    Err(e) => {
-                        eprintln!("[ai] couldn't read the cards' bonds: {e}");
-                        return Ok(());
-                    }
-                }
-            }
-        };
         let mut wanted: Vec<(Vec<String>, String)> = Vec::new();
         for p in read.people {
             let Some(card) = cards.iter().find(|c| c.0 == p.card) else { continue };
@@ -2390,70 +2714,115 @@ impl Ai {
         }
         Ok(())
     }
+
+    /// The reading behind `bond_people`, made once and kept in the world's meta under the words it
+    /// came from: the cards (label, name, description), whether one card stands for a whole
+    /// group, and what it says. None when there's nothing to read. With `seq`, it's work done
+    /// ahead: one try, and only while the story is still where it was.
+    #[allow(clippy::type_complexity)]
+    async fn read_bonds(&self, s: &StoryIn, prio: u8, seq: Option<u64>) -> Result<Option<(Vec<(String, String, String)>, bool, BondsRead)>, String> {
+        if prompt::BONDS.trim().is_empty() {
+            return Ok(None);
+        }
+        let world = self.world(&s.chat_id)?;
+        let solo = s.card.kind == "character" && s.card.cast.as_deref() != Some("group");
+        // (label, name, description): the label names the card in the answer.
+        let mut cards: Vec<(String, String, String)> = Vec::new();
+        if solo {
+            cards.push(("card".into(), compose::clean(&s.card.name), s.card.description.clone()));
+        }
+        for (i, m) in s.members.iter().enumerate() {
+            cards.push((format!("member{}", i + 1), compose::clean(&m.name), m.description.clone()));
+        }
+        // A Group with no members of its own is read as one card for everyone it names.
+        let whole_group = s.card.kind == "character" && !solo && s.members.is_empty();
+        if whole_group {
+            cards.push(("card".into(), String::new(), s.card.description.clone()));
+        }
+        cards.retain(|c| !c.2.trim().is_empty());
+        if cards.is_empty() {
+            return Ok(None);
+        }
+        let key = story::variant(&format!("{cards:?}|{}|{}", s.player.description.trim(), compose::opening_text(s).trim()));
+        let cached = lock(&world).meta("bonds")?.and_then(|c| serde_json::from_str::<(String, BondsRead)>(&c).ok()).filter(|(k, _)| *k == key).map(|(_, r)| r);
+        let read = match cached {
+            Some(r) => r,
+            None => {
+                let labels: Vec<String> = cards.iter().map(|c| c.0.clone()).collect();
+                let prompt = compose::bonds_prompt(s, &cards);
+                let schema = minds::bonds_schema(&labels);
+                let body = || profiles::data(SLOT_MISC, &prompt, 400, 0.2, schema.clone());
+                let answer = match seq {
+                    None => self.ask::<BondsRead>(prio, "bonds", body).await,
+                    Some(seq) => {
+                        let run = || async {
+                            if !self.is_current(&s.chat_id, seq) {
+                                return Err("the story moved on".to_string());
+                            }
+                            llama::complete(&self.http, &self.engine.narrator, body()).await
+                        };
+                        self.gpu.run(prio, "bonds ahead", run).await.and_then(|t| serde_json::from_str(t.trim()).map_err(|e| e.to_string()))
+                    }
+                };
+                match answer {
+                    Ok(r) => {
+                        lock(&world).set_meta("bonds", &serde_json::to_string(&(key, &r)).unwrap_or_default())?;
+                        eprintln!("[ai] read the cards' bonds: {}", r.people.iter().map(|p| format!("{} {}", p.name, p.bond)).collect::<Vec<_>>().join(", "));
+                        r
+                    }
+                    Err(e) => {
+                        eprintln!("[ai] couldn't read the cards' bonds: {e}");
+                        return Ok(None);
+                    }
+                }
+            }
+        };
+        Ok(Some((cards, whole_group, read)))
+    }
     /// After a narrator message: the Performer says how it landed inside each named person who
     /// is here and came up in it (feelings, a memory of the player, what they mean to do). Rust
     /// caps every shift (minds.rs) and applies it under the message and its version, so deleting
     /// or rerolling it undoes it, like the tracker. Runs in the prewarm while the narrator slot is
     /// held, so the world can't change underneath it. Nobody who matters came up, no call.
     async fn perform(&self, s: &StoryIn) -> Result<(), String> {
+        if compose::ooc_turn(s) { return Ok(()); }
         let Some(reply) = s.history.last().filter(|m| m.role == "narrator" && !m.epilogue && !m.afterword && !m.opening) else { return Ok(()) };
         let variant = story::variant(&reply.text);
         let marker = format!("performed:{}", reply.id);
         let player_name = compose::clean(&s.player.name);
         let player_msg = s.history.iter().rev().nth(1).filter(|m| m.role == "player" && !m.afterword);
-        let said = player_msg.map(|m| compose::clean(&m.text)).unwrap_or_default();
+        let player_turn = player_msg.map(|m| m.id.as_str()).unwrap_or("");
+        let isolated = player_msg.is_some_and(|m| lock(&self.stories).get(&s.chat_id).notes.get(&note_key(m)).is_some_and(|n| n.isolated));
         let world = self.world(&s.chat_id)?;
-        let (ids, cast, time) = {
-            let w = lock(&world);
+        let jobs = {
+            let mut w = lock(&world);
             if w.meta(&marker)?.as_deref() == Some(variant.as_str()) {
                 return Ok(());
             }
-            let here = match w.player()? {
-                Some(p) => w.entity_location(p)?,
-                None => None,
-            };
-            let Some(here) = here else { return Ok(()) };
-            let text = format!("{said}\n{}", reply.text);
-            let minded = w.minded_at(here)?;
-            let mut ids: Vec<i64> = minded.iter().filter(|(_, n)| minds::mentioned(&text, n)).map(|(id, _)| *id).take(6).collect();
-            // Someone in the scene can be in every line of it without being named: the card's own
-            // character telling the story as "I", or the only person there, spoken to as "miss".
-            // Token went the whole checkpoint scene, a date she was pushed into included, without
-            // one reaction, and felt "neutral" to the end (friend's logs, Dec 2026).
-            let teller = compose::narrating_character(s).map(|n| crate::world::build::simplify(&n));
-            let unnamed = minded.iter().filter(|(id, n)| !ids.contains(id) && (minded.len() == 1 || teller.as_deref() == Some(crate::world::build::simplify(n).as_str())));
-            let unnamed: Vec<i64> = unnamed.map(|(id, _)| *id).collect();
-            ids.extend(unnamed);
-            ids.truncate(6);
-            if ids.is_empty() {
-                eprintln!("[ai] performer: nobody with a mind is in this reply, no call");
-                return Ok(());
-            }
-            (ids.clone(), w.cast_block(&ids, &player_name, false)?, crate::world::clock::describe(w.now()?))
+            // Save evidence first. A timeout, failed parse or retry cannot invent or
+            // discard a listener. The source_turn index makes repeated prewarms idempotent.
+            w.set_turn(&reply.id, &variant)?;
+            let visible = if isolated { reply.text.split('[').next().unwrap_or_default() } else { &reply.text };
+            let result = if visible.trim().is_empty() { Ok(()) } else { w.record_perceptions(visible, None) };
+            w.set_turn("", "")?;
+            result?;
+            w.reaction_jobs(player_turn, &reply.id, &player_name)?
         };
-        let outcome = player_msg
-            .and_then(|m| lock(&self.stories).get(&s.chat_id).notes.get(&note_key(m)).map(|n| outcome_lines(&n.text)))
-            .unwrap_or_default();
-        let mut happened = String::from("<happened>\n");
-        if !said.is_empty() {
-            happened += &format!("{player_name}: {said}\n");
-        }
-        if !outcome.is_empty() {
-            happened += &format!("How it turned out: {outcome}\n");
-        }
-        happened += &format!("Narration: {}\n</happened>", compose::clean(&reply.text));
-        let prompt = compose::performer_prompt(s, &format!("<react/>\n<time>{time}</time>\n{cast}\n{happened}"));
-        let schema = minds::react_schema(&ids);
-        // A reaction with what they learned and how they now see the others runs to 200 to 240
-        // tokens even written on one line: at 150 each, the Performer ran out of room on most
-        // turns (friend's logs, Dec 2026), and every cut cost a second call.
-        let budget = 120 + 220 * ids.len() as u32;
         let started = std::time::Instant::now();
-        let out: CastOut<minds::Reaction> = self.ask(queue::PREP, "performer", || profiles::data(engine::SLOT_PERFORMER, &prompt, budget, 0.4, schema.clone())).await?;
+        let mut reactions = Vec::new();
+        for job in jobs {
+            let prompt = compose::performer_prompt(s, &job.body);
+            let schema = minds::personal_schema(job.id, &job.peers);
+            let out: CastOut<minds::Reaction> = self.ask(queue::PREP, "performer", || profiles::data(engine::SLOT_PERFORMER, &prompt, 340, 0.4, schema.clone())).await?;
+            if let Some(mut reaction) = out.cast.into_iter().find(|r| r.id == job.id) {
+                job.restrict(&mut reaction);
+                reactions.push((reaction, job.peers));
+            }
+        }
         let n = retry_busy(|| {
             let mut w = lock(&world);
             w.set_turn(&reply.id, &variant)?;
-            let r = w.apply_reactions(&out.cast, &ids).and_then(|n| w.set_meta(&marker, &variant).map(|_| n));
+            let r = w.commit_reactions(&reactions, &marker, &variant);
             w.set_turn("", "")?;
             r
         })
@@ -2461,7 +2830,7 @@ impl Ai {
         eprintln!(
             "[ai] performer: {n} reacted ({}ms): {}",
             started.elapsed().as_millis(),
-            out.cast.iter().map(|c| format!("{} trust {:+} affection {:+} fear {:+}", c.id, c.trust, c.affection, c.fear)).collect::<Vec<_>>().join("; ")
+            reactions.iter().map(|(c, _)| format!("{} trust {:+} affection {:+} fear {:+}", c.id, c.trust, c.affection, c.fear)).collect::<Vec<_>>().join("; ")
         );
         Ok(())
     }
@@ -2549,12 +2918,16 @@ impl Ai {
     /// What the Prompter makes of a nudge (nudge.rs), kept per story by its words.
     /// `as_words_on_failure`: a nudge it couldn't read goes to the storyteller as the player
     /// wrote it, and that's kept too, so a reroll of the turn reads it the same way.
-    async fn read_nudge(&self, s: &StoryIn, text: &str, prio: u8, as_words_on_failure: bool) -> Result<nudge::Reading, String> {
+    /// `for_these`: only a reading made with the same people there will do. "She finally tells
+    /// him" set the aims of whoever was there when it was first read, and the same words sent
+    /// somewhere else gave those people's aims to nobody.
+    async fn read_nudge(&self, s: &StoryIn, text: &str, prio: u8, as_words_on_failure: bool, for_these: bool) -> Result<nudge::Reading, String> {
         let key = nudge::key(text);
-        if let Some(r) = lock(&self.stories).get(&s.chat_id).reading(&key) {
+        let people = self.nudge_people(s);
+        let cast = nudge::cast(&people);
+        if let Some(r) = lock(&self.stories).get(&s.chat_id).reading(&key, for_these.then_some(cast.as_str())) {
             return Ok(r);
         }
-        let people = self.nudge_people(s);
         let ids: Vec<i64> = people.iter().map(|(id, _)| *id).collect();
         let prompt = compose::prompter_prompt(s, &people, text);
         let schema = nudge::schema(&ids);
@@ -2576,25 +2949,27 @@ impl Ai {
             reading.direction
         ));
         let mut st = lock(&self.stories);
-        st.get(&s.chat_id).keep_reading(&key, reading.clone());
+        st.get(&s.chat_id).keep_reading(&key, &cast, reading.clone());
         st.save(&s.chat_id);
         Ok(reading)
     }
 
     /// The newest player turn's nudge and the ones the player keeps, read. Kept ones were
-    /// usually read when they were sent, so this is mostly the cache.
-    async fn nudges(&self, s: &StoryIn, prio: u8) -> (Option<nudge::Reading>, Vec<nudge::Reading>) {
+    /// usually read when they were sent, so this is mostly the cache. `resolving`: the turn is
+    /// being resolved now, so its own nudge is read for who is here; afterwards (a reroll) it
+    /// keeps the reading the turn was resolved with.
+    async fn nudges(&self, s: &StoryIn, prio: u8, resolving: bool) -> (Option<nudge::Reading>, Vec<nudge::Reading>) {
         let own = s.history.last().filter(|m| m.role == "player" && !m.afterword).map(|m| m.nudge.trim().to_string()).filter(|t| !t.is_empty());
         let own_key = own.as_deref().map(nudge::key);
         let this = match own {
-            Some(t) => self.read_nudge(s, &t, prio, true).await.ok(),
+            Some(t) => self.read_nudge(s, &t, prio, true, resolving).await.ok(),
             None => None,
         };
         let mut kept = Vec::new();
         // A nudge kept after it already went out with this turn is only said once.
         let texts: Vec<&str> = s.kept.iter().map(|k| k.trim()).filter(|k| !k.is_empty() && own_key.as_deref() != Some(nudge::key(k).as_str())).take(nudge::MAX_KEPT).collect();
         for k in texts {
-            if let Ok(r) = self.read_nudge(s, k, prio, true).await {
+            if let Ok(r) = self.read_nudge(s, k, prio, true, false).await {
                 kept.push(r);
             }
         }
@@ -2609,34 +2984,31 @@ impl Ai {
         let variant = story::variant(&reply.text);
         let player_name = compose::clean(&s.player.name);
         let world = self.world(&s.chat_id)?;
-        let (ids, job, targets, abilities) = {
+        let ids = {
             let w = lock(&world);
             let Some(here) = w.player()?.map(|p| w.entity_location(p)).transpose()?.flatten() else { return Ok(()) };
-            if !w.danger_lock(here)? {
-                return Ok(());
-            }
-            let ids = w.need_plans(here)?;
-            if ids.is_empty() {
-                return Ok(());
-            }
-            let cast = w.cast_block(&ids, &player_name, false)?;
-            let (fight, targets, abilities) = w.fight_block(&ids, &player_name)?;
-            (ids, format!("<fight/>\n<time>{}</time>\n{cast}\n{fight}", crate::world::clock::describe(w.now()?)), targets, abilities)
+            if !w.danger_lock(here)? { return Ok(()) }
+            w.need_plans(here)?
         };
-        let prompt = compose::performer_prompt(s, &job);
-        let schema = crate::world::tactics::fight_schema(&ids, &targets, &abilities);
-        let budget = 80 + 90 * ids.len() as u32;
-        let out: CastOut<crate::world::tactics::Plan> = self.ask(queue::PREP, "performer fight", || profiles::data(engine::SLOT_PERFORMER, &prompt, budget, 0.4, schema.clone())).await?;
-        let r = retry_busy(|| {
-            let mut w = lock(&world);
-            w.set_turn(&reply.id, &variant)?;
-            let r = w.apply_fight_plans(&out.cast, &ids, &targets);
-            w.set_turn("", "")?;
-            r
-        })
-        .await;
-        eprintln!("[ai] fight plans: {}", out.cast.iter().map(|p| format!("{} {} ({})", p.id, p.stance, p.why)).collect::<Vec<_>>().join("; "));
-        r.map(|_| ())
+        for id in ids {
+            let (job, targets, abilities) = {
+                let w = lock(&world);
+                let cast = w.cast_block(&[id], &player_name, false)?;
+                let (fight, targets, abilities) = w.fight_block(&[id], &player_name)?;
+                (format!("<fight/>\n<time>{}</time>\n{cast}\n{fight}", crate::world::clock::describe(w.now()?)), targets, abilities)
+            };
+            let prompt = compose::performer_prompt(s, &job);
+            let schema = crate::world::tactics::fight_schema(&[id], &targets, &abilities);
+            let out: CastOut<crate::world::tactics::Plan> = self.ask(queue::PREP, "performer fight", || profiles::data(engine::SLOT_PERFORMER, &prompt, 170, 0.4, schema.clone())).await?;
+            retry_busy(|| {
+                let mut w = lock(&world);
+                w.set_turn(&reply.id, &variant)?;
+                let r = w.apply_fight_plans(&out.cast, &[id], &targets);
+                w.set_turn("", "")?;
+                r
+            }).await?;
+        }
+        Ok(())
     }
 
     /// While the player reads and types: people they've dealt with who've been out of sight for a
@@ -2652,67 +3024,97 @@ impl Ai {
         let Some(reply) = s.history.last().filter(|m| m.role == "narrator" && !m.epilogue && !m.afterword) else { return Ok(()) };
         let player_name = compose::clean(&s.player.name);
         let world = self.world(&s.chat_id)?;
-        let (ids, places, block, time) = {
+        let (ids, here) = {
             let w = lock(&world);
-            let here = match w.player()? {
-                Some(p) => w.entity_location(p)?,
-                None => None,
-            };
-            let ids = w.offscreen_due(here, 4)?;
-            if ids.is_empty() {
-                return Ok(());
-            }
-            let cast = w.cast_block(&ids, &player_name, true)?;
-            let (pblock, places) = w.offscreen_places(&ids, here)?;
-            (ids, places, format!("{cast}\n{pblock}"), crate::world::clock::describe(w.now()?))
+            let here = w.player()?.map(|p| w.entity_location(p)).transpose()?.flatten();
+            (w.offscreen_due(here, 4)?, here)
         };
-        let prompt = compose::performer_prompt(s, &format!("<offscreen/>\n<time>{time}</time>\n{block}"));
-        let schema = minds::offscreen_schema(&ids, &places);
-        let budget = 100 + 150 * ids.len() as u32;
-        let out: CastOut<minds::Offscreen> =
-            self.ask(queue::LIVES, "performer offscreen", || profiles::data(engine::SLOT_PERFORMER, &prompt, budget, 0.6, schema.clone())).await?;
         let variant = story::variant(&reply.text);
-        let r = retry_busy(|| {
-            let mut w = lock(&world);
-            // Checked while holding the world, so a sync can't slip in between.
-            if !self.is_current(&s.chat_id, seq) {
-                return Ok(None);
-            }
-            let here = match w.player()? {
-                Some(p) => w.entity_location(p)?,
-                None => None,
+        for id in ids {
+            if !self.is_current(&s.chat_id, seq) { break }
+            let (job, places) = {
+                let w = lock(&world);
+                let cast = w.cast_block(&[id], &player_name, true)?;
+                let (pblock, places) = w.offscreen_places(&[id], here)?;
+                (format!("<offscreen/>\n<time>{}</time>\n{cast}\n{pblock}", crate::world::clock::describe(w.now()?)), places)
             };
-            w.set_turn(&reply.id, &variant)?;
-            let r = w.apply_offscreen(&out.cast, &ids, &places, here);
-            w.set_turn("", "")?;
-            r.map(Some)
-        })
-        .await?;
-        let Some(r) = r else { return Ok(()) };
-        eprintln!("[ai] offscreen: {} people lived on: {}", r, out.cast.iter().map(|c| c.did.as_str()).collect::<Vec<_>>().join(" | "));
+            let prompt = compose::performer_prompt(s, &job);
+            let schema = minds::offscreen_schema(&[id], &places);
+            let out: CastOut<minds::Offscreen> =
+                self.ask(queue::LIVES, "performer offscreen", || profiles::data(engine::SLOT_PERFORMER, &prompt, 250, 0.6, schema.clone())).await?;
+            retry_busy(|| {
+                let mut w = lock(&world);
+                if !self.is_current(&s.chat_id, seq) { return Ok(0) }
+                w.set_turn(&reply.id, &variant)?;
+                let r = (|| {
+                    let tx = w.tx()?;
+                    let n = w.apply_offscreen(&out.cast, &[id], &places, here)?;
+                    tx.commit().map_err(|e|e.to_string())?;
+                    Ok(n)
+                })();
+                w.set_turn("", "")?;
+                r
+            }).await?;
+        }
         Ok(())
     }
 
     /* Threads */
 
     /// While the player reads and types: the Archivist looks at the exchanges since it last
-    /// looked (at most three) and says which threads moved and which began (world/threads.rs).
-    /// Applied under the newest narrator message and its version, like the tracker, so deleting
-    /// or rerolling it undoes the changes. Thrown away if the story moves on meanwhile.
+    /// looked and says which threads moved and which began (world/threads.rs), three exchanges at
+    /// a time until it has caught up. Applied under the newest narrator message and its version,
+    /// like the tracker, so deleting or rerolling it undoes the changes. A reading the story moves
+    /// on from is thrown away, and the next one starts from the same place.
     async fn keep_threads(self: Arc<Self>, s: StoryIn, seq: u64) {
         // One reading per story at a time: syncs that follow each other closely (an edit, the
         // choices drawer, switching stories) each started one, and the Archivist read the same
         // exchange twice in a row (friend's logs, Dec 2026). The later sync's reading is the one
-        // that matters, and a reading under way already covers the same reply.
-        static READING: StdMutex<Option<std::collections::HashSet<String>>> = StdMutex::new(None);
-        if !lock(&READING).get_or_insert_with(Default::default).insert(s.chat_id.clone()) {
-            return;
+        // that matters. It isn't dropped, though: the one under way is thrown away once the
+        // story has moved on, and with both gone what was said in between was never read when
+        // someone played fast. The newest is kept and read next.
+        let chat = s.chat_id.clone();
+        {
+            let mut reading = lock(&self.reading);
+            if let Some(next) = reading.get_mut(&chat) {
+                *next = Some((s, seq));
+                return;
+            }
+            reading.insert(chat.clone(), None);
         }
-        let r = self.keep_threads_turn(&s, seq).await;
-        lock(&READING).get_or_insert_with(Default::default).remove(&s.chat_id);
-        if let Err(e) = r {
-            eprintln!("[ai] archivist failed: {e}");
+        let mut job = (s, seq);
+        loop {
+            if let Err(e) = self.keep_threads_turn(&job.0, job.1).await {
+                eprintln!("[ai] archivist failed: {e}");
+            }
+            let mut reading = lock(&self.reading);
+            match reading.get_mut(&chat).and_then(Option::take) {
+                Some(next) => job = next,
+                None => {
+                    reading.remove(&chat);
+                    return;
+                }
+            }
         }
+    }
+
+    /// The next stretch of the story for the Archivist: from after the message it last looked at
+    /// (`after`), three exchanges at most, ending on a reply. The last stretch always holds the
+    /// whole newest exchange (a reroll is looked at again from its player turn).
+    fn next_reading(h: &[compose::MessageIn], after: Option<usize>) -> std::ops::Range<usize> {
+        const BATCH: usize = 6;
+        /// Further back than this (the Archivist was switched off for a long while) it's history,
+        /// not something to work through while the player waits for the GPU.
+        const BACKLOG: usize = 60;
+        let newest = h.iter().rposition(|m| m.role == "player").unwrap_or(h.len().saturating_sub(1));
+        let from = after.map_or(h.len().saturating_sub(BATCH), |a| a.max(h.len().saturating_sub(BACKLOG)));
+        if h.len() - from.min(newest) <= BATCH {
+            return from.min(newest)..h.len();
+        }
+        let from = from.min(h.len() - 1);
+        let most = (from + BATCH).min(h.len());
+        let end = (from + 1..=most).rev().find(|&e| h[e - 1].role == "narrator").unwrap_or(most);
+        from..end
     }
 
     async fn keep_threads_turn(&self, s: &StoryIn, seq: u64) -> Result<(), String> {
@@ -2721,59 +3123,66 @@ impl Ai {
         }
         let h = &s.history;
         let Some(reply) = h.last().filter(|m| m.role == "narrator" && !m.epilogue && !m.afterword && !m.text.trim().is_empty()) else { return Ok(()) };
-        let last_i = h.len() - 1;
         let variant = story::variant(&reply.text);
-        let mark = format!("{}:{variant}", reply.id);
+        let mark = |m: &compose::MessageIn| format!("{}:{}", m.id, story::variant(&m.text));
+        let done = mark(reply);
         let world = self.world(&s.chat_id)?;
-        let (ids, block, time, from) = {
-            let w = lock(&world);
-            let upto = w.meta("threads_upto")?;
-            if upto.as_deref() == Some(mark.as_str()) {
-                return Ok(());
+        // Every reading but the last moves on past at least one message.
+        while self.is_current(&s.chat_id, seq) {
+            let (ids, block, at, range) = {
+                let w = lock(&world);
+                let upto = w.meta("threads_upto")?;
+                if upto.as_deref() == Some(done.as_str()) {
+                    return Ok(());
+                }
+                let after = upto.as_deref().and_then(|u| u.rsplit_once(':')).and_then(|(id, _)| h.iter().position(|m| m.id == id)).map(|i| i + 1);
+                let range = Self::next_reading(h, after);
+                let now = w.now()?;
+                // What was said a while ago is read as of then.
+                let at = if range.end == h.len() { now } else { w.told_at(&h[range.end - 1].id)?.unwrap_or(now) };
+                let (ids, block) = w.threads_for_keeper()?;
+                (ids, block, at, range)
+            };
+            let upto = mark(&h[range.end - 1]);
+            let story_text = compose::exchange(s, range, 2500);
+            let started = std::time::Instant::now();
+            let out: crate::world::threads::Keeping = if story_text.trim().is_empty() {
+                Default::default()
+            } else {
+                let time = crate::world::clock::describe(at);
+                let prompt = compose::archivist_prompt(s, &format!("<time>{time}</time>\n{block}\n<story>\n{story_text}\n</story>"));
+                let schema = crate::world::threads::keeper_schema(&ids);
+                self.ask(queue::THREADS, "archivist", || profiles::data(engine::SLOT_ARCHIVIST, &prompt, 500, 0.2, schema.clone())).await?
+            };
+            let r = retry_busy(|| {
+                let mut w = lock(&world);
+                // Checked while holding the world, so a sync can't slip in between.
+                if !self.is_current(&s.chat_id, seq) {
+                    return Ok(None);
+                }
+                w.set_turn(&reply.id, &variant)?;
+                let r = w.keep_reading(&out, &ids, at, &upto);
+                w.set_turn("", "")?;
+                r.map(Some)
+            })
+            .await?;
+            let Some((changed, opened)) = r else { return Ok(()) };
+            // Only what the world took: new threads that repeat an open one aren't opened, and once
+            // were listed here as if they had been.
+            if !changed.is_empty() || !opened.is_empty() {
+                eprintln!(
+                    "[ai] archivist ({}ms): {} moved, {} opened: {}",
+                    started.elapsed().as_millis(),
+                    changed.len(),
+                    opened.len(),
+                    changed
+                        .iter()
+                        .map(|&i| format!("#{} {}", out.update[i].id, out.update[i].status))
+                        .chain(opened.iter().map(|&i| format!("+{} {}", out.open[i].kind, out.open[i].text)))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                );
             }
-            // Everything after the message it last looked at, never more than three exchanges,
-            // and always the whole newest exchange (a reroll is looked at again from its player turn).
-            let after = upto.as_deref().and_then(|u| u.rsplit_once(':')).and_then(|(id, _)| h.iter().position(|m| m.id == id)).map(|i| i + 1);
-            let floor = h.len().saturating_sub(6);
-            let newest = h[..last_i].iter().rposition(|m| m.role == "player").unwrap_or(last_i);
-            let from = after.unwrap_or(floor).max(floor).min(newest);
-            let (ids, block) = w.threads_for_keeper()?;
-            (ids, block, crate::world::clock::describe(w.now()?), from)
-        };
-        let story_text = compose::exchange(s, &h[from..], 2500);
-        let prompt = compose::archivist_prompt(s, &format!("<time>{time}</time>\n{block}\n<story>\n{story_text}\n</story>"));
-        let schema = crate::world::threads::keeper_schema(&ids);
-        let started = std::time::Instant::now();
-        let out: crate::world::threads::Keeping =
-            self.ask(queue::THREADS, "archivist", || profiles::data(engine::SLOT_ARCHIVIST, &prompt, 500, 0.2, schema.clone())).await?;
-        let r = retry_busy(|| {
-            let mut w = lock(&world);
-            // Checked while holding the world, so a sync can't slip in between.
-            if !self.is_current(&s.chat_id, seq) {
-                return Ok(None);
-            }
-            w.set_turn(&reply.id, &variant)?;
-            let r = w.keep_threads(&out, &ids).and_then(|n| w.set_meta("threads_upto", &mark).map(|_| n));
-            w.set_turn("", "")?;
-            r.map(Some)
-        })
-        .await?;
-        let Some((changed, opened)) = r else { return Ok(()) };
-        // Only what the world took: new threads that repeat an open one aren't opened, and once
-        // were listed here as if they had been.
-        if !changed.is_empty() || !opened.is_empty() {
-            eprintln!(
-                "[ai] archivist ({}ms): {} moved, {} opened: {}",
-                started.elapsed().as_millis(),
-                changed.len(),
-                opened.len(),
-                changed
-                    .iter()
-                    .map(|&i| format!("#{} {}", out.update[i].id, out.update[i].status))
-                    .chain(opened.iter().map(|&i| format!("+{} {}", out.open[i].kind, out.open[i].text)))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            );
         }
         Ok(())
     }
@@ -2843,7 +3252,8 @@ impl Ai {
         if h.iter().filter(|m| !m.afterword).count() < RECAP_MIN_MESSAGES {
             return Ok(None);
         }
-        // A story that's over (the hero fell and the epilogue was written) gets one too, about
+        // A story that's over (the hero fell, or it reached its ending, and the epilogue was
+        // written) gets one too, about
         // how it ended: playtest 3 came back to one after 70 minutes and got nothing.
         let ended = h.iter().rposition(|m| m.epilogue);
         let key = format!("{}:{}", last.id, story::variant(&last.text));
@@ -2880,8 +3290,13 @@ impl Ai {
         };
         // Ended: the story up to and including its epilogue (afterword talk isn't the story).
         let upto = ended.map(|i| i + 1).unwrap_or(h.len());
-        let recent = &h[upto.saturating_sub(10)..upto];
-        let job = format!("{}{now_block}\n{threads}\n<story>\n{}\n</story>", if ended.is_some() { "<ended/>\n" } else { "" }, compose::exchange(s, recent, 1800));
+        let recent = upto.saturating_sub(10)..upto;
+        let job = format!("{}{now_block}\n{threads}\n<story>\n{}\n</story>", match ended.map(|i| h[i].finale) {
+            // A story closed at one of its endings is over with its hero still standing.
+            Some(true) => "<ended how=\"closed\"/>\n",
+            Some(false) => "<ended how=\"died\"/>\n",
+            None => "",
+        }, compose::exchange(s, recent, 1800));
         let prompt = compose::recap_prompt(s, &job);
         let bans = self.bans().await.clone();
         let mut body = profiles::prose(SLOT_MISC, &prompt, 300, 0.6, &bans);
@@ -2923,7 +3338,7 @@ impl Ai {
             .map(|(title, text)| {
                 let title = title.replace('|', ",");
                 let title = if title.trim().is_empty() { "none" } else { title.trim() };
-                format!("title: {title} | text: {}", memory::clip(text.trim(), EMBED_CHARS))
+                format!("title: {} | text: {}", memory::clip(title, 512), memory::clip(text.trim(), EMBED_CHARS))
             })
             .collect();
         let mut out: Vec<Option<Vec<f32>>> = {
@@ -2954,7 +3369,22 @@ impl Ai {
         self.engine.embedder.ready().await?;
         let mut out = Vec::with_capacity(input.len());
         for chunk in input.chunks(EMBED_BATCH) {
-            for v in llama::embed(&self.http, &self.engine.embedder, chunk).await? {
+            let mut bounded = Vec::with_capacity(chunk.len());
+            for doc in chunk {
+                let mut text = doc.as_str();
+                // The embedding server has its own tokenizer and a 2048-token context.
+                // The ordinary short passage never needs a second server round trip.
+                while text.len() > 1900 {
+                    let tokens = llama::tokenize(&self.http, &self.engine.embedder, text).await?.len();
+                    if tokens > 0 && tokens <= 2040 {
+                        break;
+                    }
+                    let next = (text.len() * 2000).checked_div(tokens).unwrap_or(1900);
+                    text = memory::clip(text, next);
+                }
+                bounded.push(text.to_owned());
+            }
+            for v in llama::embed(&self.http, &self.engine.embedder, &bounded).await? {
                 if v.len() != EMBED_DIMS || v.iter().any(|x| !x.is_finite()) {
                     return Err("the embedding model returned a broken vector".into());
                 }
@@ -2971,7 +3401,6 @@ impl Ai {
         let _turn = self.gpu.hold(queue::TURN);
         let mut cancel = self.job(job);
         self.take_over(&chat, job);
-        self.bump(&chat);
         let result = async {
             self.engine.narrator.ready().await?;
             let bans = self.bans().await.clone();
@@ -2982,7 +3411,9 @@ impl Ai {
             if !matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
                 return self.fate(&chat);
             }
-            let _ = self.narrating.send(true);
+            // Let a queued sync commit the previous reply before superseding its work.
+            self.bump(&chat);
+            self.narrating.send_replace(true);
             let _busy = Busy(&self.narrating);
             let fate = self.sync_world(story)?;
             self.claim_slot(&mut slot, &chat).await;
@@ -3030,11 +3461,11 @@ impl Ai {
             }
             let fate = if outcome.is_some() { self.fate(&chat)? } else { fate };
             let built = std::time::Instant::now();
-            let prompt = self.narrator_prompt(story, open, outcome.as_ref(), &query).await;
+            let requests = self.reply_requests(story, open, outcome.as_ref(), &query).await?;
             let build_ms = built.elapsed().as_millis();
             // Rerolls of the same turn get a little more heat so they don't land on the same lines.
             let rerolls = {
-                let h = story::hash(&prompt);
+                let h = requests.iter().fold(0u64, |hash, part| hash.rotate_left(7) ^ story::hash(&part.prompt));
                 let mut m = lock(&self.last_prompt);
                 let e = m.entry(chat.clone()).or_insert((0, 0));
                 if e.0 == h { e.1 += 1 } else { *e = (h, 0) }
@@ -3044,9 +3475,7 @@ impl Ai {
             let tuned = local::config();
             let temperature = tuned.temperature as f32 + 0.05 * rerolls.min(2) as f32;
             let budget = if open == Open::Epilogue { EPILOGUE_TOKENS } else { profiles::reply_tokens(&story.profile.length) };
-            let first = profiles::narrator(SLOT_NARRATOR, &prompt, budget, temperature, &bans, &tuned);
-            let seed = first["seed"].clone();
-            let mut filter = sanitize::DashFilter::default();
+            let parts = requests.len() as u32;
             // What the player actually saw, for the session log.
             let mut told = String::new();
             // Overused names and the player's banned words never reach the player (names.rs).
@@ -3057,36 +3486,52 @@ impl Ai {
             let words = if local_writes { tuned.banned_words.clone() } else { Vec::new() };
             // Phrases learned from the player's own rerolls and edits ride the same guard.
             let learned = if local_writes { phrases::for_story(story) } else { Vec::new() };
-            let end = names::guarded_stream(&self.http, &self.engine.narrator, &first, &prompt, budget, &bans, banned, words, learned, &mut cancel, |safe| {
-                let out = filter.push(safe);
-                if !out.is_empty() {
+            for request in requests {
+                let prompt = &request.prompt;
+                let isolated = parts > 1 || request.speaker.is_some();
+                let limit = if isolated { (budget / parts).clamp(80, 180) } else { budget };
+                let first = profiles::narrator(SLOT_NARRATOR, prompt, limit, temperature, &bans, &tuned);
+                let seed = first["seed"].clone();
+                let mut filter = sanitize::DashFilter::default();
+                let mut line = String::new();
+                let mut send = |out: String| {
+                    if !out.is_empty() {
+                        told.push_str(&out);
+                        let _ = on_text.send(out);
+                    }
+                };
+                let end = names::guarded_stream(&self.http, &self.engine.narrator, &first, prompt, limit, &bans,
+                    banned.clone(), words.clone(), learned.clone(), &mut cancel, |safe| {
+                        if isolated { line.push_str(safe); } else { send(filter.push(safe)); }
+                    }).await?;
+                if isolated {
+                    // A cancelled receiver must not be polled by the next request.
+                    if end.timings.is_none() {break}
+                    let part = request.dialogue(&line);
+                    let out = if told.is_empty() { part } else { format!("\n\n{part}") };
                     told.push_str(&out);
                     let _ = on_text.send(out);
+                } else {
+                    send(filter.finish());
                 }
-            })
-            .await?;
-            let rest = filter.finish();
-            if !rest.is_empty() {
-                told.push_str(&rest);
-                let _ = on_text.send(rest);
+                if let Some(t) = end.timings.as_ref().filter(|t| t["api"].as_bool() == Some(true)) {
+                    eprintln!("[ai] narrator via API, build={build_ms}ms gen={} ({:.1} t/s)", t["predicted_n"], t["predicted_per_second"].as_f64().unwrap_or(0.0));
+                } else if let Some(t) = end.timings {
+                    eprintln!(
+                        "[ai] narrator seed={seed} build={build_ms}ms cached={} new={} ({:.0}ms) gen={} ({:.1} t/s)",
+                        t["cache_n"],
+                        t["prompt_n"],
+                        t["prompt_ms"].as_f64().unwrap_or(0.0),
+                        t["predicted_n"],
+                        t["predicted_per_second"].as_f64().unwrap_or(0.0)
+                    );
+                }
             }
             crate::logs::block(&format!("[chat] NARRATOR {what} (prompt built in {build_ms} ms, temperature {temperature:.2})"), &told);
             // Kept under the turn it answers, so once the story moves on, what the player rerolled
             // away or edited can be told from what they kept (phrases.rs).
             if open == Open::Reply && let Some(before) = story.history.last() {
                 phrases::remember(&mut lock(&self.stories).get(&chat).generated, &note_key(before), &told);
-            }
-            if let Some(t) = end.timings.as_ref().filter(|t| t["api"].as_bool() == Some(true)) {
-                eprintln!("[ai] narrator via API, build={build_ms}ms gen={} ({:.1} t/s)", t["predicted_n"], t["predicted_per_second"].as_f64().unwrap_or(0.0));
-            } else if let Some(t) = end.timings {
-                eprintln!(
-                    "[ai] narrator seed={seed} build={build_ms}ms cached={} new={} ({:.0}ms) gen={} ({:.1} t/s)",
-                    t["cache_n"],
-                    t["prompt_n"],
-                    t["prompt_ms"].as_f64().unwrap_or(0.0),
-                    t["predicted_n"],
-                    t["predicted_per_second"].as_f64().unwrap_or(0.0)
-                );
             }
             Ok(fate)
         }
@@ -3240,12 +3685,14 @@ pub struct NudgeOut {
 /// screen knows whether to keep it, and so the turn finds it already read (nudge.rs).
 #[tauri::command]
 pub async fn ai_nudge_read(ai: State<'_, AiState>, story: StoryIn, text: String) -> Result<NudgeOut, String> {
+    let mut text = text;
+    privacy::explicit(&mut text);
     let ai = ai.get()?;
     if text.trim().is_empty() {
         return Err("the nudge is empty".into());
     }
     ai.engine.narrator.ready().await?;
-    let r = ai.read_nudge(&story, text.trim(), queue::TURN, false).await?;
+    let r = ai.read_nudge(&story, text.trim(), queue::TURN, false, true).await?;
     Ok(NudgeOut { keep: r.keep })
 }
 
@@ -3314,17 +3761,7 @@ pub async fn ai_new_life(ai: State<'_, AiState>, story: StoryIn, new_chat_id: St
         }
     })
     .await?;
-    let per = match unit.as_str() {
-        "hours" => 60,
-        "days" => 1440,
-        "weeks" => 10_080,
-        "months" => 43_800,
-        "years" => 525_600,
-        "decades" => 5_256_000,
-        _ => 52_560_000,
-    };
-    let minutes = (amount * per).min(1000 * 525_600);
-    let elapsed = if amount == 1 { format!("1 {}", unit.trim_end_matches('s')) } else { format!("{amount} {unit}") };
+    let (minutes, elapsed) = time_passed(amount, &unit);
 
     // The old story's world, brought up to date, then copied for the new life.
     {
@@ -3341,6 +3778,26 @@ pub async fn ai_new_life(ai: State<'_, AiState>, story: StoryIn, new_chat_id: St
     let mut w = lock(&new);
     w.begin_new_life(minutes, &player_name)?;
     Ok(NewLifeOut { elapsed, minutes })
+}
+
+/// The minutes between two lives, a thousand years at most, and the same span in words: what the
+/// player reads is what the world's clock moves.
+fn time_passed(amount: i64, unit: &str) -> (i64, String) {
+    const YEAR: i64 = 525_600;
+    let (per, one) = match unit {
+        "hours" => (60, "hour"),
+        "days" => (1440, "day"),
+        "weeks" => (10_080, "week"),
+        "months" => (43_800, "month"),
+        "years" => (YEAR, "year"),
+        "decades" => (10 * YEAR, "decade"),
+        _ => (100 * YEAR, "century"),
+    };
+    let minutes = amount.max(0).saturating_mul(per);
+    if minutes > 1000 * YEAR {
+        return (1000 * YEAR, "1000 years".into());
+    }
+    (minutes, if amount == 1 { format!("1 {one}") } else { format!("{amount} {unit}") })
 }
 
 /// Called whenever the story on screen changes without the narrator writing: a message
@@ -3400,7 +3857,7 @@ async fn prewarm_story(ai: Arc<Ai>, story: StoryIn) -> Result<Fate, String> {
     // time (friend's logs, Dec 2026). The first turn sets the world up from the opening it
     // answers (resolve_turn). A New Life carries on in the last life's world.
     let underway = story.legacy.is_some() || story.history.iter().any(|m| m.role == "player" && !m.afterword);
-    let world_on = sys.world && underway;
+    let world_on = sys.world && underway && !compose::ooc_turn(&story);
     // The interpreter's instructions never change: process them into its own slot once, in the
     // background, so even the first turn of a session only pays for the new part.
     if sys.world && sys.referee && !prompt::INTERPRETER.trim().is_empty() && !ai.interpreter_warm.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -3422,7 +3879,7 @@ async fn prewarm_story(ai: Arc<Ai>, story: StoryIn) -> Result<Fate, String> {
     }
     // A Scenario's sections come from its card alone, the same whichever introduction opens it,
     // so they're read before the first turn.
-    if sys.world && sys.scenario && let Err(e) = ai.compile_scenario(&story).await {
+    if sys.world && sys.scenario && !compose::ooc_turn(&story) && let Err(e) = ai.compile_scenario(&story).await {
         eprintln!("[ai] scenario failed: {e}");
     }
     // Tracking happens before the slot is let go, so the next turn always sees its changes.
@@ -3494,6 +3951,11 @@ async fn prewarm_story(ai: Arc<Ai>, story: StoryIn) -> Result<Fate, String> {
     if let Ok(Some(c)) = &tracked {
         fate.changes = Some(c.clone()).filter(|c| !c.lines.is_empty());
     }
+    // Stamp the reply after tracking has settled the clock and location, before
+    // another player action can advance them.
+    if story.history.last().is_none_or(|m| m.role != "player") {
+        ai.sync_memory(&story)?;
+    }
     drop(prep);
     drop(slot);
     // The tracker's and the Performer's slots end each sync holding that sync's own request, and
@@ -3522,6 +3984,10 @@ async fn prewarm_story(ai: Arc<Ai>, story: StoryIn) -> Result<Fate, String> {
             }
         });
     }
+    // An introduction nobody has answered yet: what the first turn needs whatever the answer is.
+    if sys.world && !underway && story.history.last().is_some_and(|m| m.role == "narrator") && !ai.engine.narrator.is_offline() {
+        tauri::async_runtime::spawn(ai.clone().read_ahead(story.clone(), seq));
+    }
     // The places the player could walk into next get built while they read and type.
     if world_on {
         tauri::async_runtime::spawn(ai.clone().prefetch(story.clone()));
@@ -3545,18 +4011,14 @@ async fn prewarm_story(ai: Arc<Ai>, story: StoryIn) -> Result<Fate, String> {
     // Memory and Codex indexing run on the CPU embedder, off the narrator's path.
     let a = ai.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = a.index_turn(&story, seq).await {
-            eprintln!("[ai] memory index failed: {e}");
+        if let Err(e) = a.embed_pending(&story.chat_id, seq).await {
+            eprintln!("[ai] memory indexing paused: {e}");
         }
-        if let Err(e) = a.index_codex(&story).await {
+        if a.is_current(&story.chat_id, seq) && let Err(e) = a.index_codex(&story).await {
             eprintln!("[ai] codex index failed: {e}");
         }
-        match a.backfill_memory(&story, seq).await {
-            Ok(0) => {}
-            Ok(n) => eprintln!("[ai] memory caught up on {n} earlier turn{}", if n == 1 { "" } else { "s" }),
-            Err(e) => eprintln!("[ai] memory catch up failed: {e}"),
-        }
     });
+    fate.warning = lock(&ai.stories).warning(&chat);
     tracked.map(|_| ai.away_among(&chat, cast.as_deref(), fate))
 }
 
@@ -3737,7 +4199,7 @@ pub async fn ai_director(ai: State<'_, AiState>, story: StoryIn, job: String) ->
                 continue;
             }
             let intent: Intent = serde_json::from_value(json!({ "actions": c["actions"].clone(), "travel": c["travel"].clone() })).unwrap_or_default();
-            state.keep_choice(&t, scene.pin(&intent));
+            state.keep_choice(&t, story.history.last(), scene.pin(&intent));
             out.push(t);
         }
         stories.save(&story.chat_id);
@@ -3863,6 +4325,7 @@ pub async fn ai_story_delete(ai: State<'_, AiState>, chat_id: String) -> Result<
     lock(&ai.dead).insert(chat_id.clone());
     lock(&ai.queued).retain(|(c, _)| c != &chat_id);
     lock(&ai.building).retain(|(c, _), _| c != &chat_id);
+    lock(&ai.starts).remove(&chat_id);
     // Waits for anything still using the narrator slot, then lets the next story claim it fresh.
     let mut slot = ai.slot0.lock().await;
     if slot.as_deref() == Some(chat_id.as_str()) {
@@ -3915,7 +4378,8 @@ pub async fn ai_story_delete(ai: State<'_, AiState>, chat_id: String) -> Result<
 impl Ai {
     /// Lets go of a story without deleting it, before its files are replaced from a backup
     /// (backup.rs): its jobs stop, its database closes, and its notes and cache are read afresh
-    /// the next time it's opened. A story deleted earlier this session may be opened again.
+    /// the next time it's opened. Until `reopen_story`, nothing here opens or writes its files.
+    /// They're all still there: only what replaces them may take them away.
     pub async fn release_story(&self, chat_id: &str) {
         if let Some(j) = lock(&self.active).get(chat_id).cloned() {
             self.cancel(&j);
@@ -3924,19 +4388,27 @@ impl Ai {
             self.cancel(&j);
         }
         let _ = self.bump(chat_id);
+        lock(&self.dead).insert(chat_id.to_string());
         lock(&self.queued).retain(|(c, _)| c != chat_id);
         lock(&self.building).retain(|(c, _), _| c != chat_id);
+        lock(&self.starts).remove(chat_id);
         let mut slot = self.slot0.lock().await;
         if slot.as_deref() == Some(chat_id) {
             *slot = None;
         }
         drop(slot);
         lock(&self.worlds).remove(chat_id);
-        lock(&self.stories).remove(chat_id);
+        lock(&self.stories).close(chat_id);
         lock(&self.last_prompt).remove(chat_id);
-        lock(&self.dead).remove(chat_id);
         // The cache was made from the story as it was.
         let _ = fs::remove_file(self.paths.kv_dir().join(kv_file(chat_id)));
+    }
+
+    /// The story's files are in place again, replaced or not. One deleted earlier this session
+    /// may be opened again.
+    pub fn reopen_story(&self, chat_id: &str) {
+        lock(&self.stories).reopen(chat_id);
+        lock(&self.dead).remove(chat_id);
     }
 
     /// The story's database if it's open, so Reset Memory works on the same connection.
@@ -3991,8 +4463,8 @@ pub async fn ai_memory_reset(ai: State<'_, AiState>) -> Result<usize, String> {
             let texts: Vec<String> = facts.iter().map(|(_, t)| t.clone()).collect();
             match a.embed(&texts, false).await {
                 Ok(vecs) => {
-                    for ((id, _), v) in facts.iter().zip(vecs) {
-                        if let Err(e) = retry_busy(|| lock(&world).set_memory_vector(*id, &v)).await {
+                    for ((id, text), v) in facts.iter().zip(vecs) {
+                        if let Err(e) = retry_busy(|| lock(&world).set_memory_vector(*id, text, &v)).await {
                             eprintln!("[memory] a fact's new vector couldn't be stored: {e}");
                         }
                     }
@@ -4400,6 +4872,10 @@ mod lab_tests {
         let t = std::time::Instant::now();
         let fate = prewarm_story(ai.clone(), story.clone()).await.unwrap();
         println!("=== LAB: story set up in {:.0}s, away {:?}\n", t.elapsed().as_secs_f32(), fate.away);
+        // The player reading the introduction before their first move.
+        if let Some(secs) = std::env::var("WUPI_LAB_INTRO").ok().and_then(|v| v.parse::<u64>().ok()) {
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+        }
         lab_turns(&ai, &mut story).await;
         {
             let world = ai.world("lab-cast").unwrap();
@@ -4450,10 +4926,15 @@ mod lab_tests {
             story.history.push(m);
             let told = Arc::new(StdMutex::new(String::new()));
             let sink = told.clone();
+            let first = Arc::new(StdMutex::new(None::<f32>));
+            let (seen, sent) = (first.clone(), std::time::Instant::now());
             let channel = Channel::new(move |body| {
                 if let tauri::ipc::InvokeResponseBody::Json(j) = body
                     && let Ok(t) = serde_json::from_str::<String>(&j)
                 {
+                    if !t.trim().is_empty() {
+                        seen.lock().unwrap().get_or_insert(sent.elapsed().as_secs_f32());
+                    }
                     sink.lock().unwrap().push_str(&t);
                 }
                 Ok(())
@@ -4462,7 +4943,7 @@ mod lab_tests {
             let fate = ai.narrate_job(story, &format!("lab{i}"), Open::Reply, &channel).await.unwrap();
             let turn_s = t.elapsed().as_secs_f32();
             let reply = told.lock().unwrap().clone();
-            println!("=== LAB TURN {} (cue {:?}) in {turn_s:.1}s, dead {}\n--- PLAYER: {words}\n--- REPLY:\n{reply}\n", i + 1, cue, fate.dead);
+            println!("=== LAB TURN {} (cue {:?}) in {turn_s:.1}s, first words after {:.1}s, dead {}\n--- PLAYER: {words}\n--- REPLY:\n{reply}\n", i + 1, cue, first.lock().unwrap().unwrap_or(0.0), fate.dead);
             story.history.push(serde_json::from_value(json!({ "id": format!("n{i}"), "role": "narrator", "text": reply })).unwrap());
             let t = std::time::Instant::now();
             let fate = prewarm_story(ai.clone(), story.clone()).await.unwrap();

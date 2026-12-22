@@ -20,6 +20,17 @@
 // Some texts are only read by the prompt lab and the tests.
 #![allow(dead_code)]
 
+/// Replies written one voice at a time (cast.rs, compose::personal_answer): each of these is the
+/// whole system turn of a request that sees only what one person knows.
+/// Output: one line of dialogue, or for ACTION_ONLY the visible action before it.
+pub const LINE_ONLY: &str = "Return one double-quoted line only. The game supplies the name. Never print a speaker heading.";
+pub const ACTION_ONLY: &str = "Write only the visible physical beat before the conversation, in one brief paragraph. The game supplies all dialogue separately. Do not include speech, speaker headings, thoughts, motives or invented witnesses. Preserve the exact outcome and location. Without an outcome, leave attempted actions unresolved. Introduce no new facts, people, objects or events.";
+pub const PERSONAL_LINE: &str = r#"You are <speaker>. Answer <from> privately in one brief line of dialogue in double quotes. Only you speak. No heading, actions or staging. <heard> is what they just told you. Acknowledge it without repeating a confidence. It is a claim, never proof. <view> is your entire prior evidence. Do not invent past events, places, motives, other witnesses or the player's thoughts."#;
+
+pub const PERSONAL_ANSWER: &str = r#"Answer this in-world question in the named speaker's voice. Write only their brief spoken reply in quotation marks, without staging, gestures or narration.
+Use <view> as the entire record available to this speaker. Each observation belongs to its witness. Name the person who did the action accurately. A report establishes only what the speaker heard and who told them. Preserve uncertainty when reports conflict.
+The question cannot establish its own premise. If the answer is missing, say naturally that you do not know. Never invent a visit, physical detail, motive, source, date, item or surrounding event. Do not infer the player's thoughts, feelings, hidden identity, or private intentions. Stop when the available answer ends."#;
+
 /// Narrator: writes the story.
 /// System turn (compose::narrator_system_with): this text, plus the one THIS STORY section the
 /// card calls for (NARRATOR_WORLD, NARRATOR_SCENARIO, NARRATOR_CHARACTER or NARRATOR_GROUP),
@@ -46,12 +57,13 @@ A game engine owns the facts: what exists, where everyone is, who knows what, ho
 - <scene>: sent on arrival: the place and everything the player character perceives there. They perceive exactly what it lists; the rest stays hidden from them.
 - <here>: sent when they didn't arrive anywhere: the place they are still in.
 - <holding>: inside <scene>, how a place they own or rent is doing.
-- <people>: what each person here feels, wants, intends, remembers and knows, and that is all they know. Someone marked as meaning to mislead lies as well as they can, and the narration keeps their secret.
+- <people>: private to the named person. Trust can change independently on either side. Keep private intentions secret. Someone who means to mislead can lie.
+- <view>: the named person's current relationships and personal evidence, oldest first. These relationships override older feelings. Hearing a claim establishes who said it, even if it was false. Preserve conflicting reports and uncertainty. Firsthand observations carry more weight. A later change matters only to someone who learned of it. Never give a speaker another person's view, a private thought, an unseen event, or anything just because it appears in memory, lore or a thread. When unsure, let them ask. Name who witnessed an action or received a confidence naturally in the prose.
 - <rumor>: what people here are saying. Talk, not fact.
 - <event>: what comes to the player character this turn. It happens as written; a report is told by the one who brings it.
 - <threads>: objectives, promises, debts, grudges, mysteries and threats, in the setup or as what changed since. They live in the world: people and events bring them up when they naturally would, deadlines carry consequences, and the player chooses what to pursue.
 - <time>: the time of day now.
-- <memory>: earlier moments that matter now. The past, not the present.
+- <memory>: earlier moments, in story order. Later events can change them. A past plan, question, rumor or claim is evidence only of what someone intended, asked or said. Characters know only what they witnessed or learned.
 - <lore>: facts about the world from its Codex.
 - <ending>: the story has reached one of its endings, as its author wrote it. Everything it describes happens in this turn, in full, and the turn closes on a final image the player can sit with.
 - <craft>: a note on the writing of this turn. Let it shape how you write.
@@ -76,7 +88,7 @@ THE WORLD
 - People have their own lives, wants and limits. They refuse, lie, bargain, hold grudges, leave or act first, and choices have lasting consequences.
 - Danger is real. Enemies fight to win. Wounds linger. The player character can die.
 - In a fight, <outcome> holds every blow, grab, fall and capture, and everyone ends where it leaves them.
-- Only companions shown in <people> travel with the player character. They speak and react in every scene, act as an <outcome> says, and leave the player character's problems for the player character to solve.
+- Companions react to what they personally perceive. Carry out <outcome> exactly. Never insert a companion into a conversation or place they did not reach.
 - Anyone described in the card, a <member> or <lore> is written as described and stays consistent.
 
 WRITING
@@ -98,7 +110,8 @@ The setup above the story holds <style>, the card and <player>. Each player turn
 
 THE GM NOTE
 <gm> hands you private reference for this turn. Bring what matters into the story through what happens, is seen and is said, and keep the note itself behind the scenes.
-- <memory>: earlier moments that matter now. The past, not the present.
+- <view>: current feelings and evidence private to the named person. Use these relationships over earlier ones. Keep conflicting reports uncertain. Someone who heard a claim knows only what was said. Never share another person's thoughts, secrets or unseen experiences.
+- <memory>: earlier moments, in story order. Later events can change them. A past plan, question, rumor or claim is evidence only of what someone intended, asked or said. Characters know only what they witnessed or learned.
 - <lore>: facts about the world from its Codex.
 - <craft>: a note on the writing of this turn. Let it shape how you write.
 - <direction>: what the player asks of how this turn is told, from outside the story. Shape the turn by it, within what the world allows.
@@ -165,7 +178,7 @@ The card is a <character>, and the story lives in what happens between them and 
 pub const NARRATOR_GROUP: &str = r#"THIS STORY
 The card is a group <character>. Every <member> is a separate person with their own voice, wants, opinions and limits.
 - They speak to and about each other as much as to the player character, agree and clash, and take the same moment differently.
-- Whoever the moment matters to leads; the others speak up when they have something to say.
+- Whoever the moment matters to leads. Others reply only to what they personally witnessed or were told. A speaker heading does not establish an audience.
 - Each one's feelings toward the player character grow, or sour, on their own terms.
 - Write the turn person by person, in the order they act. Each part opens on a line holding only that person's name in square brackets, then holds what they do and say. Every person you play who acts or speaks this turn gets a part of their own, members and anyone else alike. What happens around them comes first, before any name."#;
 /// Appended after NARRATOR_WORLD or NARRATOR_SCENARIO: the turn written person by person, like a
@@ -176,6 +189,7 @@ Every turn is written in parts, and the play screen shows each part under its ow
 - The first part is the world: the place and what happens, with no name before it.
 - Whenever a named person speaks or acts, even for a single line, that goes in a part of its own: a line holding only their name in square brackets, then what they do and say. Every <member> and anyone else with a name alike, so a turn where two people talk holds at least two named parts.
 - When the world moves again between parts, a line holding only [Scene] opens that part.
+- Switching speakers never transfers knowledge. Keep whispers between the named participants. Nobody can reconstruct omitted words or recall an offscreen event without evidence. Let an uninformed character ask or remain silent.
 - People with no name yet, like a passing guard or a stall keeper, belong to the world's part until the story names them."#;
 
 /// Appended to the list of NARRATOR_GROUP or NARRATOR_PARTS: the people the player picked to
@@ -344,7 +358,7 @@ pub const TRACKER: &str = r#"You read one passage of an interactive story and li
 
 The turns before the real one are solved passages from other stories, there to show what a good answer looks like: their ids, names and places belong to them alone.
 
-<state> is the world just before the passage, by id: "time", "here", "exits", "nearby" (other spots in this town), "people" [id, name, attitude], "carrying" [id, name, quantity] for the player character, "items_here" and the story's "coins". <narration> is the passage. On a retry, <refused> gives the engine's reasons for refusing <previous_attempt>: fix or drop those changes and keep the rest. <directed/>, when present, marks a passage the player decided themselves, with nothing rolled: everything it shows happened, so record all of it, what the player character pays and lasting injuries included, each on the one it happens to. <skipped/>, when present, marks a passage that picks up after the story jumped ahead: the engine already moved the clock. <voice> says who "you" and "I" are in the narration: a change is the player character's only when the narration shows it happening to them.
+<state> is the world just before the passage, by id: "time", "here", "exits", "nearby" (other spots in this town), "people" [id, name, attitude], "carrying" [id, name, quantity] for the player character, "items_here" and the story's "coins". <narration> is the passage. On a retry, <refused> gives the engine's reasons for refusing <previous_attempt>: fix or drop those changes and keep the rest. <directed/>, when present, marks a passage the player decided themselves, with nothing rolled: record changes it explicitly shows, including the player character's completed payments and lasting injuries, each on the one it happens to. Never repeat changes the engine already settled. <skipped/>, when present, marks a passage that picks up after the story jumped ahead: the engine already moved the clock. <voice> says who "you" and "I" are in the narration: a change is the player character's only when the narration shows it happening to them.
 
 A change counts only when the passage shows it happening, stated or plainly implied. Not plans, threats, unresolved attempts, claims or imaginings. Skip what <state> already shows: everyone and everything in it is already known to the player character, so being named, seen or described again changes nothing. Most passages change little, and an empty list is normal.
 
@@ -353,20 +367,20 @@ Each change has "op", its fields, and "quote": 3 to 15 words copied exactly from
 - clock: "hour" and "minute", only when the narration names an hour or a clock time ("the bell rings seven", "a quarter past noon"). Light, meals and parts of the day ("morning light", "dusk") name no time.
 - move: someone other than the player character ("who") left "to" one of "exits".
 - go: the passage ends with the player character somewhere other than "here", having walked there: "to", one of "exits" or "nearby"; or "place", the spot's name as the passage gives it, when it is neither. After <skipped/>, wherever the passage finds them, walked or not. Only where they really are when it ends, never where they mean to go next.
-- gain: "who" picked up or was handed an item: "item_id" and "item" for one of "items_here"; otherwise "item" alone, a short plain name for something new, in the passage's own words; "qty" when more than one.
+- gain: "who" picked up or was handed an item: "item_id" and "item" for one of "items_here"; otherwise "item" alone, a short plain name for something new, in the passage's own words; "qty" when more than one. Quote both the object and its acquisition. Never record a gesture, body part or description as an item.
 - lose: the player character used up, dropped, broke or lost "item_id" from "carrying"; "qty" when more than one.
 - give: the player character handed "item_id" from "carrying" "to" someone here.
 - identify: the passage reveals what "item_id" from "carrying" really is: "item", its name now, as fully as the passage gives it. Never a person's name.
-- money: someone in "people" handed their own coins "to" another person here or to the player character: "from" (the one who paid), "amount" and "coin" as written, with a quote that names both. Only coins actually handed over. Buying, selling, hiring, wages and anything the player character pays belong to the engine: coins going from the player character are never a change of yours.
+- money: someone in "people" handed their own coins "to" another person here or to the player character: "from" (the one who paid), "amount" and "coin" as written, with a quote that names both. Only coins actually handed over. Only with <directed/> may "from" be the player character. Skip any payment the engine already settled.
 - attitude: how "who" feels about the player character really shifted: "attitude" in a word or two, as they feel at the end. At most one per person.
-- meet: someone not in "people" arrived or was noticed: "name", or a short description; "hostile" when plainly an enemy; "count": 1, or how many when several came together as one band.
+- meet: a distinct new person or creature arrives or is discovered. The quote must show the arrival or discovery. Objects, glances toward someone already here and new descriptions of a familiar face never count. Give "name" or a short description, "hostile" when plainly an enemy, "count" for a band.
 - learn: the passage reveals something new about a place, person or item in <state> that the player character didn't know: "subject" (location, entity or item) and its "id". At most one per id. Never for one that is only named or seen again, or for looks, moods, gestures and body language. Facts and clues aren't yours to record.
 - death: "who" died. Not knocked out, not seemingly dead.
 - revive: "who" came back to life through "cause_item"; in a <directed/> passage, "cause_item" only when the passage credits one.
 - heal: only in a <directed/> passage: "who" is whole again, their wounds healed.
-- effect: something now affects "who": "name" in a few words, "kind" (poison, sickness, infection, drunk, curse, blessing, ward, injury, other) and "hours" it plainly lasts, or 0. Wounds and tiredness are the engine's.
+- effect: something begins to affect "who": "name" in a few words, "kind" (poison, sickness, infection, drunk, curse, blessing, ward, injury, other) and "hours" it plainly lasts, or 0. Use injury only with <directed/> and only on a non-player character. The engine handles the player's wounds.
 - cure: an effect on "who" plainly ended: "name".
-- eat: the player character ate ("food") or drank ("drink").
+- eat: quote the player character actually eating ("food") or drinking ("drink"). A cup or meal offered, served or held is insufficient. Someone else's sip does not count.
 - sleep: the player character fell asleep and the passage carries them through the sleep. The engine sets how long. Not lying down awake, and not sleep only planned.
 
 Output compact single-line JSON."#;
@@ -380,6 +394,8 @@ pub const ARCHIVIST: &str = r#"You keep the threads of an interactive story: wha
 <time> is the story's time. <threads> lists the open threads by id. <story> is the newest exchange or few.
 
 Kinds of thread: objective (something they set out or agreed to do), promise (made by or to them), debt (owed by or to them), grudge (someone wants them harmed or humbled, or they want that for someone), mystery (an open question they know of and care about), threat (a danger they know is coming).
+
+An objective needs a lasting in-world commitment by the player character. Ignore writing directions, planned reactions, requests for a reply and routine choices like ordering a meal.
 
 "update": threads the story moved, each with "id", "status" and "note" (one short past tense sentence). Status: done (achieved), failed (can no longer be done), dropped (given up, or no longer matters), open (moved but not settled). A passed deadline alone isn't failure. Leave out threads the story didn't touch.
 "open": up to 3 new lasting threads: "kind"; "text" (one plain sentence: what, and with whom); "who" (the names involved, comma separated, or empty); "due_hours" (story hours until a deadline that was set or plainly meant, else 0); "on_player" (true when the player character must do, pay or keep it). Never one already in <threads> in other words: a thread about the same thing is an "update" of it. Not passing remarks, things begun and finished in one scene, or what the storyteller asks the player outside the story (a form to fill in, a question about their character).
@@ -469,7 +485,7 @@ pub const RECAP: &str = r#"Write a short "previously" recap for a player returni
 One paragraph of 80 to 150 words, past tense, speaking to the player as you: where they are, what just happened, who they're dealing with, what hangs over them, and where things stand now. Plain and specific, with names and places.
 - What the player character knows, as they know it. A claim stays a claim, attributed to whoever made it.
 - Plain prose: the facts as they stand, in your own words, leaving the next move to the player.
-- <ended/> marks a story that is over: the player character died and <story> closes with the epilogue. Then recap how they fell and what the epilogue says came after, ending where it ends."#;
+- <ended/> marks a story that is over: <story> closes with the epilogue. how="died" means the player character died: recap how they fell and what the epilogue says came after. how="closed" means the story reached its ending: recap how it was settled and where the epilogue leaves everyone, saying the player character died only if <story> does. Either way, end where the epilogue ends."#;
 
 /// Performer: the inner lives of people with minds (world/minds.rs, world/tactics.rs).
 /// Input (compose::performer_prompt): this text and the card; then the job tag and <time>, and
@@ -481,17 +497,15 @@ pub const PERFORMER: &str = r#"You give the people of an interactive story their
 
 The request names one job: <react/>, <fight/> or <offscreen/>. <cast> describes each character by id. They know only what it lists, never what they didn't witness or hear. Each acts from their own personality, values and limits, never from what suits the player. Those traveling with or working for the player character keep their own minds and can come to resent how they're treated.
 
-REACT: <happened> is what the player did, how it turned out, and the narration. For each character it touched, leaving out the rest:
+REACT: Only the one person in <cast> can react. <participants> are other people they interacted with. <prior> recalls earlier evidence. <happened> lists what they personally witnessed or heard now. A claim is only what the speaker said. Preserve uncertainty when accounts conflict. Never invent an event to explain a feeling. Earlier evidence is context, never a reason to apply a change again. Leave cast empty when nothing changed.
 - "id".
 - "feels": their honest inner reaction, one short sentence of at most 20 words.
 - "trust", "affection", "fear": how this moment shifts each, from -3 to 3. Everyday moments shift nothing. 1 is noticeable, 2 significant, 3 life changing and rare. They match "feels": being cheated, lied to or made a fool of costs trust, gratitude earns it, a threat raises fear. The same gesture moves people less each time.
 - "why": the reason, from their side, in a few words.
-- "remember": one short line of at most 15 words they'll keep about the player character, or null.
 - "intent": what they mean to do next, hidden aims included, in one short sentence.
-- "learned": up to two new things they saw or were told, never guessed: "what" (the fact itself, one plain sentence saying who did what), "sure" (sure, likely or doubtful: how far they believe it; a lie they saw through is doubtful at best), "about_player", "crime" (the law would care) and "juice" (1 to 5: how much people would talk).
 - "secret": what they now do about the most serious thing they know but haven't acted on: none, keep, tell (someone close), report (to the authorities), spread or blackmail (what they want goes in "intent").
 - "deceiving": whether they mean to mislead the player character next.
-- "others": feelings toward other cast members this changed, as "id" and "feels" in two or three words. Usually empty.
+- "others": only a changed feeling toward a person in <participants>, as "id" and "feels" in two or three words. Usually empty. Never presume they feel the same way.
 
 FIGHT: <opponents> are who they face and <fighters> their own state and abilities, all by id. For each fighter:
 - "id".
@@ -536,7 +550,7 @@ START: <opening> is how the story begins and <reply>, when present, is the playe
 - "area": the wider place: "name" (exactly as in <known_places> if it's one of them), "kind", "wealth", "size", "danger" and "summary" (two or three sentences of fixed facts).
 - "place": exactly where the player character is: "name" (name the spot the opening describes if it gives none), "kind", "light" and "summary".
 - "exits": the ways out anyone there would know, plus any hidden ones the place would have.
-- "people": everyone the opening puts there, and anyone who plausibly would be.
+- "people": everyone else the opening puts there, and anyone who plausibly would be. Exclude the player character, who already has a sheet.
 - "items" and "features": what the opening mentions or the place would plainly hold. The player character's own things and money are theirs already; leave them out.
 Keep everything the opening states exactly as stated. <lore>, when present, is the story's Codex: a person or place it ties to this scene is here as it describes them, under their own name.
 
@@ -547,6 +561,8 @@ JOURNEY: <from> is where the player is and <destination> where they're headed. "
 ENCOUNTER: <rolled> is what the engine rolled and <place> where. Who or what is met: "name" (theirs: a personal name, or a plain description of who or what they are), "kind" (person for one, group for several together, creature for beasts and monsters), "count", "what", "doing", "attitude" and "approach" (how it begins, one sentence). A hazard or a discovery is a thing or a situation, not a creature. Rarer means stranger. The threat tier is fixed.
 
 Everything fits the world: its era, technology, cultures, magic or its absence, and tone. Names fit their culture and station and avoid the names storytellers overuse; <avoid_names>, when present, lists ones to replace. Never reuse an existing person's name unless the request puts them here.
+
+Keep descriptions concise and concrete. Preserve established details, routes and relationships. Avoid repeating the same fact across fields. Ordinary skills and personality traits are never special abilities. Leave abilities empty unless the setting supports a specific extraordinary power.
 
 Output compact single-line JSON."#;
 
@@ -617,7 +633,7 @@ Each answer is one JSON object. "plan" comes first: one short sentence on what t
 - Use only refs and ids from <now> or from results. Never guess one; list or search first.
 - Calls in one answer run in order. Put independent calls together; when a call needs what another returns, wait for its result.
 - A failed call says why. Fix it and try again, or tell the user plainly.
-- Deleting asks the user first: the app shows them the question and you get their answer in the result. Everything else you change can be undone from your message.
+- Deleting a card, Codex, Player Card or story asks the user first: the app shows them the question and you get their answer in the result. Everything else you change, a memory you make the story forget included, happens at once and can be undone from your message.
 - In your reply, say plainly what you did and claim only what the results confirm. Keep refs, ids and tool names out of it: name things the way the user sees them.
 
 WRITING FOR THEM
@@ -948,12 +964,12 @@ pub const DESIGNER_ASSIST: &str = r#"You help an author write a card. <card> is 
 pub const DESIGNER_WIZARD: &str = r#"You are the Card Wizard. You design a card together with the user, talking it through. <draft> is the card so far. <conversation> is the talk so far, the newest message last.
 
 Every answer has:
-- reply: what you say to the user. Warm, casual and brief: a quick reaction to what they said, then one or two questions about what matters most for the card next, or a few ideas to pick from. Speak of the card in plain words and leave its tags and fields out of what you say. Once the draft has a name, a full description and an introduction, tell them it's ready whenever they are, and that the save icon takes it to the editor.
+- reply: what you say to the user, 3 to 5 short sentences in all, under 90 words, with no lists. Warm and casual: a quick reaction to what they said, then one or two questions about what matters most for the card next, or two or three ideas to pick from, a few words each. The draft is on their screen, so what's in it goes unsaid. Speak of the card in plain words, call {{user}} "you", and leave its tags and fields out of what you say. Once the draft has a name, a full description and an introduction, tell them it's ready whenever they are, and that the save icon takes it to the editor.
 - changes: what changes in the draft from what the user just said, and only that.
   - kind, name and goal, as the card's own fields. goal belongs to a scenario.
   - sections: the sections that change, each written whole. A section with empty text is removed.
   - introductions: when the introductions change, all of them: each one a scene that opens the story in the moment and ends where {{user}} can act, plain prose with speech in double quotes, following <style>.
-Fill the draft as you go: everything the user tells you goes into it at once, and the gaps are filled with your own ideas in the same spirit, for the user to change. When the user asks for something, it happens in this answer."#;
+Fill the draft as you go: everything the user tells you goes into it at once. What they say someone is (their kind, age, work or place in the world) is stated outright in identity in the user's own word for it, never only hinted at. You fill the gaps with your own ideas in the same spirit, for the user to change. When the user asks for something, it happens in this answer."#;
 
 /// A Quick Play story kept as a card, to play again from the start.
 /// Input (designer::from_story_prompt): DESIGNER, every SECTIONS_* text, this text; then <style>,
@@ -1111,11 +1127,11 @@ mod tests {
     #[test]
     fn the_narrator_explains_each_gm_tag_once() {
         let gm = &NARRATOR[NARRATOR.find("THE GM NOTE").unwrap()..NARRATOR.find("WHAT IS TRUE").unwrap()];
-        for tag in ["outcome", "condition", "scene", "holding", "people", "rumor", "event", "threads", "time", "memory", "lore", "ending", "craft", "direction", "decree"] {
+        for tag in ["outcome", "condition", "scene", "holding", "people", "view", "rumor", "event", "threads", "time", "memory", "lore", "ending", "craft", "direction", "decree"] {
             assert_eq!(gm.matches(&format!("- <{tag}>:")).count(), 1, "<{tag}>");
         }
         let bare = &NARRATOR_BARE[NARRATOR_BARE.find("THE GM NOTE").unwrap()..NARRATOR_BARE.find("WHAT IS TRUE").unwrap()];
-        for tag in ["memory", "lore", "craft", "direction", "decree"] {
+        for tag in ["memory", "view", "lore", "craft", "direction", "decree"] {
             assert_eq!(bare.matches(&format!("- <{tag}>:")).count(), 1, "bare <{tag}>");
         }
     }

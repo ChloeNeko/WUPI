@@ -11,6 +11,7 @@
 //!     Codex\     a file per Codex
 //!     Player\    a file per Player Card
 //!     Saves\     a folder per story: its chat, its world and the engine's notes
+//!     Restore\   only while a backup is being brought back (backup.rs)
 //!     Settings\  preferences.json, setup.json, api.json
 //!   Engine\    llama.cpp, a folder per build (cuda, vulkan, cpu)
 //!   Logs\      one log per session
@@ -64,6 +65,28 @@ pub fn backups() -> PathBuf {
 /// The app's browser profile. Only a cache: the library is kept in Data's own folders.
 pub fn webview() -> PathBuf {
     webview_in(&data())
+}
+
+/// Writes a file whole or not at all, and on the disk for good before it takes the old one's
+/// place: Windows can put the rename down before the words, and a power cut between the two
+/// leaves a file of the right size with nothing in it.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(d) = path.parent() {
+        fs::create_dir_all(d)?;
+    }
+    let tmp = path.with_extension("tmp");
+    let written = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// A path as it's written down: inside the WUPI folder, relative to it, so the whole folder can

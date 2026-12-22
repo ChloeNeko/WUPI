@@ -77,6 +77,12 @@ impl Server {
         Server { name, port: 0, state: rx, child: Arc::new(Mutex::new(None)), stopping: Arc::new(AtomicBool::new(true)), relaunches: Arc::new(AtomicU64::new(0)), offline: true, _state: Some(Arc::new(tx)) }
     }
 
+    /// A llama-server someone else started on this port, for the live tests.
+    #[cfg(test)]
+    pub fn at(port: u16) -> Server {
+        Server { name: "test", port, offline: false, ..Self::offline("test") }
+    }
+
     /// Whether this is the stand in for a local server that isn't running (Online Only).
     pub fn is_offline(&self) -> bool {
         self.offline
@@ -611,6 +617,7 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result
                     eprintln!("[ai] {name} crashed ({why}), trying again in 60s");
                     tokio::time::sleep(Duration::from_secs(60)).await;
                     if stopping.load(Ordering::SeqCst) {
+                        let _ = tx.send(State::Failed(format!("{name} stopped")));
                         return;
                     }
                     let _ = tx.send(State::Starting);
@@ -620,6 +627,12 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result
                     let _ = tx.send(State::Starting);
                     // Backs off: crashes like this tend to come in bursts while the GPU is busy.
                     tokio::time::sleep(Duration::from_secs([3, 10, 25][(restarts - 1) as usize])).await;
+                    // Stopped while waiting (WUPI closed, or another model was picked): starting
+                    // it now would leave a server nobody uses holding the GPU.
+                    if stopping.load(Ordering::SeqCst) {
+                        let _ = tx.send(State::Failed(format!("{name} stopped")));
+                        return;
+                    }
                 }
                 // Died before it ever answered: multi-token prediction goes first (a model with
                 // no MTP head can't load with it), then the MoE cache (a GPU that can't hold it),
@@ -636,6 +649,11 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result
                     Ok(c) => {
                         if let Ok(mut slot) = child.lock() {
                             *slot = Some(c);
+                            // Stopped while it was starting: `kill` found nothing to end.
+                            if stopping.load(Ordering::SeqCst) && let Some(mut c) = slot.take() {
+                                let _ = c.kill();
+                                let _ = c.wait();
+                            }
                         }
                         launched = std::time::Instant::now();
                         relaunches.fetch_add(1, Ordering::SeqCst);

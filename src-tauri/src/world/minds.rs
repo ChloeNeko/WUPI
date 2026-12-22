@@ -39,6 +39,8 @@ const MEMORIES_NOTED: usize = 3;
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Reaction {
     pub id: i64,
+    #[serde(skip)]
+    pub peer_only: bool,
     #[serde(default)]
     pub feels: String,
     #[serde(default)]
@@ -53,11 +55,7 @@ pub struct Reaction {
     #[allow(dead_code)]
     pub why: String,
     #[serde(default)]
-    pub remember: Option<String>,
-    #[serde(default)]
     pub intent: String,
-    #[serde(default)]
-    pub learned: Vec<Learned>,
     #[serde(default)]
     pub secret: String,
     #[serde(default)]
@@ -66,20 +64,6 @@ pub struct Reaction {
     pub others: Vec<Toward>,
 }
 
-/// Something a character now believes from what they heard or saw.
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct Learned {
-    #[serde(default)]
-    pub what: String,
-    #[serde(default)]
-    pub sure: String,
-    #[serde(default)]
-    pub about_player: bool,
-    #[serde(default)]
-    pub crime: bool,
-    #[serde(default)]
-    pub juice: i32,
-}
 
 /// How a character now feels about another character in the cast.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -107,13 +91,6 @@ pub struct Offscreen {
 
 const SECRET: [&str; 6] = ["none", "keep", "tell", "report", "spread", "blackmail"];
 
-fn confidence(sure: &str) -> i32 {
-    match sure {
-        "sure" => 90,
-        "likely" => 65,
-        _ => 35,
-    }
-}
 
 /// Trims, drops dashes the house style bans, and cuts to `max` characters. Text that reaches
 /// `max` was cut off there (the schema's maxLength stops a long sentence mid-word: Qwen 4 writes
@@ -362,22 +339,32 @@ pub fn react_schema(ids: &[i64]) -> Value {
         "type": "object",
         "properties": {
             "id": ids_schema(ids), "feels": s(200), "trust": shift(), "affection": shift(), "fear": shift(),
-            "why": s(100), "remember": { "anyOf": [s(160), { "type": "null" }] }, "intent": s(160),
-            "learned": { "type": "array", "maxItems": 2, "items": {
-                "type": "object",
-                // Long enough to be a fact, not just a name.
-                "properties": { "what": { "type": "string", "minLength": 16, "maxLength": 160 }, "sure": { "enum": ["sure", "likely", "doubtful"] }, "about_player": { "type": "boolean" }, "crime": { "type": "boolean" }, "juice": { "type": "integer", "minimum": 1, "maximum": 5 } },
-                "required": ["what", "sure", "about_player", "crime", "juice"]
-            } },
+            "why": s(100), "intent": s(160),
             "secret": { "enum": SECRET },
             "deceiving": { "type": "boolean" },
             "others": { "type": "array", "maxItems": ids.len().saturating_sub(1), "items": {
                 "type": "object", "properties": { "id": ids_schema(ids), "feels": s(60) }, "required": ["id", "feels"]
             } }
         },
-        "required": ["id", "feels", "trust", "affection", "fear", "why", "remember", "intent", "learned", "secret", "deceiving", "others"]
+        "required": ["id", "feels", "trust", "affection", "fear", "why", "intent", "secret", "deceiving", "others"]
     });
     json!({ "type": "object", "properties": { "cast": { "type": "array", "maxItems": ids.len(), "items": item } }, "required": ["cast"] })
+}
+
+/// One character decides. Other named participants may be the target of a
+/// relationship change, never a second mind the model can write.
+pub fn personal_schema(id: i64, peers: &[i64]) -> Value {
+    let mut ids = vec![id];
+    ids.extend(peers);
+    let mut schema = react_schema(&ids);
+    let cast = &mut schema["properties"]["cast"];
+    cast["maxItems"] = json!(1);
+    let props = &mut cast["items"]["properties"];
+    props["id"] = ids_schema(&[id]);
+    if !peers.is_empty() {
+        props["others"]["items"]["properties"]["id"] = ids_schema(peers);
+    }
+    schema
 }
 
 /// The Performer's <offscreen> answer, with ids and places limited to what it was shown.
@@ -436,8 +423,8 @@ impl World {
     }
 
     fn memories_of(&self, id: i64, n: usize) -> Result<Vec<String>> {
-        let mut stmt = self.db.prepare("SELECT text FROM npc_memories WHERE entity_id = ?1 ORDER BY id DESC LIMIT ?2").map_err(err)?;
-        let rows = stmt.query_map(params![id, n as i64], |r| r.get::<_, String>(0)).map_err(err)?;
+        let mut stmt = self.db.prepare_cached("SELECT text FROM npc_memories WHERE entity_id = ?1 AND text NOT LIKE 'Heard % say (question):%' ORDER BY id DESC LIMIT ?2").map_err(err)?;
+        let rows = stmt.query_map(params![id, n as i64], |r| Ok(super::perceptions::excerpt(&r.get::<_, String>(0)?))).map_err(err)?;
         let mut v: Vec<String> = rows.collect::<std::result::Result<_, _>>().map_err(err)?;
         v.reverse();
         Ok(v)
@@ -604,7 +591,7 @@ impl World {
     pub fn minded_at(&self, loc: i64) -> Result<Vec<(i64, String)>> {
         let mut stmt = self
             .db
-            .prepare("SELECT e.id, e.name FROM entities e JOIN npc_minds m ON m.entity_id = e.id WHERE e.location_id = ?1 AND e.alive = 1 AND e.kind = 'npc' AND m.personality <> '' ORDER BY e.id")
+            .prepare_cached("SELECT e.id, e.name FROM entities e JOIN npc_minds m ON m.entity_id = e.id WHERE e.location_id = ?1 AND e.alive = 1 AND e.health > 5 AND e.kind = 'npc' AND m.personality <> '' ORDER BY e.id")
             .map_err(err)?;
         let rows = stmt.query_map(params![loc], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(err)
@@ -648,6 +635,22 @@ impl World {
         }
         out += "</cast>";
         Ok(out)
+    }
+
+    pub(crate) fn commit_reactions(&self, jobs: &[(Reaction, Vec<i64>)], marker: &str, variant: &str) -> Result<usize> {
+        let tx = self.tx()?;
+        if self.meta(marker)?.as_deref() == Some(variant) {
+            return Ok(0);
+        }
+        let mut n = 0;
+        for (r, peers) in jobs {
+            let mut allowed = vec![r.id];
+            allowed.extend(peers);
+            n += self.apply_reactions(std::slice::from_ref(r), &allowed)?;
+        }
+        self.set_meta(marker, variant)?;
+        tx.commit().map_err(err)?;
+        Ok(n)
     }
 
     /// Applies the Performer's reactions, capped (see the module notes). Ids it wasn't shown
@@ -697,19 +700,11 @@ impl World {
                         if intent.is_empty() { m.intent } else { intent },
                         attitude_word(t, a, f, hostile),
                         now,
-                        r.deceiving
+                        if r.peer_only { m.deceiving } else { r.deceiving }
                     ],
                 )
                 .map_err(err)?;
-            if let Some(mem) = r.remember.as_deref().map(|x| tidy(x, 160)).filter(|x| !x.is_empty()) {
-                self.db.execute("INSERT INTO npc_memories (entity_id, at, text) VALUES (?1, ?2, ?3)", params![r.id, now, mem]).map_err(err)?;
-            }
-            for l in r.learned.iter().take(2) {
-                let what = tidy(&l.what, 160);
-                if !what.is_empty() {
-                    self.learn_claim(r.id, &what, confidence(&l.sure), if l.about_player { player } else { None }, l.crime, l.juice.clamp(1, 5))?;
-                }
-            }
+            // Only attributed dialogue and observed events enter long-term evidence.
             if let Some(p) = player {
                 self.act_on_secret(r.id, p, &r.secret)?;
             }
@@ -750,6 +745,10 @@ impl World {
                 line.push('.');
             }
         }
+        let relationships = self.relations_of(id)?;
+        if !relationships.is_empty() {
+            line += &format!(" Relationships: {}.", relationships.join("; "));
+        }
         let knows = self.knows_lines(id, player_id, 3)?;
         line += &format!(" Knows about {player}: {}.", if knows.is_empty() { "only their own dealings with them".to_string() } else { knows.join("; ") });
         if m.deceiving {
@@ -761,6 +760,90 @@ impl World {
         Ok(Some(line))
     }
 
+    /// One listener's evidence. The caller supplies only words delivered to that
+    /// listener. Never use unfiltered recent memories to fill a gap in a question.
+    pub(super) fn speaker_view(&self, person:(i64,&str), player:&str, query:&str, turn:&str, question:bool, recent:bool) -> Result<String> {
+        let (id,name)=person;
+        let Some(m) = self.mind(id)? else { return Ok(String::new()) };
+        let rel = self.relations_of(id)?.join("; ");
+        let mut line = format!("{} toward {player}: {}, {}, {}.",name,trust_word(m.trust),affection_word(m.affection),fear_word(m.fear));
+        if !rel.is_empty(){line+=&format!(" Other relationships: {}.",rel.trim_end_matches('.'))}
+        let mut evidence=self.earlier_evidence(id,name,query,turn,"")?;
+        if question {
+            let reports_only = !evidence.is_empty() && evidence.iter().all(|s| s.contains(" — Heard ") || s.contains(" — Told (claim):"));
+            let player_reports = evidence.iter().filter(|s| s.contains(&format!(" — Heard {player} say (claim):"))).count();
+            let rule = if evidence.is_empty() {
+                format!("{name} has no recorded answer. Leave them uncertain unless this scene directly showed them the answer.")
+            } else if reports_only {
+                let source = if player_reports == evidence.len() {
+                    format!("{player}, the person asking, is the sole source. In the first line of dialogue have {name} explicitly remind {player} that {player} told them this.")
+                } else {
+                    "Attribute each report to its recorded speaker when known.".to_string()
+                };
+                format!("{name} has only secondhand reports here. {source} No personal sighting, visit or physical contact is established.")
+            } else if evidence.iter().any(|e| ["sees", "saw", "watches", "watched", "witnesses", "witnessed"].iter()
+                .any(|v| e.contains(&format!(" — Witnessed: {name} {v} {player} ")))) {
+                format!("{player} performed the witnessed action. {name} only watched. In dialogue {name} addresses {player} as you. Have {name} say they saw {player} do it, then distinguish any later claims. Leave disagreements unresolved. Give at most one short statement per relevant record. Stop the account at the last record. Nothing else about the past is known, including surrounding objects, circumstances and what happened afterward.")
+            } else {
+                format!("Have {name} distinguish what they witnessed from what they were told. If accounts differ, acknowledge that uncertainty.")
+            };
+            evidence.push(format!("{rule} Answer briefly in dialogue. Keep past details strictly to these records. Remain in the current scene. A remembered place is never a change of scene."));
+        } else if evidence.is_empty() && recent {
+            evidence=self.memories_of(id,2)?;
+            if let Some(pid)=self.player()? {evidence.extend(self.knows_lines(id,pid,1)?);}
+        }
+        let text = format!("{line}\n{}",evidence.join("\n")).replace('<',"‹").replace('>',"›");
+        let row = format!("<view id=\"{id}\">\n{text}\n</view>\n");
+        Ok(row)
+    }
+
+    /// The shared scene gets demeanor, never the personal testimony, goals,
+    /// relationship notes or inner monologues used by isolated requests.
+    pub(crate) fn public_cast(&self)->Result<String> {
+        let Some(pid)=self.player()? else {return Ok(String::new())};
+        let Some(loc)=self.entity_location(pid)? else {return Ok(String::new())};
+        let disguised=self.disguise()?.is_some();
+        let mut out=String::from("<view>Only named witnesses know an observation. Treat private exchanges as inaudible. Do not supply missing dialogue, motives or past events. If nobody has evidence, leave the answer open.\n");
+        for (id,name) in self.minded_at(loc)?.into_iter().take(12) {
+            if self.knowledge("entity",id)?.is_none_or(|k| k==SENSED) {continue}
+            let Some(m)=self.mind(id)? else {continue};
+            let name=super::perceptions::excerpt(&name);
+            if disguised {out+=&format!("{name} is here.\n");}
+            else {out+=&format!("{name} toward the player: {}, {}, {}.\n",trust_word(m.trust),affection_word(m.affection),fear_word(m.fear));}
+        }
+        out+="</view>";
+        Ok(out)
+    }
+
+    /// Re-anchor active speakers after a window cut or a long absence. A shared
+    /// narrator may know the whole story, but each row belongs to one person.
+    pub(crate) fn viewpoints(&self, player: &str, query: &str, cues: &[String], turn: &str) -> Result<String> {
+        let Some(pid) = self.player()? else {return Ok(String::new())};
+        let Some(loc) = self.entity_location(pid)? else {return Ok(String::new())};
+        let mut people = self.minded_at(loc)?;
+        let listener = self.focus_listener(query, cues)?;
+        if listener.is_none() && super::speech::dialogue_question(query) {
+            return Ok("<view>No single listener is established. Keep private knowledge out of the reply. If the question needs a specific witness, clarify who is being asked.</view>\n".into());
+        }
+        if let Some(listener) = listener {
+            people.retain(|(id,_)| *id == listener);
+        }
+        let focus = |name: &str| mentioned(query,name) || cues.iter().any(|c| mentioned(c,name));
+        people.sort_by_key(|(_,name)| !focus(name));
+        let mut block = String::new();
+        let mut count = 0;
+        for (id,name) in people {
+            if self.knowledge("entity",id)?.is_none_or(|k| k==SENSED) {continue}
+            let question = listener.is_some() && (query.contains('?') || query.to_lowercase().starts_with("i ask "));
+            let row = self.speaker_view((id,&name),player,query,turn,question,focus(&name) || count==0)?;
+            if block.len()+row.len()>4200 { continue }
+            block+=&row;
+            count+=1;
+            if count==6 {break}
+        }
+        Ok(block)
+    }
+
     /// The narrator's <people>: for each person with a mind here whom the player has noticed,
     /// how they feel about the player, what they want, feel and intend, what they remember. Only
     /// people whose inner state changed since the narrator was last told, so a quiet turn adds
@@ -768,8 +851,13 @@ impl World {
     /// well; seeing through it is the player's job, never a roll. Call with the turn set: what
     /// was told is journaled with it.
     pub fn people_note(&self, loc: i64, player_id: i64, player: &str) -> Result<Option<String>> {
+        self.people_for(loc, player_id, player, None)
+    }
+
+    pub(crate) fn people_for(&self, loc: i64, player_id: i64, player: &str, focus: Option<i64>) -> Result<Option<String>> {
         let mut lines = Vec::new();
         for (id, _) in self.minded_at(loc)? {
+            if focus.is_some_and(|speaker| speaker!=id) {continue}
             if self.knowledge("entity", id)?.is_none_or(|k| k == SENSED) {
                 continue;
             }
@@ -983,8 +1071,8 @@ mod tests {
         let (mut w, _, _, oda) = town();
         assert_eq!(w.mind(oda).unwrap().unwrap().trust, -2, "seeded from 'wary'");
         w.set_turn("m2", "v1").unwrap();
-        let mut r = react(oda, 3, 3, 0);
-        r.remember = Some("Wren paid her tab, even when broke.".into());
+        let r = react(oda, 3, 3, 0);
+        w.record_perceptions("Oda receives payment for the tab.", None).unwrap();
         assert_eq!(w.apply_reactions(&[r, react(999, 3, 3, 3)], &[oda]).unwrap(), 1, "ids it wasn't shown are ignored");
         w.set_turn("", "").unwrap();
         let m = w.mind(oda).unwrap().unwrap();
@@ -1126,11 +1214,7 @@ mod tests {
     #[test]
     fn what_people_are_told_becomes_what_they_believe() {
         let (w, _, p, oda) = town();
-        let r = Reaction {
-            learned: vec![Learned { what: "Wren says she works for the harbormaster.".into(), sure: "doubtful".into(), about_player: true, crime: false, juice: 1 }],
-            ..react(oda, 0, 0, 0)
-        };
-        w.apply_reactions(&[r], &[oda]).unwrap();
+        w.learn_claim(oda, "Wren says she works for the harbormaster.", 35, Some(p), false, 1).unwrap();
         assert_eq!(w.knows_lines(oda, p, 3).unwrap(), vec!["was told, and doubts it: Wren says she works for the harbormaster".to_string()]);
     }
 

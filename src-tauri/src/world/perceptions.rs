@@ -1,0 +1,924 @@
+//! Personal evidence is journaled with the message that delivered it. Never infer a
+//! listener from a name inside a story, an internal thought, or a global memory hit.
+use super::{Result, World, clock, err, memory, minds, speech};
+use rusqlite::params;
+
+type Roster = [(i64, String)];
+
+/// A separate input for a single voice. Never pass a sibling's lines or
+/// generated answer to another voice just because both are on screen.
+pub(crate) struct DialoguePart {
+    pub name: String,
+    pub heard: String,
+    pub view: String,
+    pub needs_scene: bool,
+}
+
+pub(crate) struct ReactionJob {
+    pub id: i64,
+    pub peers: Vec<i64>,
+    pub body: String,
+    pub involves_player: bool,
+}
+
+impl ReactionJob {
+    pub fn restrict(&self, reaction: &mut minds::Reaction) {
+        reaction.others.retain(|other| self.peers.contains(&other.id));
+        if !self.involves_player {
+            reaction.trust = 0;
+            reaction.affection = 0;
+            reaction.fear = 0;
+            reaction.secret.clear();
+            reaction.peer_only = true;
+        }
+    }
+}
+
+fn words(s: &str) -> String {
+    s.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+// A partial name must identify exactly one person in the room.
+fn named(room: &Roster, name: &str) -> Option<i64> {
+    let name = words(name);
+    if name.is_empty() {
+        return None;
+    }
+    let mut exact = room.iter().filter(|(_, n)| words(n) == name);
+    if let Some(person) = exact.next() {
+        return exact.next().is_none().then_some(person.0);
+    }
+    let mut ids = room.iter().filter(|(_, n)| words(n) == name || (name.chars().count() >= 3 && minds::mentioned(&name, n) && words(n).split_whitespace().any(|w| w == name)));
+    let id = ids.next()?.0;
+    ids.next().is_none().then_some(id)
+}
+
+fn guarded(s: &str) -> bool {
+    s.split_whitespace().any(|w| {
+        w.ends_with("n't")
+            || matches!(
+                w,
+                "not"
+                    | "never"
+                    | "without"
+                    | "unseen"
+                    | "unheard"
+                    | "if"
+                    | "would"
+                    | "could"
+                    | "might"
+                    | "imagine"
+                    | "imagines"
+                    | "dream"
+                    | "dreams"
+                    | "think"
+                    | "thinks"
+                    | "thought"
+                    | "silently"
+                    | "mentally"
+                    | "internally"
+                    | "pretends"
+                    | "unless"
+                    | "unaware"
+                    | "asleep"
+                    | "absent"
+            )
+    })
+}
+
+// Resolve the entire list or none of it. A shared first name or an absent
+// addressee is never grounds for guessing who was present.
+fn named_list(room: &Roster, target: &str) -> Option<Vec<i64>> {
+    if let Some(id) = named(room, target) {
+        return Some(vec![id]);
+    }
+    let mut ids = Vec::new();
+    for name in target.split(" and ") {
+        let id = named(room, name)?;
+        if ids.contains(&id) {
+            return None;
+        }
+        ids.push(id);
+    }
+    (!ids.is_empty()).then_some(ids)
+}
+
+fn address(room: &Roster, line: &str, player: Option<&str>, spoken: &str) -> Option<(Vec<i64>, String)> {
+    let s = words(line);
+    let s = s.strip_prefix("then ").unwrap_or(&s);
+    if guarded(s) {
+        return None;
+    }
+    let parts: Vec<_> = s.split_whitespace().collect();
+    let verb = parts.iter().position(|v| {
+        matches!(
+            *v,
+            "say"
+                | "says"
+                | "said"
+                | "tell"
+                | "tells"
+                | "told"
+                | "whisper"
+                | "whispers"
+                | "whispered"
+                | "confide"
+                | "confides"
+                | "confided"
+                | "ask"
+                | "asks"
+                | "asked"
+                | "murmur"
+                | "murmurs"
+                | "murmured"
+                | "reply"
+                | "replies"
+                | "replied"
+                | "shout"
+                | "shouts"
+                | "shouted"
+                | "call"
+                | "calls"
+                | "called"
+        )
+    });
+    let mut speaker_id = None;
+    let speaker = match (player, verb) {
+        (Some(p), Some(i)) if matches!(parts[..i].join(" ").as_str(), "i" | "i quietly" | "i privately" | "i softly") => p.to_string(),
+        (Some(p), None) if s.is_empty() => p.to_string(),
+        (None, Some(i)) => {
+            let id = named(room, &parts[..i].join(" "))?;
+            speaker_id = Some(id);
+            room.iter().find(|x| x.0 == id)?.1.clone()
+        }
+        _ => return None,
+    };
+    let tail = verb.map(|i| parts[i + 1..].join(" ")).unwrap_or_default();
+    let tail = tail.strip_prefix("quietly ").or_else(|| tail.strip_prefix("softly ")).unwrap_or(&tail);
+    let target = tail.strip_prefix("only to ").or_else(|| tail.strip_prefix("to ")).or_else(|| tail.strip_prefix("into ")).unwrap_or(tail);
+    let target = target
+        .strip_suffix("'s ear")
+        .or_else(|| target.strip_suffix(" alone"))
+        .or_else(|| target.strip_suffix(" quietly"))
+        .or_else(|| target.strip_suffix(" privately"))
+        .unwrap_or(target);
+    let audience = |name: &str| {
+        let name = words(name);
+        if matches!(name.as_str(), "everyone" | "everybody" | "you all" | "all of you" | "both" | "both of you" | "you both") {
+            if parts.iter().any(|w| w.starts_with("whisper") || matches!(*w, "privately" | "only" | "quietly")) {
+                return None;
+            }
+            let ids: Vec<_> = room.iter().map(|item| item.0).filter(|&id| Some(id) != speaker_id).collect();
+            return (!ids.is_empty() && (!name.contains("both") || ids.len() == 2)).then_some(ids);
+        }
+        let ids = named_list(room, &name)?;
+        (!ids.iter().any(|&id| Some(id) == speaker_id)).then_some(ids)
+    };
+    let recipients = if !target.is_empty() {
+        audience(target)?
+    } else if let Some((vocative, _)) = spoken.split_once([',', ':', '!', '?'])
+        && let Some(ids) = audience(vocative)
+    {
+        ids
+    } else if let Some((_, vocative)) = spoken.trim_end_matches(['.', '?', '!']).rsplit_once(',')
+        && let Some(ids) = audience(vocative)
+    {
+        ids
+    } else if spoken.contains([',', ':']) || spoken.trim_end_matches(['?', '!']).contains(['?', '!']) {
+        return None;
+    } else if player.is_some() && room.len() == 1 && (verb.is_none() || matches!(parts[verb?], "say" | "said" | "ask" | "reply")) {
+        vec![room[0].0]
+    } else {
+        return None;
+    };
+    Some((recipients, speaker))
+}
+
+// Only a named observer or a direct participant in a narrated, completed action.
+// Never take a player's attempted action or a model's free-form guess as a sighting.
+fn observed(room: &Roster, line: &str) -> Option<Vec<i64>> {
+    let s = words(line);
+    if guarded(&s) || line.contains('?') {
+        return None;
+    }
+    let parts: Vec<_> = s.split_whitespace().collect();
+    let i = parts.iter().position(|v| {
+        matches!(
+            *v,
+            "sees"
+                | "see"
+                | "watch"
+                | "witness"
+                | "notice"
+                | "saw"
+                | "watches"
+                | "watched"
+                | "witnesses"
+                | "witnessed"
+                | "notices"
+                | "noticed"
+                | "accepts"
+                | "accepted"
+                | "receives"
+                | "received"
+                | "takes"
+                | "took"
+                | "hands"
+                | "handed"
+                | "gives"
+                | "gave"
+                | "returns"
+                | "returned"
+                | "nods"
+                | "nodded"
+                | "smiles"
+                | "smiled"
+                | "frowns"
+                | "frowned"
+        )
+    })?;
+    if matches!(parts[i], "nods" | "nodded" | "smiles" | "smiled" | "frowns" | "frowned") && parts.len() != i + 1 {
+        return None;
+    }
+    if parts[i + 1..].iter().any(|w| {
+        matches!(
+            *w,
+            "but"
+                | "while"
+                | "although"
+                | "whereas"
+                | "secretly"
+                | "thinks"
+                | "knows"
+                | "hopes"
+                | "wonders"
+                | "remembers"
+                | "wishes"
+                | "feels"
+                | "plans"
+                | "intends"
+                | "and"
+                | "unbeknownst"
+                | "meanwhile"
+                | "privately"
+                | "as"
+                | "behind"
+                | "elsewhere"
+                | "because"
+                | "thinking"
+                | "hoping"
+                | "knowing"
+                | "unseen"
+                | "imagining"
+                | "remembering"
+        )
+    }) {
+        return None;
+    }
+    named_list(room, &parts[..i].join(" "))
+}
+
+fn delivered(room: &Roster, text: &str, player: Option<&str>) -> Vec<(i64, String)> {
+    if player.is_none() && text.contains('[') {
+        // The narrator uses [Name] headers. A header identifies the speaker,
+        // never an audience. A new part cannot attribute the prior quote.
+        let mut out = Vec::new();
+        let mut speaker = None;
+        let mut start = 0;
+        let mut offset = 0;
+        for line in text.split_inclusive('\n') {
+            if let Some(header) = line.trim().strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                out.extend(deliver_part(room, &text[start..offset], None, speaker));
+                speaker = named(room, header);
+                start = offset + line.len();
+            }
+            offset += line.len();
+        }
+        out.extend(deliver_part(room, &text[start..], None, speaker));
+        return out;
+    }
+    deliver_part(room, text, player, None)
+}
+
+fn quote_delivery(room: &Roster, pieces: &[(bool, &str)], i: usize, player: Option<&str>, speaker: Option<i64>) -> Option<(Vec<i64>, String, String)> {
+    let raw = pieces[i].1;
+    let before = i.checked_sub(1).map(|j| pieces[j].1.trim()).unwrap_or("");
+    let mut after = pieces.get(i + 1).map(|p| p.1.trim()).unwrap_or("");
+    // In “Blue.” I tell Pell, “Green.” the verb introduces Green.
+    // In “Blue,” I tell Oda. “Green.” it belongs to Blue.
+    if pieces.get(i + 2).is_some_and(|p| p.0) && after.ends_with([',', ':']) && !after.contains(['.', '!', '?', ';', '\n']) {
+        after = "";
+    }
+    let before = before.trim_end_matches([':', ',']).rsplit(['.', '!', '?', ';', '\n']).next().unwrap_or("").trim();
+    let after = after.split(['.', '!', '?', ';', '\n']).next().unwrap_or("").trim_matches([',', ' ']);
+    let spoken = speech::spoken(raw).join(" ");
+    if spoken.is_empty() {
+        return None;
+    }
+    let prefix = address(room, before, player, &spoken);
+    let suffix = (!after.is_empty()).then(|| address(room, after, player, &spoken)).flatten();
+    if !before.is_empty() && !after.is_empty() && prefix.is_some() && suffix.is_some() && prefix != suffix {
+        return None;
+    }
+    let trailing_action = speaker.is_some_and(|id| observed(room, after).is_some_and(|ids| ids == [id]));
+    let recipient = if before.is_empty() && !after.is_empty() && !trailing_action {
+        suffix
+    } else if before.is_empty()
+        && let Some((_, name)) = room.iter().find(|x| Some(x.0) == speaker)
+    {
+        address(room, &format!("{name} says"), None, &spoken)
+    } else {
+        prefix
+    };
+
+    let (ids, from) = recipient?;
+    if speaker.is_some() && named(room, &from) != speaker {
+        return None;
+    }
+    Some((ids, from, spoken))
+}
+
+fn deliver_part(room: &Roster, text: &str, player: Option<&str>, speaker: Option<i64>) -> Vec<(i64, String)> {
+    let mut out = Vec::new();
+    let pieces = speech::pieces(text);
+    for (i, (quoted, raw)) in pieces.iter().enumerate() {
+        if *quoted {
+            if let Some((ids, from, spoken)) = quote_delivery(room, &pieces, i, player, speaker) {
+                let kind = if spoken.contains('?') { "question" } else { "claim" };
+                for id in ids {
+                    out.push((id, format!("Heard {from} say ({kind}): “{spoken}”")));
+                }
+            }
+        } else {
+            for line in raw.split_inclusive(['.', '!', '?', ';', '\n']).map(str::trim) {
+                // Indirect speech still needs an explicit, local addressee.
+                if let Some(i) = line.to_ascii_lowercase().find(" that ")
+                    && let Some((ids, from)) = address(room, &line[..i], player, "")
+                    && (speaker.is_none() || named(room, &from) == speaker)
+                    && !line[i + 6..].contains([',', ';'])
+                    && !words(&line[i + 6..]).split_whitespace().any(|w| matches!(w, "but" | "while" | "secretly" | "privately"))
+                {
+                    for id in ids {
+                        out.push((id, format!("Heard {from} say (claim): {}", &line[i + 6..])));
+                    }
+                } else if player.is_none()
+                    && let Some(ids) = observed(room, line)
+                {
+                    for id in ids {
+                        out.push((id, format!("Witnessed: {line}")))
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn listener(room: &Roster, text: &str) -> Option<i64> {
+    if speech::is_ooc(text) {
+        return None;
+    }
+    if speech::has_speech(text) {
+        let direct = delivered(room, text, Some("player"));
+        let id = direct.first()?.0;
+        return (direct.len() == speech::spoken(text).len() && direct.iter().all(|(target, _)| *target == id)).then_some(id);
+    }
+    let text = words(text);
+    if let Some(rest) = text.strip_prefix("i ask ") {
+        for separator in [" where ", " when ", " why ", " if ", " what ", " whether ", " about ", " who ", " how "] {
+            if let Some((name, _)) = rest.split_once(separator)
+                && let Some(id) = named(room, name)
+            {
+                return Some(id);
+            }
+        }
+    }
+    let direct = delivered(room, &text, Some("player"));
+    (direct.len() == 1).then(|| direct[0].0)
+}
+
+impl World {
+    /// Only split a turn that can be answered by the named listeners alone.
+    /// Actions and transactions still need the shared scene and referee.
+    pub(crate) fn dialogue_parts(&self, player: &str, text: &str, cues: &[String], turn: &str) -> Result<Vec<DialoguePart>> {
+        let skip = || Ok(Vec::new());
+        if speech::is_ooc(text) || !speech::has_speech(text) || self.disguise()?.is_some() {
+            return skip();
+        }
+        let Some(pid) = self.player()? else { return skip() };
+        let Some(loc) = self.entity_location(pid)? else { return skip() };
+        let room = self.audience(loc)?;
+        if room.is_empty() {
+            return skip();
+        }
+        let names: Vec<_> = room.iter().map(|(_, n)| n.as_str()).collect();
+        let needs_scene = !speech::only_speech(text, &names);
+        if needs_scene && (!text.contains('?') || room.len() < 2) {
+            return skip();
+        }
+        let pieces = speech::pieces(text);
+        let mut heard: Vec<(i64, String)> = Vec::new();
+        let mut shared_questions: Vec<(Vec<i64>, String)> = Vec::new();
+        let mut quotes = 0;
+        for (i, (quoted, _)) in pieces.iter().enumerate() {
+            if !quoted {
+                continue;
+            }
+            let Some((ids, _, line)) = quote_delivery(&room, &pieces, i, Some(player), None) else { return skip() };
+            if words(&line).split_whitespace().any(|word| matches!(word, "buy" | "sell" | "cost" | "pay" | "price" | "give" | "hire" | "trade" | "attack")) {
+                return skip();
+            }
+            quotes += 1;
+            if ids.len() > 1 && line.contains('?') {
+                shared_questions.push((ids.clone(), line.clone()));
+            }
+            for id in ids {
+                if let Some((_, body)) = heard.iter_mut().find(|(who, _)| *who == id) {
+                    body.push('\n');
+                    body.push_str(&line);
+                } else {
+                    heard.push((id, line.clone()));
+                }
+            }
+        }
+        // A single ordinary line can use the normal answer/scene path.
+        if heard.is_empty() || heard.len() > 6 || (quotes == 1 && heard.len() == 1 && !needs_scene && !speech::private_exchange(text) && (room.len() == 1 || text.contains('?'))) {
+            return skip();
+        }
+        let Some(order) = cues.iter().map(|cue| named(&room, cue)).collect::<Option<Vec<_>>>() else { return skip() };
+        if order.iter().any(|id| !heard.iter().any(|(who, _)| who == id)) {
+            return skip();
+        }
+        heard.sort_by_key(|(who, _)| order.iter().position(|id| id == who).unwrap_or(usize::MAX));
+        let mut parts = Vec::new();
+        for (id, mut line) in heard {
+            if self.knowledge("entity", id)?.is_none_or(|k| k == super::fog::SENSED) {
+                continue;
+            }
+            let Some((_, name)) = room.iter().find(|(who, _)| *who == id) else { continue };
+            // A public answer must not repeat a confidence from earlier in
+            // this message. Those words remain in the recipient's journal.
+            let questions: Vec<_> = shared_questions.iter().filter(|(ids, _)| ids.contains(&id)).map(|(_, line)| line.as_str()).collect();
+            if !questions.is_empty() {
+                line = questions.join("\n");
+            }
+            let view = self.speaker_view((id, name), player, &line, turn, line.contains('?'), false)?;
+            if view.is_empty() {
+                continue;
+            }
+            parts.push(DialoguePart { name: name.clone(), heard: line, view, needs_scene });
+        }
+        Ok(parts)
+    }
+
+    fn audience(&self, loc: i64) -> Result<Vec<(i64, String)>> {
+        let mut q = self.db.prepare_cached("SELECT id,name FROM entities WHERE location_id=?1 AND kind='npc' AND alive=1 AND health>5 ORDER BY id").map_err(err)?;
+        q.query_map([loc], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)
+    }
+
+    pub(crate) fn shared_scene(&self) -> Result<bool> {
+        let Some(pid) = self.player()? else { return Ok(false) };
+        let Some(loc) = self.entity_location(pid)? else { return Ok(false) };
+        self.db.prepare_cached("SELECT 1 FROM entities WHERE location_id=?1 AND kind='npc' AND alive=1 AND health>5 LIMIT 1 OFFSET 1").map_err(err)?.exists([loc]).map_err(err)
+    }
+
+    /// Only a direct information question can omit the rest of the scene.
+    /// Keep action, trade, mixed audience and ambiguous turns on the full path.
+    pub(crate) fn question_speaker(&self, text: &str, cues: &[String]) -> Result<Option<String>> {
+        if cues.len() > 1 || speech::is_ooc(text) || self.disguise()?.is_some() {
+            return Ok(None);
+        }
+        let Some(id) = self.focus_listener(text, cues)? else { return Ok(None) };
+        if self.knowledge("entity", id)?.is_none_or(|k| k == super::fog::SENSED) {
+            return Ok(None);
+        }
+        let name: String = self.db.query_row("SELECT name FROM entities WHERE id=?1", [id], |r| r.get(0)).map_err(err)?;
+        let spoken = speech::spoken(text);
+        let question = if spoken.len() == 1 && speech::only_speech(text, &[&name]) {
+            words(&spoken[0])
+        } else if spoken.is_empty() && words(text).starts_with("i ask ") && !text.trim_end_matches(['.', '?']).contains([';', '\n', '.', '?', '!']) {
+            words(text)
+        } else {
+            return Ok(None);
+        };
+        let mut info = false;
+        for word in question.split_whitespace() {
+            match word {
+                "remember" | "recall" | "where" | "who" | "when" | "what" | "why" | "heard" | "happened" | "witnessed" | "saw" | "told" | "know" => info = true,
+                "buy" | "sell" | "cost" | "pay" | "price" | "give" | "hire" | "trade" | "attack" | "then" | "much" => return Ok(None),
+                _ => {}
+            }
+        }
+        Ok((info && (text.contains('?') || words(text).starts_with("i ask "))).then_some(name))
+    }
+
+    /// Scope direct questions to the listener. Names buried inside the speech
+    /// cannot make the person discussed a participant.
+    pub(crate) fn focus_listener(&self, text: &str, cues: &[String]) -> Result<Option<i64>> {
+        if speech::is_ooc(text) {
+            return Ok(None);
+        }
+        let Some(pid) = self.player()? else { return Ok(None) };
+        let Some(loc) = self.entity_location(pid)? else { return Ok(None) };
+        let room = self.audience(loc)?;
+        let recipient = listener(&room, text);
+        if cues.len() == 1 {
+            let cue = named(&room, &cues[0]);
+            if speech::has_speech(text) || words(text).starts_with("i ask ") {
+                return Ok(recipient.filter(|id| Some(*id) == cue));
+            }
+            return Ok(cue);
+        }
+        Ok(recipient)
+    }
+
+    pub(crate) fn reaction_jobs(&self, player_turn: &str, reply: &str, player: &str) -> Result<Vec<ReactionJob>> {
+        let Some(p) = self.player()? else { return Ok(Vec::new()) };
+        let Some(loc) = self.entity_location(p)? else { return Ok(Vec::new()) };
+        let room = self.minded_at(loc)?;
+        let time = clock::describe(self.now()?);
+        let mut jobs = Vec::new();
+        for (id, name) in &room {
+            let mut evidence = self.perceived_turn(*id, player_turn, reply)?;
+            let mut stmt = self
+                .db
+                .prepare_cached(
+                    "SELECT CASE WHEN b.how='saw' THEN 'Witnessed: ' ELSE 'Told (claim): ' END || f.summary
+                FROM beliefs b JOIN facts f ON f.id=b.fact_id WHERE b.entity_id=?1 AND b.source_turn IN (?2,?3) ORDER BY b.fact_id DESC LIMIT 4",
+                )
+                .map_err(err)?;
+            let facts = stmt.query_map(params![id, player_turn, reply], |r| r.get::<_, String>(0)).map_err(err)?;
+            for fact in facts {
+                evidence.push(fact.map_err(err)?);
+            }
+            if evidence.is_empty() {
+                continue;
+            }
+            let mut peers = Vec::new();
+            let mut participants = String::new();
+            for (other, who) in &room {
+                if other != id
+                    && evidence.iter().any(|line| {
+                        let action = line.split_once(" say (").map(|x| x.0).unwrap_or(line);
+                        minds::mentioned(action, who)
+                    })
+                {
+                    peers.push(*other);
+                    participants += &format!("id {other}: {}\n", excerpt(who));
+                }
+            }
+            let cast = self.cast_block(&[*id], player, false)?;
+            let happened = evidence.iter().take(8).map(|s| excerpt(s)).collect::<Vec<_>>().join("\n");
+            let prior = self.earlier_evidence(*id, name, &happened, player_turn, reply)?.join("\n");
+            let involves_player = evidence.iter().any(|line| {
+                if line.starts_with("Heard ") {
+                    return line.starts_with(&format!("Heard {player} say ("));
+                }
+                minds::mentioned(line, player) || minds::mentioned(line, "you") || minds::mentioned(line, "your")
+            });
+            let direction = if involves_player {
+                "Trust, affection and fear concern the player only. Put feelings about anyone else in others."
+            } else {
+                "The player did nothing here. Keep trust, affection and fear at zero. Record a change toward another participant only in others."
+            };
+            let body =
+                format!("<react/>\n<time>{time}</time>\n{cast}\n<participants>{participants}</participants>\n<prior>{prior}</prior>\n<happened>{happened}</happened>\n{direction}");
+            jobs.push(ReactionJob { id: *id, peers, body, involves_player });
+            if jobs.len() == 6 {
+                break;
+            }
+        }
+        Ok(jobs)
+    }
+
+    /// Player dialogue is captured before travel. Narrated evidence is captured
+    /// under the reply variant, so cycling it leaves the player's words in place.
+    pub(crate) fn record_perceptions(&self, text: &str, speaker: Option<&str>) -> Result<()> {
+        if self.turn.is_empty() || speech::is_ooc(text) {
+            return Ok(());
+        }
+        let Some(pid) = self.player()? else { return Ok(()) };
+        let Some(loc) = self.entity_location(pid)? else { return Ok(()) };
+        let room = self.audience(loc)?;
+        if room.is_empty() {
+            return Ok(());
+        }
+        let disguised = self.disguise()?.is_some();
+        let speaker = if speaker.is_some() && disguised { Some("a disguised stranger") } else { speaker };
+        let mut rows = delivered(&room, text, speaker);
+        if disguised && speaker.is_none() {
+            // The referee applies disguise recognition to observed actions.
+            rows.retain(|(_, body)| !body.starts_with("Witnessed:"));
+        }
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let tx = self.tx()?;
+        let now = self.now()?;
+        for (id, body) in rows {
+            if speaker.is_some() && self.knowledge("entity", id)?.is_none_or(|k| k == super::fog::SENSED) {
+                continue;
+            }
+            self.db
+                .execute(
+                    "INSERT INTO npc_memories(entity_id,at,source_turn,text)
+                SELECT ?1,?2,?3,?4 WHERE NOT EXISTS(SELECT 1 FROM npc_memories WHERE source_turn=?3 AND entity_id=?1 AND text=?4)",
+                    params![id, now, self.turn, body],
+                )
+                .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+
+    pub(crate) fn perceived_turn(&self, id: i64, player_turn: &str, reply: &str) -> Result<Vec<String>> {
+        let mut q = self.db.prepare_cached("SELECT text FROM npc_memories WHERE entity_id=?1 AND source_turn IN (?2,?3) ORDER BY id").map_err(err)?;
+        q.query_map(params![id, player_turn, reply], |r| r.get(0)).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)
+    }
+
+    /// Rank only after checking the listener. Reserve space for the newest relevant
+    /// account, even when an older version has a stronger lexical match.
+    #[cfg(test)]
+    pub(crate) fn recollections(&self, id: i64, name: &str, query: &str) -> Result<Vec<String>> {
+        self.earlier_evidence(id, name, query, "", "")
+    }
+
+    pub(super) fn earlier_evidence(&self, id: i64, name: &str, query: &str, player_turn: &str, reply: &str) -> Result<Vec<String>> {
+        let query = words(query)
+            .split_whitespace()
+            .filter(|word| {
+                !matches!(*word, "ask" | "tell" | "remember" | "recall" | "know" | "heard" | "told" | "claim" | "question" | "witnessed" | "whisper" | "please")
+                    && !minds::mentioned(word, name)
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let Some(search) = memory::fts_query(&query) else { return Ok(Vec::new()) };
+        let mut rows = Vec::new();
+        for (sql, kind) in [
+            (
+                "SELECT m.at,m.id,m.text,rank FROM npc_memory_fts JOIN npc_memories m ON m.id=npc_memory_fts.rowid
+                WHERE npc_memory_fts MATCH ?1 AND m.entity_id=?2 AND m.source_turn IS NOT ?3 AND m.source_turn IS NOT ?4
+                AND m.text NOT LIKE 'Heard % say (question):%'",
+                0,
+            ),
+            (
+                "SELECT b.at,b.fact_id,CASE WHEN b.how='saw' THEN 'Witnessed: ' ELSE 'Told (claim): ' END || f.summary,rank
+                FROM fact_fts JOIN facts f ON f.id=fact_fts.rowid JOIN beliefs b ON b.fact_id=f.id
+                WHERE fact_fts MATCH ?1 AND b.entity_id=?2 AND b.source_turn IS NOT ?3 AND b.source_turn IS NOT ?4",
+                1,
+            ),
+        ] {
+            for order in ["rank, 1 DESC, 2 DESC", "1 DESC, 2 DESC"] {
+                let mut q = self.db.prepare_cached(&format!("{sql} ORDER BY {order} LIMIT 3")).map_err(err)?;
+                let hits = q
+                    .query_map(params![search, id, player_turn, reply], |r| Ok((r.get::<_, i64>(0)?, kind, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, f64>(3)?)))
+                    .map_err(err)?;
+                for hit in hits {
+                    rows.push(hit.map_err(err)?)
+                }
+            }
+        }
+        rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.2.cmp(&a.2)));
+        let mut seen = std::collections::HashSet::new();
+        rows.retain(|r| seen.insert(r.3.clone()));
+        if rows.len() > 4 {
+            rows[1..].sort_by(|a, b| a.4.total_cmp(&b.4));
+            rows.truncate(4);
+        }
+        rows.sort_by_key(|r| (r.0, r.1, r.2));
+        Ok(rows.into_iter().map(|(at, _, _, s, _)| format!("{} — {}", clock::describe(at), excerpt(&s))).collect())
+    }
+}
+
+pub(super) fn excerpt(s: &str) -> String {
+    let t = memory::clip(s, 320);
+    let mut text = t.replace('<', "‹").replace('>', "›").replace(['\r', '\n'], " ");
+    if t.len() < s.len() {
+        text.push('…')
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn room() -> (World, i64, i64, i64) {
+        let w = World::in_memory().unwrap();
+        let pid = w.ensure_player("Wren", "Inn").unwrap();
+        let here = w.entity_location(pid).unwrap().unwrap();
+        let npc = |name: &str| {
+            let id = w.add_entity("npc", name, Some(here), 2).unwrap();
+            w.db.execute("INSERT INTO npc_minds(entity_id) VALUES(?1)", [id]).unwrap();
+            w.seed_mind(id, "Careful.", &[], "neutral").unwrap();
+            w.learn("entity", id, "known").unwrap();
+            id
+        };
+        let oda = npc("Oda");
+        let pell = npc("Pell");
+        (w, pid, oda, pell)
+    }
+
+    #[test]
+    fn legacy_personal_evidence_is_indexed_without_changing_the_owner() {
+        let (w, p, oda, pell) = room();
+        w.db.execute("INSERT INTO npc_memories(entity_id,at,text) VALUES(?1,480,'The citrine is missing.')", [oda]).unwrap();
+        w.learn_claim(pell, "Wren sailed to Dunwall.", 60, Some(p), false, 2).unwrap();
+        // Recreate the previous column sets and remove the search structures.
+        for table in ["npc_memories", "beliefs"] {
+            for suffix in ["i", "u", "d"] {
+                w.db.execute_batch(&format!("DROP TRIGGER undo_{table}_{suffix}")).unwrap();
+            }
+        }
+        w.db.execute_batch(
+            "DROP TRIGGER personal_i; DROP TRIGGER personal_d; DROP TRIGGER personal_u;
+            DROP TRIGGER fact_i; DROP TRIGGER fact_d; DROP TRIGGER fact_u;
+            DROP TABLE npc_memory_fts; DROP TABLE fact_fts;
+            DROP INDEX npc_memory_turn; DROP INDEX beliefs_turn;
+            ALTER TABLE npc_memories DROP COLUMN source_turn;
+            ALTER TABLE beliefs DROP COLUMN source_turn;
+            PRAGMA user_version=16;",
+        )
+        .unwrap();
+        let w = World::init(w.db).unwrap();
+        assert_eq!(w.recollections(oda, "Oda", "citrine").unwrap().len(), 1);
+        assert!(w.recollections(pell, "Pell", "citrine").unwrap().is_empty());
+        assert_eq!(w.recollections(pell, "Pell", "Dunwall").unwrap().len(), 1);
+        assert!(w.recollections(oda, "Oda", "Dunwall").unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_reaction_rolls_back_feelings_and_retries_only_once() {
+        let (mut w, _, oda, pell) = room();
+        w.set_turn("r", "v").unwrap();
+        let trust = || w.db.query_row("SELECT trust FROM npc_minds WHERE entity_id=?1", [oda], |r| r.get::<_, i64>(0)).unwrap();
+        let before = trust();
+        let r = minds::Reaction { id: oda, trust: -2, others: vec![minds::Toward { id: pell, feels: "disappointed".into() }], ..Default::default() };
+        let jobs = [(r, vec![pell])];
+        w.db.execute_batch("CREATE TEMP TRIGGER test_abort BEFORE INSERT ON relationships BEGIN SELECT RAISE(ABORT,'failed write'); END;").unwrap();
+        assert!(w.commit_reactions(&jobs, "performed:r", "v").is_err());
+        assert_eq!(trust(), before);
+        assert_eq!(w.meta("performed:r").unwrap(), None);
+        w.db.execute_batch("DROP TRIGGER test_abort;").unwrap();
+        assert_eq!(w.commit_reactions(&jobs, "performed:r", "v").unwrap(), 1);
+        assert_eq!(w.commit_reactions(&jobs, "performed:r", "v").unwrap(), 0);
+        assert_eq!(trust(), before - 2);
+    }
+
+    #[test]
+    fn one_listener_rule_handles_speaker_headers_suffixes_and_ambiguous_names() {
+        let room = vec![(1, "Oda".to_string()), (2, "Pell".to_string()), (3, "Ava Reed".to_string()), (4, "Ava Brook".to_string())];
+        for text in [
+            "I whisper to Oda, “Pell has the key.”",
+            "“Pell has the key,” I whisper to Oda.",
+            "“Oda, did Pell arrive?”",
+            "“Have you seen Pell, Oda?”",
+            "I ask Oda what Pell knows.",
+        ] {
+            assert_eq!(listener(&room, text), Some(1), "{text}");
+        }
+        for text in [
+            "“Does Pell have a key?”",
+            "I tell Ava, “The code is blue.”",
+            "I think, “Pell, the key.”",
+            "I tell Oda, “Blue.” I tell Pell, “Green.”",
+            "I whisper to a stranger, “Pell, the key.”",
+        ] {
+            assert_eq!(listener(&room, text), None, "{text}");
+        }
+        let lines = delivered(&room, "[Oda]\n“Pell, the bead is blue.”\n[Pell]\n“Oda, the ring is red.”", None);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].0 == 2 && lines[0].1.contains("Heard Oda"));
+        assert!(lines[1].0 == 1 && lines[1].1.contains("Heard Pell"));
+        let lines = delivered(&room, "“Blue,” I tell Oda. “Green,” I tell Pell.", Some("Wren"));
+        assert_eq!(lines.iter().map(|x| x.0).collect::<Vec<_>>(), vec![1, 2]);
+        let lines = delivered(&room, "I tell Oda, “Blue.” I tell Pell, “Green.”", Some("Wren"));
+        assert_eq!(lines.iter().map(|x| x.0).collect::<Vec<_>>(), vec![1, 2]);
+        assert!(lines[0].1.contains("Blue") && lines[1].1.contains("Green"));
+        assert_eq!(delivered(&room, "[Oda]\n“Pell, the bead is blue.” Oda smiles.", None)[0].0, 2);
+        assert!(listener(&room[..1], "“Pell! Where is the key?”").is_none());
+    }
+
+    #[test]
+    fn an_explicit_audience_differs_from_an_uninvolved_bystander() {
+        let (mut w, p, oda, pell) = room();
+        let nia = w.add_entity("npc", "Nia", w.entity_location(p).unwrap(), 2).unwrap();
+        w.learn("entity", nia, "known").unwrap();
+        w.set_turn("g", "").unwrap();
+        w.record_perceptions("I tell Oda and Pell, “Nia owns the emerald.” I whisper to Nia, “The signal is blue.”", Some("Wren")).unwrap();
+        w.record_perceptions("Oda and Pell saw Wren take the compass. Nia could have seen the compass.", None).unwrap();
+        w.record_perceptions("[Oda]\nOda tells Pell that the rose is gone.\n[Pell]\n“Nia, the coin is gone.”", None).unwrap();
+        w.record_perceptions("I tell everyone, “It is midnight.”", Some("Wren")).unwrap();
+        for id in [oda, pell, nia] {
+            let seen = w.perceived_turn(id, "g", "").unwrap().join("\n");
+            assert!(seen.contains("midnight"));
+            assert_eq!(seen.contains("emerald"), id != nia);
+            assert_eq!(seen.contains("compass"), id != nia);
+            assert_eq!(seen.contains("blue"), id == nia);
+            assert_eq!(seen.contains("coin"), id == nia);
+            assert_eq!(seen.contains("rose"), id == pell);
+        }
+    }
+
+    #[test]
+    fn an_unconscious_npc_or_conflicting_cue_cannot_borrow_knowledge() {
+        let (mut w, _, oda, pell) = room();
+        w.set_turn("t", "").unwrap();
+        let question = "I ask Oda, “Where is the garnet?”";
+        assert!(w.question_speaker(question, &["Pell".into()]).unwrap().is_none());
+        w.db.execute("UPDATE entities SET health=5 WHERE id=?1", [oda]).unwrap();
+        assert!(w.question_speaker(question, &[]).unwrap().is_none());
+        w.record_perceptions("I tell Oda, “The garnet is gone.”", Some("Wren")).unwrap();
+        w.record_perceptions("Oda sees Wren take the garnet. Pell smiles, thinking of the garnet.", None).unwrap();
+        for id in [oda, pell] {
+            assert!(w.perceived_turn(id, "t", "").unwrap().is_empty());
+        }
+        w.put_on_disguise("trader", 0.9).unwrap();
+        w.record_perceptions("I tell Pell, “The garnet is gone.”", Some("Wren")).unwrap();
+        w.record_perceptions("Pell sees Wren take the garnet.", None).unwrap();
+        let lines = w.perceived_turn(pell, "t", "").unwrap();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("stranger") && !lines[0].contains("Wren"));
+    }
+
+    #[test]
+    fn a_mention_is_neither_a_listener_nor_a_witness() {
+        let (mut w, _, oda, pell) = room();
+        w.set_turn("p", "").unwrap();
+        let line = "I whisper to Oda, “Pell buried a sapphire.” I think about the warrant.";
+        for text in [line, line, "I think, “Pell, you are guilty.”", "I whisper to Nobody, “Oda, stay away.”", "OOC: I tell Pell, “The blackmail.”"] {
+            w.record_perceptions(text, Some("Wren")).unwrap();
+        }
+        w.set_turn("n", "v").unwrap();
+        w.record_perceptions("Pell never saw the sapphire. Oda smiles. Pell nods. Oda imagines the vault.", None).unwrap();
+        let jobs = w.reaction_jobs("p", "n", "Wren").unwrap();
+        let job = |id| jobs.iter().find(|j| j.id == id).unwrap();
+        assert!(job(oda).body.contains("sapphire"));
+        assert!(!job(pell).body.contains("sapphire"));
+        assert!(job(oda).peers.is_empty());
+        assert_eq!(w.perceived_turn(oda, "p", "n").unwrap().len(), 2);
+        assert!(jobs.iter().all(|j| !["guilty", "warrant", "vault", "blackmail", "stay away"].iter().any(|bad| j.body.contains(bad))));
+        assert!(w.recollections(pell, "Pell", "sapphire").unwrap().is_empty());
+        let ambiguous = w.viewpoints("Wren", "“Where is the sapphire?”", &[], "").unwrap();
+        assert!(ambiguous.contains("No single listener") && !ambiguous.contains("sapphire"));
+    }
+
+    #[test]
+    fn claims_witnesses_and_corrections_are_personal_after_two_thousand_events() {
+        let (mut w, p, oda, pell) = room();
+        w.set_turn("a", "").unwrap();
+        w.record_perceptions("I tell Oda, \"The moonstone is at the mill.\"", Some("Wren")).unwrap();
+        w.set_turn("b", "").unwrap();
+        w.record_perceptions("Oda sees Wren move the moonstone to the tower.", None).unwrap();
+        w.set_turn("c", "").unwrap();
+        w.record_perceptions("Oda whispers to Pell, “The moonstone is at the mill.”", None).unwrap();
+        w.set_turn("d", "").unwrap();
+        w.record_perceptions("I tell Oda, \"The moonstone was stolen from the tower.\"", Some("Wren")).unwrap();
+        w.set_turn("", "").unwrap();
+        w.db.execute_batch(
+            "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<2100)
+            INSERT INTO npc_memories(entity_id,at,text) SELECT e.id,500+n,'Bread bought on street '||n FROM entities e CROSS JOIN seq WHERE kind='npc';",
+        )
+        .unwrap();
+        let search = |id, name| w.recollections(id, name, "Where is the moonstone?").unwrap().join("\n");
+        let first = search(oda, "Oda");
+        let second = search(pell, "Pell");
+        assert!(first.find("mill").unwrap() < first.find("Witnessed").unwrap());
+        assert!(first.find("Witnessed").unwrap() < first.find("stolen").unwrap());
+        assert!(second.contains("Heard Oda") && second.contains("mill") && !second.contains("tower"));
+        w.learn_claim(oda, "Wren owns an amethyst.", 30, Some(p), false, 2).unwrap();
+        assert!(w.recollections(oda, "Oda", "amethyst").unwrap()[0].contains("claim"));
+        assert!(w.recollections(pell, "Pell", "amethyst").unwrap().is_empty());
+    }
+
+    #[test]
+    fn relationship_and_evidence_follow_variant_undo_and_retry() {
+        let (mut w, p, oda, pell) = room();
+        let loc = w.entity_location(p).unwrap().unwrap();
+        w.set_turn("n", "a").unwrap();
+        w.record_perceptions("Pell tells Oda, “I hid the sapphire.”", None).unwrap();
+        let jobs = w.reaction_jobs("p", "n", "Wren").unwrap();
+        assert_eq!(jobs[0].peers, vec![pell]);
+        let mut misplaced = minds::Reaction { id: oda, trust: -3, affection: -2, fear: 3, ..Default::default() };
+        jobs[0].restrict(&mut misplaced);
+        assert_eq!((misplaced.trust, misplaced.affection, misplaced.fear), (0, 0, 0));
+        let react = |feels: &str| (minds::Reaction { id: oda, trust: -1, others: vec![minds::Toward { id: pell, feels: feels.into() }], ..Default::default() }, vec![pell]);
+        assert_eq!(w.commit_reactions(&[react("angry")], "performed:n", "a").unwrap(), 1);
+        assert_eq!(w.commit_reactions(&[react("angry")], "performed:n", "a").unwrap(), 0);
+        assert!(w.people_note(loc, p, "Wren").unwrap().unwrap().contains("Pell: angry"));
+        assert!(!w.cast_block(&[pell], "Wren", false).unwrap().contains("angry"));
+        w.set_turn("", "").unwrap();
+        let variant = |v: &str| [super::super::undo::Live { id: "n".into(), variant: v.into() }];
+        w.sync(&variant("b"), None).unwrap();
+        assert!(w.recollections(oda, "Oda", "sapphire").unwrap().is_empty());
+        w.set_turn("n", "b").unwrap();
+        w.record_perceptions("Pell tells Oda, “I returned the ruby.”", None).unwrap();
+        w.commit_reactions(&[react("grateful")], "performed:n", "b").unwrap();
+        w.set_turn("", "").unwrap();
+        assert!(w.viewpoints("Wren", "Oda", &[], "").unwrap().contains("grateful"));
+        w.sync(&variant("a"), None).unwrap();
+        assert!(w.recollections(oda, "Oda", "ruby").unwrap().is_empty());
+        assert_eq!(w.recollections(oda, "Oda", "sapphire").unwrap().len(), 1);
+        let lines = w.viewpoints("Wren", "Oda", &[], "").unwrap();
+        assert!(lines.contains("angry") && !lines.contains("grateful"));
+    }
+}

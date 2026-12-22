@@ -220,6 +220,12 @@ impl World {
 
     /// Opens a thread unless it's a duplicate, unknown, empty or one too many. Returns its id.
     pub fn open_thread(&self, t: &ThreadIn) -> Result<Option<i64>> {
+        self.open_thread_at(t, self.now()?)
+    }
+
+    /// `open_thread` for something that began at `now`, which may be a while ago: "before nightfall"
+    /// counts from when it was said, not from when it was read.
+    fn open_thread_at(&self, t: &ThreadIn, now: i64) -> Result<Option<i64>> {
         let kind = t.kind.trim().to_lowercase();
         let text = tidy(&t.text, TEXT_MAX);
         if !KINDS.contains(&kind.as_str()) || text.chars().count() < 4 {
@@ -229,7 +235,6 @@ impl World {
         if open.len() >= MAX_OPEN || open.iter().any(|o| same_thread(&o.text, &text)) {
             return Ok(None);
         }
-        let now = self.now()?;
         let due = (t.due_hours > 0).then(|| now + t.due_hours.min(8760) * 60);
         let rev = self.next_thread_rev()?;
         self.db
@@ -283,7 +288,23 @@ impl World {
     /// Applies the Archivist's answer: updates first (they were shown), then new threads.
     /// Returns which of them the world took, as indexes into `k.update` and `k.open`: a new
     /// thread repeating one already open isn't opened.
+    #[cfg(test)]
     pub fn keep_threads(&self, k: &Keeping, allowed: &[i64]) -> Result<(Vec<usize>, Vec<usize>)> {
+        self.keep_threads_at(k, allowed, self.now()?)
+    }
+
+    /// One reading by the Archivist and how far it got (`upto`, the last message it covered), both
+    /// or neither: a reading half written and then read again would count a kept promise twice.
+    /// `at` is the story's time when that message was told.
+    pub fn keep_reading(&self, k: &Keeping, allowed: &[i64], at: i64, upto: &str) -> Result<(Vec<usize>, Vec<usize>)> {
+        let tx = self.tx()?;
+        let r = self.keep_threads_at(k, allowed, at)?;
+        self.set_meta("threads_upto", upto)?;
+        tx.commit().map_err(err)?;
+        Ok(r)
+    }
+
+    fn keep_threads_at(&self, k: &Keeping, allowed: &[i64], at: i64) -> Result<(Vec<usize>, Vec<usize>)> {
         let mut changed = Vec::new();
         let mut seen = HashSet::new();
         for (i, u) in k.update.iter().enumerate().take(MAX_UPDATES) {
@@ -293,7 +314,16 @@ impl World {
         }
         let mut opened = Vec::new();
         for (i, t) in k.open.iter().enumerate().take(MAX_NEW) {
-            if self.open_thread(t)?.is_some() {
+            // The Archivist sometimes turns the narrator's assignment or
+            // the next conversational beat into a lasting player goal.
+            if t.kind.trim().eq_ignore_ascii_case("objective") {
+                let text = tidy(&t.text, TEXT_MAX).to_lowercase();
+                if ["react to ", "write a response ", "narrate ", "continue the scene", "decide what to order", "choose what to order"]
+                    .iter().any(|prefix| text.starts_with(prefix)) {
+                    continue;
+                }
+            }
+            if self.open_thread_at(t, at)?.is_some() {
                 opened.push(i);
             }
         }
@@ -378,7 +408,12 @@ impl World {
             return Ok(());
         }
         let player: String = match self.player()? {
-            Some(p) => self.db.query_row("SELECT name FROM entities WHERE id = ?1", params![p], |r| r.get(0)).map_err(err)?,
+            Some(p) => {
+                // An Archivist status change is not a notification to an absent creditor.
+                let Some(here) = self.entity_location(p)? else {return Ok(())};
+                if self.entity_location(owed)? != Some(here) {return Ok(())}
+                self.db.query_row("SELECT name FROM entities WHERE id = ?1", params![p], |r| r.get(0)).map_err(err)?
+            }
             None => return Ok(()),
         };
         let trust: i32 = self.db.query_row("SELECT trust FROM npc_minds WHERE entity_id = ?1", params![owed], |r| r.get(0)).map_err(err)?;
@@ -425,6 +460,18 @@ mod tests {
     }
 
     #[test]
+    fn writing_directions_and_routine_choices_are_not_goals() {
+        let w = World::in_memory().unwrap();
+        let k = Keeping { open: vec![
+            t("objective", "React to the news with surprise", 0),
+            t("objective", "Decide what to order at the café", 0),
+            t("objective", "Deliver the medicine to the café before sundown", 5),
+        ], ..Default::default() };
+        assert_eq!(w.keep_threads(&k, &[]).unwrap().1, [2]);
+        assert_eq!(w.open_threads().unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_broken_promise_costs_trust_and_keeping_one_earns_it() {
         let mut w = World::in_memory().unwrap();
         let p = w.ensure_player("Wren", "Ashford").unwrap();
@@ -448,6 +495,12 @@ mod tests {
         let id = w.open_thread(&t("debt", "Pay Mira back the ten silver", 0)).unwrap().unwrap();
         w.update_thread(&UpdateIn { id, status: "done".into(), note: "Paid her back.".into() }, &[id]).unwrap();
         assert_eq!(trust(&w), start - 2, "kept");
+        let away = w.add_location(None, "settlement", "Farwick", 2, "authored").unwrap();
+        w.move_entity(mira, away).unwrap();
+        let id = w.open_thread(&t("promise", "Deliver the private parcel", 0)).unwrap().unwrap();
+        w.update_thread(&UpdateIn { id, status: "done".into(), note: "Delivered.".into() }, &[id]).unwrap();
+        assert_eq!(trust(&w), start - 2, "an absent person has not learned of the delivery");
+        assert!(w.recollections(mira,"Mira","parcel").unwrap().is_empty());
     }
 
     #[test]

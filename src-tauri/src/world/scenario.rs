@@ -267,16 +267,22 @@ impl World {
 
     /// Stores a compiled scenario, cleaned: names trimmed, conditions and kinds checked.
     pub fn set_scenario(&self, sections: &str, mut s: Scenario) -> Result<()> {
-        s.milestones.retain(|m| !m.name.trim().is_empty() && !m.when.is_empty());
-        for m in &mut s.milestones {
-            m.when.retain(|c| CONDITIONS.contains(&c.kind.as_str()));
-        }
-        s.endings.retain(|e| !e.name.trim().is_empty() && !e.when.is_empty());
+        // One with a condition the engine can't judge goes whole. With only that condition taken
+        // out, whatever was left decided it alone, and with nothing left it held at once: a story
+        // could reach its ending on the first turn.
+        let judged = |name: &str, when: &[Condition]| {
+            let ok = !when.is_empty() && when.iter().all(|c| CONDITIONS.contains(&c.kind.as_str()));
+            if !ok && !name.trim().is_empty() {
+                eprintln!("[ai] scenario: {name:?} left out, its conditions can't be checked");
+            }
+            ok && !name.trim().is_empty()
+        };
+        s.milestones.retain(|m| judged(&m.name, &m.when));
+        s.endings.retain(|e| judged(&e.name, &e.when));
         for e in &mut s.endings {
             if !ENDING_KINDS.contains(&e.kind.as_str()) {
                 e.kind = "good".into();
             }
-            e.when.retain(|c| CONDITIONS.contains(&c.kind.as_str()));
         }
         s.timeline.retain(|t| !t.what.trim().is_empty() && t.day >= 1);
         self.set_meta("scenario", &serde_json::to_string(&s).map_err(err)?)?;
@@ -386,7 +392,8 @@ impl World {
                 if !m.requires.iter().all(|r| self.marked("milestone", r.trim()).unwrap_or(false)) {
                     continue;
                 }
-                let mut ok = true;
+                // No conditions (a scenario saved before set_scenario checked): never, not always.
+                let mut ok = !m.when.is_empty();
                 for c in &m.when {
                     ok &= self.holds(c)?;
                 }
@@ -400,7 +407,7 @@ impl World {
         // An ending, the first that holds.
         if self.meta("ending")?.is_none() {
             for e in &s.endings {
-                let mut ok = true;
+                let mut ok = !e.when.is_empty();
                 for c in &e.when {
                     ok &= self.holds(c)?;
                 }
@@ -475,6 +482,29 @@ mod tests {
     use super::*;
 
     const CARD: &str = "A plague port on the edge of the empire.\n\nSituation: The governor is the one poisoning the wells.\n\nGoal: Find out who is poisoning the wells and stop them.\n\nMilestones:\n- Get the well-keeper's ledger.\n\nEndings:\n- Good: the governor is dead.\n\nTimeline:\n- Day 3, the riots start.";
+
+    #[test]
+    fn an_ending_that_cant_be_checked_never_comes_by_itself() {
+        let w = World::in_memory().unwrap();
+        w.ensure_player("Wren", "Dock").unwrap();
+        let odd = || Condition { kind: "feels_right".into(), ..Default::default() };
+        let day = || Condition { kind: "day".into(), subject: String::new(), value: 1 };
+        w.set_scenario(CARD, Scenario {
+            milestones: vec![Milestone { name: "Odd".into(), when: vec![odd()], ..Default::default() }],
+            endings: vec![
+                Ending { name: "Only odd".into(), kind: "good".into(), when: vec![odd()] },
+                Ending { name: "Half odd".into(), kind: "good".into(), when: vec![day(), odd()] },
+            ],
+            ..Default::default()
+        }).unwrap();
+        let s = w.scenario().unwrap().unwrap();
+        assert!(s.milestones.is_empty() && s.endings.is_empty());
+        // One saved before this was checked holds no conditions at all.
+        let old = Scenario { milestones: vec![Milestone { name: "Bare".into(), ..Default::default() }], endings: vec![Ending { name: "Bare".into(), kind: "good".into(), when: vec![] }], ..Default::default() };
+        w.set_meta("scenario", &serde_json::to_string(&old).unwrap()).unwrap();
+        w.advance_scenario().unwrap();
+        assert!(w.meta("ending").unwrap().is_none() && !w.marked("milestone", "Bare").unwrap());
+    }
 
     #[test]
     fn the_narrator_never_sees_the_goal_or_the_endings() {

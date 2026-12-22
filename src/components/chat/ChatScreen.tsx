@@ -401,6 +401,8 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   };
   /* Something failed three times in a row: an error card with a retry. */
   const [failure, setFailure] = useState<{ title: string; retry: () => void } | null>(null);
+  // Something wrong with this story's save, as the backend found it (Fate.warning).
+  const [warning, setWarning] = useState<string | null>(null);
   const failed = failure?.title;
   // The online storyteller's popup chose the local model: the turn that failed goes again now.
   const failureRef = useRef(failure);
@@ -445,6 +447,8 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   };
   const baseline = useRef(initial);
   const latest = useRef(chat);
+  // Nudges the player took back, so a reading that comes in late doesn't bring one back.
+  const withdrawn = useRef(new Set<string>());
   latest.current = chat;
   // Messages already there when the story opened, all but the newest two: they appear at once.
   // Each message fades in with a blur, and a long story starting a thousand of those together
@@ -544,6 +548,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
         .then((f) => {
           if (!f) return;
           setFate(f);
+          if (f.warning) setWarning(f.warning);
           const now = latest.current.messages;
           const tail = now[now.length - 1];
           // Only while that reply is still the newest message: anything later can't be undone.
@@ -1050,10 +1055,12 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     const text = smartQuotes(raw.trim());
     if (!text) return;
     act(`nudged ${quote(text, 400)}`);
+    withdrawn.current.delete(text);
     setChat((c) => ({ ...c, nudges: [...(c.nudges ?? []).filter((t) => t !== text), text] }));
     void readNudge(ctxFor(latest.current.messages), text)
       .then((r) => {
-        if (!r?.keep) return;
+        // Taken back while it was being read: it stays gone.
+        if (!r?.keep || withdrawn.current.has(text)) return;
         act(`that nudge is kept from now on: ${quote(text)}`);
         setChat((c) => {
           const nudges = (c.nudges ?? []).filter((t) => t !== text);
@@ -1065,14 +1072,18 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       .catch((e) => log("warn", `[player] the nudge wasn't read yet, the turn will read it: ${String(e)}`));
   };
   const dropNudge = (i: number) => {
-    act(`removed a waiting nudge: ${quote(latest.current.nudges?.[i] ?? "")}`);
+    const text = latest.current.nudges?.[i];
+    act(`removed a waiting nudge: ${quote(text ?? "")}`);
+    if (text) withdrawn.current.add(text);
     setChat((c) => {
       const nudges = (c.nudges ?? []).filter((_, j) => j !== i);
       return { ...c, nudges: nudges.length ? nudges : undefined };
     });
   };
   const dropKept = (i: number) => {
-    act(`cleared a kept nudge: ${quote(latest.current.kept?.[i] ?? "")}`);
+    const text = latest.current.kept?.[i];
+    act(`cleared a kept nudge: ${quote(text ?? "")}`);
+    if (text) withdrawn.current.add(text);
     setChat((c) => {
       const kept = (c.kept ?? []).filter((_, j) => j !== i);
       return { ...c, kept: kept.length ? kept : undefined };
@@ -1278,7 +1289,8 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     const m = messages[i];
     if (!m) return;
     act(`Replay From Here on ${m.id}: ${messages.length - i - 1} later message(s) removed, ${quote(messageText(m))} became ${quote(text)}`);
-    const next = [...messages.slice(0, i), withText(m, text)];
+    // A replay starts a new journal entry even when the player returns to an earlier wording.
+    const next = [...messages.slice(0, i), { ...withText(m, text), id: crypto.randomUUID() }];
     setChat((c) => ({ ...c, messages: next }));
     saveChat({ ...latest.current, messages: next });
     setEditAsk(null);
@@ -1727,6 +1739,17 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
               </div>
             </div>
           )}
+          {warning && !busy && (
+            <div className="chat-fate is-error" role="alert">
+              <TriangleAlert className="chat-fate-icon" strokeWidth={2} aria-hidden />
+              <div className="chat-fate-title">{warning}</div>
+              <div className="chat-dialog-row">
+                <button type="button" className="chat-db" aria-label="Dismiss" onClick={() => setWarning(null)}>
+                  <X strokeWidth={2.4} />
+                </button>
+              </div>
+            </div>
+          )}
           {failure && !busy && (
             <div className="chat-fate is-error" role="alert">
               <TriangleAlert className="chat-fate-icon" strokeWidth={2} aria-hidden />
@@ -1833,6 +1856,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
               className="chat-input"
               rows={1}
               aria-label="Message"
+              title={designing ? undefined : "Keep thoughts in your chat and out of story prompts with [private]…[/private]."}
               placeholder={designing ? "What Do You Want to Play?" : "Type a Message..."}
               disabled={queued}
               value={draft}

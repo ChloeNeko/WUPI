@@ -87,10 +87,12 @@ pub struct StoryIn {
     pub card: CardIn,
     #[serde(default)]
     pub members: Vec<PersonIn>,
+    #[serde(deserialize_with = "super::privacy::player")]
     pub player: PersonIn,
     #[serde(default)]
     pub codex: Vec<CodexEntryIn>,
     pub profile: ProfileIn,
+    #[serde(deserialize_with = "super::privacy::history")]
     pub history: Vec<MessageIn>,
     /// The narrator message being rerolled (left out of history), so its world changes are
     /// stashed instead of thrown away.
@@ -104,7 +106,7 @@ pub struct StoryIn {
     #[serde(default = "super::systems::Systems::all_on", deserialize_with = "super::systems::settled")]
     pub systems: super::systems::Systems,
     /// Nudges the player keeps until they clear them, oldest first (nudge.rs).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::privacy::kept")]
     pub kept: Vec<String>,
     /// The newest message, just reworded with Fix Wording: the words changed, what happened
     /// stays (World::sync_as).
@@ -221,8 +223,34 @@ pub fn style_block(s: &StoryIn) -> String {
 
 /// The card, any group members, and the player character, as tagged blocks.
 pub fn world_block(s: &StoryIn, max_desc: usize) -> String {
-    let cut = |t: &str| -> String {
-        let t = clean(t);
+    card_block(s,max_desc,false)
+}
+
+/// Characters of description the storyteller's prompt holds in all: four cards at their fullest.
+/// Nothing limits how many members a group has, and each one's card counted on its own could fill
+/// the prompt until no earlier scene fit.
+const NARRATED_CHARS: usize = 24_000;
+
+/// The most characters each of these may keep so that together they fit `total`: short ones stay
+/// whole, and the long ones share what's left evenly.
+pub(crate) fn fair_share(lens: &[usize], most: usize, total: usize) -> usize {
+    let mut lens: Vec<usize> = lens.iter().map(|n| (*n).min(most)).collect();
+    lens.sort_unstable();
+    let (mut left, mut count) = (total, lens.len());
+    for n in lens {
+        if n * count > left {
+            return left / count;
+        }
+        left -= n;
+        count -= 1;
+    }
+    most
+}
+
+fn card_block(s: &StoryIn, max_desc: usize, for_narration:bool) -> String {
+    let cut = |t: &str, max_desc: usize| -> String {
+        let mut t = clean(t);
+        if for_narration { super::privacy::remove_private_labels(&mut t); }
         if t.chars().count() > max_desc { t.chars().take(max_desc).collect::<String>() + "..." } else { t }
     };
     let tag = match s.card.kind.as_str() {
@@ -234,6 +262,13 @@ pub fn world_block(s: &StoryIn, max_desc: usize) -> String {
     // A scenario's goal, milestones, endings and timeline are never shown to any AI that plays
     // the story; only the Scenarist reads them (world/scenario.rs).
     let story = crate::world::scenario::split(&s.card.description).0;
+    let max_desc = if for_narration {
+        let lens: Vec<usize> = [story.as_str(), s.player.description.as_str()].into_iter().chain(s.members.iter().map(|m| m.description.as_str())).map(|t| t.chars().count()).collect();
+        fair_share(&lens, max_desc, NARRATED_CHARS)
+    } else {
+        max_desc
+    };
+    let cut = |t: &str| cut(t, max_desc);
     let mut out = format!("<{tag} name=\"{}\"{cast}>\n{}\n</{tag}>\n", attr(&clean(&s.card.name)), cut(&story));
     for m in &s.members {
         out += &format!("<member name=\"{}\">\n{}\n</member>\n", attr(&clean(&m.name)), cut(&m.description));
@@ -321,7 +356,17 @@ pub fn as_told(s: &StoryIn, text: &str) -> String {
 /// The narrator's system turn with the story's threads, as snapshotted at the last epoch cut
 /// (world/threads.rs). Between cuts it never changes, so the prompt stays append-only.
 pub fn narrator_system_with(s: &StoryIn, threads: &str) -> String {
-    system(&narrator_instructions(s), &(style_block(s) + &world_block(s, 6000) + threads + &legacy_block(s)))
+    system(&narrator_instructions(s), &(style_block(s) + &card_block(s, 6000, true) + threads + &legacy_block(s)))
+}
+
+pub fn personal_answer(s: &StoryIn, speaker: &str, question: &str, view: &str) -> String {
+    let speaker = untag(&clean(speaker)).replace(['[', ']', '\r', '\n'], " ");
+    let header = if matches!(s.card.kind.as_str(),"world"|"scenario") || s.card.cast.as_deref()==Some("group") {
+        format!("The first line must be exactly [{speaker}]. On the second line write the answer in double quotes.")
+    } else { String::new() };
+    let user = format!("<speaker>{}</speaker>\n<asking>{}</asking>\n{view}\n<question>{}</question>",
+        speaker, untag(&clean(&s.player.name)), untag(&clean(question)));
+    format!("{BOS}{}{}{MODEL_OPEN}",turn("system",&format!("{}\n{header}",prompt::PERSONAL_ANSWER)),turn("user",&user))
 }
 
 /// The narrator's instructions, with only the story kind and New Life notes this story needs.
@@ -334,6 +379,8 @@ pub(crate) fn narrator_instructions(s: &StoryIn) -> String {
     };
     let base = if s.systems.engine_narrator { prompt::NARRATOR } else { prompt::NARRATOR_BARE };
     let mut i = format!("{base}\n\n{kind}");
+    i += "\n\nBegin directly in the scene. Keep planning, instructions, player identity summaries and commentary about writing out of the reply.";
+    i += "\n\nKeep the player's inner life private. No character can hear thoughts, read the player's card, perceive an unspoken plan or recognize a hidden identity without a witnessed reveal. Do not invent a look, nervous gesture, confession or bodily reaction to expose it. A whisper reaches only its listener. A name in a conversation does not make that person present. Keep speakers distinct and identify who heard or saw important events. Preserve uncertainty and admit missing knowledge. Never fill gaps in the past with invented sensory details or motives.";
     // Worlds and Scenarios are written person by person, like a Group, so everyone who speaks
     // shows under their own name (src/lib/speakers.ts). Every story with a cast can be cued.
     if matches!(s.card.kind.as_str(), "world" | "scenario") {
@@ -419,6 +466,12 @@ pub fn afterword_turn(text: &str) -> String {
     turn("user", &format!("<afterword>\n{}\n</afterword>", untag(&clean(text))))
 }
 
+/// The first of those messages when the epilogue, whose request holds the rules for them, no
+/// longer fits: the rules come with it.
+pub fn afterword_opening(text: &str) -> String {
+    turn("user", &format!("<story_over>\n{}\n</story_over>\n<afterword>\n{}\n</afterword>", prompt::AFTERWORD.trim(), untag(&clean(text))))
+}
+
 /// The player gave up after dying. Carries the epilogue and afterword instructions once, so the
 /// conversation after it stays append-only.
 pub fn epilogue_request(died_at: Option<&str>) -> String {
@@ -450,10 +503,8 @@ pub fn message_xml(s: &StoryIn, m: &MessageIn, text: &str) -> String {
 /// The newest messages for side jobs that don't need the whole story, as <message>s.
 pub fn transcript(s: &StoryIn, history: &[MessageIn], max_msgs: usize) -> String {
     let start = history.len().saturating_sub(max_msgs);
-    history[start..]
-        .iter()
-        .filter(|m| !m.text.trim().is_empty())
-        .map(|m| message_xml(s, m, &clean(&m.text)))
+    (start..history.len()).filter(|&i| !history[i].text.trim().is_empty() && !is_commentary(history,i))
+        .map(|i| message_xml(s, &history[i], &clean(&super::privacy::shared_text(history,i))))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -464,9 +515,7 @@ pub fn transcript_plain(s: &StoryIn, history: &[MessageIn], max_msgs: usize) -> 
     let start = history.len().saturating_sub(max_msgs);
     let narrator = clean(&s.card.name);
     let player = clean(&s.player.name);
-    history[start..]
-        .iter()
-        .filter(|m| !m.text.trim().is_empty())
+    scene_messages(history, start)
         .map(|m| {
             let who = if m.role == "player" { &player } else { &narrator };
             format!("{who}: {}", clean(&m.text))
@@ -532,8 +581,36 @@ pub fn interpreter_request(s: &StoryIn, state_json: &str, player_text: &str, sai
 
 /// The few messages before the player's turn, with every piece of dialogue taken out.
 pub fn interpreter_story(s: &StoryIn, before: &[MessageIn]) -> String {
-    let quiet: Vec<MessageIn> = before.iter().map(|m| MessageIn { text: speech::without(&m.text), ..m.clone() }).collect();
+    let mut quiet: Vec<MessageIn> = before.iter().enumerate().rev()
+        .filter(|(i, _)| !is_commentary(before, *i)).take(4)
+        .map(|(_, m)| MessageIn { text: speech::without(&m.text), ..m.clone() }).collect();
+    quiet.reverse();
     transcript_plain(s, &quiet, 4)
+}
+
+/// Commentary stays in the conversation but is not evidence for simulation or memories.
+fn scene_messages(history: &[MessageIn], start: usize) -> impl Iterator<Item=&MessageIn> {
+    history.iter().enumerate().skip(start)
+        .filter(|(i,m)| !m.text.trim().is_empty() && !is_commentary(history,*i))
+        .map(|(_,m)|m)
+}
+
+pub(super) fn is_commentary(history: &[MessageIn], i: usize) -> bool {
+    let m = &history[i];
+    m.afterword || if m.role == "player" {
+        speech::is_ooc(&m.text)
+    } else {
+        i > 0 && history[i - 1].role == "player" && speech::is_ooc(&history[i - 1].text)
+    }
+}
+
+pub fn ooc_turn(s: &StoryIn) -> bool {
+    s.history.len().checked_sub(1).is_some_and(|i| is_commentary(&s.history, i))
+}
+
+pub fn last_scene(history: &[MessageIn]) -> Option<&MessageIn> {
+    history.iter().enumerate().rev().find(|(i, m)| m.role == "narrator" && !is_commentary(history, *i)
+        && !speech::private_exchange(&m.text) && (*i==0 || !speech::private_exchange(&history[*i-1].text))).map(|(_, m)| m)
 }
 
 /// The part of every interpreter prompt that never changes, for warming its slot ahead of time.
@@ -609,7 +686,7 @@ fn tracker_examples() -> &'static str {
         );
         out += &one(
             view("Day 3, 08:30", (911, "Saltgate Market"), &[(912, "Tar Lane")], &[(913, "Bel", "wary")], &[], &[(915, "basket of eels")]),
-            "Grey morning light spills over the stalls. Bel keeps her eyes on her scales, and the gulls fight over a fish head beside the basket of eels.",
+            "Grey morning light spills over the stalls. Bel slides a cup of tea across the counter to you. You leave it untouched. Bel takes a sip from her own cup and watches the gulls fight over a fish head beside the basket of eels.",
             serde_json::json!({ "changes": [] }),
         );
         out += &one(
@@ -636,7 +713,8 @@ pub fn performer_prompt(s: &StoryIn, job: &str) -> String {
 
 /// The part of every Performer request in a story that never changes, for warming its slot.
 pub fn performer_prefix(s: &StoryIn) -> String {
-    BOS.to_string() + &turn("system", &system(prompt::PERFORMER, &(world_block(s, 1500) + &voice_block(s))))
+    // Character decisions must not read private player notes or the rest of the cast's cards.
+    BOS.to_string() + &turn("system", &system(prompt::PERFORMER, &voice_block(s)))
 }
 
 /* Archivist and recap */
@@ -675,7 +753,7 @@ pub fn prompter_prompt(s: &StoryIn, people: &[(i64, String)], nudge: &str) -> St
         let list: Vec<String> = people.iter().map(|(id, name)| format!("{id}: {}", clean(name))).collect();
         user += &format!("<people>\n{}\n</people>\n", list.join("\n"));
     }
-    if let Some(n) = s.history.iter().rev().find(|m| m.role == "narrator" && !m.text.trim().is_empty()) {
+    if let Some(n) = last_scene(&s.history) {
         let t = clean(&n.text);
         let t = if t.chars().count() > 1500 { t.chars().take(1500).collect::<String>() + "..." } else { t };
         user += &format!("<story>\n{t}\n</story>\n");
@@ -691,11 +769,11 @@ pub fn developer_prompt(s: &StoryIn, job: &str) -> String {
 }
 
 /// Messages as <message>s, each clipped, for side jobs reading a stretch of story.
-pub fn exchange(s: &StoryIn, msgs: &[MessageIn], clip_chars: usize) -> String {
-    msgs.iter()
-        .filter(|m| !m.text.trim().is_empty() && !m.afterword)
-        .map(|m| {
-            let t = clean(&m.text);
+pub fn exchange(s: &StoryIn, range: std::ops::Range<usize>, clip_chars: usize) -> String {
+    range.filter(|&i| !s.history[i].text.trim().is_empty() && !is_commentary(&s.history, i))
+        .map(|i| {
+            let m=&s.history[i];
+            let t = clean(&super::privacy::shared_text(&s.history,i));
             let t = if t.chars().count() > clip_chars { t.chars().take(clip_chars).collect::<String>() + "..." } else { t };
             message_xml(s, m, &t)
         })
@@ -705,15 +783,41 @@ pub fn exchange(s: &StoryIn, msgs: &[MessageIn], clip_chars: usize) -> String {
 
 /* Crafter */
 
+/// Whether the story itself says who the player character is or what they carry, for a Player
+/// Card with nothing written on it.
+pub fn player_described(s: &StoryIn) -> bool {
+    if s.card.description.contains("<player_role>") {
+        return true;
+    }
+    const HELD: [&str; 40] = [
+        "pocket", "pockets", "pack", "backpack", "bag", "satchel", "belt", "purse", "pouch", "coat", "cloak", "sleeve", "boot", "sheath", "scabbard", "holster", "hand", "hands", "fist", "fingers",
+        "palm", "grip", "shoulder", "wrist", "neck", "coin", "coins", "money", "wallet", "sword", "blade", "knife", "dagger", "bow", "staff", "gun", "pistol", "key", "letter", "armor",
+    ];
+    let opening = scene_messages(&s.history, 0).find(|m| m.role == "narrator").map(|m| crate::world::words::normalize(&speech::without(&m.text))).unwrap_or_default();
+    let name = crate::world::words::normalize(&format!("{}'s", clean(&s.player.name)));
+    let words: Vec<&str> = opening.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|w| !w.is_empty()).collect();
+    words.iter().enumerate().any(|(i, w)| (["your", "my"].contains(w) || *w == name.trim()) && words[i + 1..].iter().take(3).any(|x| HELD.contains(x)))
+}
+
 /// A character sheet from a name and description.
 pub fn crafter_prompt(s: &StoryIn, name: &str, description: &str) -> String {
     // The card and any members, without the story's player block (the character is the subject).
     let block = world_block(s, 1500);
     let card = block[..block.rfind("<player name=").unwrap_or(block.len())].trim_end().to_string();
     let sys = system(prompt::CRAFTER, &card);
-    let mut user = format!("<character name=\"{}\">\n{}\n</character>", attr(&clean(name)), clean(description));
+    // A blank Player Card: the part the story's card gives them, or an ordinary person. Left empty,
+    // a retired duelist with a rapier came out a penniless beginner (lab, Dec 2026).
+    let mut description = clean(description);
+    if description.trim().is_empty() {
+        let role = s.card.description.split_once("<player_role>").map(|(_, r)| clean(r.split("</player_role>").next().unwrap_or(r))).unwrap_or_default();
+        description = match role.trim() {
+            "" => "Nothing is written about them: an ordinary adult of this world, of modest means.".into(),
+            r => r.chars().take(2000).collect(),
+        };
+    }
+    let mut user = format!("<character name=\"{}\">\n{description}\n</character>", attr(&clean(name)));
     // How the story opens can say what they're carrying and how much money they have.
-    let opening = s.history.iter().find(|m| m.role == "narrator" && !m.text.trim().is_empty()).map(|m| clean(&speech::without(&m.text))).unwrap_or_default();
+    let opening = scene_messages(&s.history, 0).find(|m| m.role == "narrator").map(|m| clean(&speech::without(&m.text))).unwrap_or_default();
     if !opening.is_empty() {
         user += &format!("\n<opening>\n{opening}\n</opening>");
     }
@@ -749,12 +853,14 @@ pub fn bonds_prompt(s: &StoryIn, cards: &[(String, String, String)]) -> String {
 /* Cartographer */
 
 /// The Cartographer's system turn is the same for every job in a story, so its slot keeps it.
-fn cartographer_prefix(s: &StoryIn) -> String {
+pub fn cartographer_prefix(s: &StoryIn) -> String {
     BOS.to_string() + &turn("system", &system(prompt::CARTOGRAPHER, &world_block(s, 2000)))
 }
 
 /// The same Cartographer request again, with the overused names its answer used listed as
-/// <avoid_names> at the end of the job.
+/// <avoid_names> at the end of the job. How names were once put right, at the price of writing
+/// everyone again (place_names.rs asks for the names alone); kept to measure against.
+#[cfg(test)]
 pub fn avoiding(prompt: &str, names: &[String]) -> String {
     let tail = format!("<turn|>\n{MODEL_OPEN}");
     match prompt.strip_suffix(&tail) {
@@ -769,36 +875,94 @@ pub fn avoiding(prompt: &str, names: &[String]) -> String {
 /// the card and the Player Card alone: a story the player opened on "I walk through the door
 /// of our small apartment" began in a ruined exclusion zone from the Player Card's own setting.
 pub fn opening_text(s: &StoryIn) -> &str {
-    let first = s.history.iter().find(|m| !m.text.trim().is_empty());
-    match first {
-        Some(m) if m.role == "narrator" => &m.text,
-        Some(m) if m.role == "player" && !m.afterword && !speech::is_ooc(&m.text) => &m.text,
-        _ => s.history.iter().find(|m| m.role == "narrator" && !m.text.trim().is_empty()).map(|m| m.text.as_str()).unwrap_or(""),
-    }
+    scene_messages(&s.history, 0).next().map_or("", |m| m.text.as_str())
 }
 
 /// The player's first turn, when it answers the card's introduction, dialogue taken out. None
 /// when the story opens on the player's own turn (that turn is the opening) or before they've
 /// answered.
 fn first_reply(s: &StoryIn) -> Option<String> {
-    let first = s.history.iter().position(|m| !m.text.trim().is_empty())?;
-    if s.history[first].role != "narrator" {
+    let mut scene = scene_messages(&s.history, 0);
+    if scene.next()?.role != "narrator" {
         return None;
     }
-    let reply = s.history[first + 1..].iter().find(|m| m.role == "player" && !m.afterword && !m.text.trim().is_empty())?;
+    let reply = scene.find(|m| m.role == "player")?;
     let text = clean(&speech::without(&reply.text));
     (!text.trim().is_empty()).then_some(text)
 }
 
+/// Whether the introduction says where the story starts, so its place can be built before the
+/// player answers. One that asks them ("where do you begin? Leave blank for a random scenario")
+/// can't be.
+pub fn opening_sets_scene(s: &StoryIn) -> bool {
+    const ASKS: [&str; 24] = [
+        "choose", "select", "leave blank", "random", "fill in", "fill out", "customize", "where do you", "where are you", "where would you", "where will you", "who are you", "who will you", "who do you",
+        "what is your name", "what's your name", "when does", "which", "tell me", "describe your", "option", "options", "scenario", "template",
+    ];
+    if scene_messages(&s.history, 0).next().is_none_or(|m| m.role != "narrator") {
+        return false;
+    }
+    let opening = clean(&speech::without(opening_text(s)));
+    opening.trim().chars().count() >= 80 && !opening.contains(['[', '{']) && !crate::world::words::any(&opening, &ASKS)
+}
+
+/// Whether the player's answer leaves the introduction's place as it stands: they act in it, and
+/// say nothing of where, when or who they are instead. Leans toward no: then the place is built
+/// from the answer too, as it always was.
+pub fn answer_keeps_start(s: &StoryIn) -> bool {
+    const SETS: [&str; 46] = [
+        "start", "starts", "starting", "begin", "begins", "beginning", "opening", "setting", "scene", "scenario", "story", "location", "year", "years", "century", "decade", "in a city", "in a town",
+        "in a village", "city of", "town of", "village of", "later", "earlier", "ago", "meanwhile", "elsewhere", "instead", "actually", "wake", "woke", "awake", "tomorrow", "yesterday", "skip", "random",
+        "anywhere", "somewhere", "i am a", "i'm a", "i am an", "i'm an", "i am the", "i'm the", "my name is", "back at",
+    ];
+    // Only spoken words, or none: the request is the same one with or without them.
+    let Some(reply) = first_reply(s).filter(|r| r.contains(char::is_alphanumeric)) else { return true };
+    if speech::is_ooc(&reply) || reply.chars().count() > 1200 || crate::world::words::any(&reply, &SETS) {
+        return false;
+    }
+    let lower = |t: &str| t.to_lowercase().replace('\u{2019}', "'");
+    let mut known = lower(&format!("{} {} {} {} {}", opening_text(s), s.card.name, s.card.description, s.player.name, s.player.description));
+    for m in &s.members {
+        known += &lower(&format!(" {} {}", m.name, m.description));
+    }
+    for e in &s.codex {
+        known += &lower(&format!(" {}", e.keywords.join(" ")));
+    }
+    let known: std::collections::HashSet<&str> = known.split(|c: char| !c.is_alphanumeric()).collect();
+    let me = lower(&clean(&s.player.name));
+    let mut acts = false;
+    for sentence in reply.split(['.', '!', '?', '\n']) {
+        for (i, w) in sentence.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '\u{2019}')).filter(|w| !w.is_empty()).enumerate() {
+            let word = lower(w);
+            let word = word.split('\'').next().unwrap_or("");
+            acts |= ["i", "my", "me", "we"].contains(&word) || (word.len() > 2 && me.split_whitespace().any(|n| n == word));
+            // A year, or a name nothing so far has mentioned.
+            if word.chars().filter(char::is_ascii_digit).count() >= 3 || (i > 0 && word != "i" && w.chars().next().is_some_and(char::is_uppercase) && !known.contains(word)) {
+                return false;
+            }
+        }
+    }
+    acts
+}
+
+/// `cartographer_start_prompt` before the player has answered.
+pub fn cartographer_opening_prompt(s: &StoryIn, known_places: &[String]) -> String {
+    start_prompt(s, known_places, None)
+}
+
 /// The place the story opens in, from how it opens (dialogue taken out).
 pub fn cartographer_start_prompt(s: &StoryIn, known_places: &[String]) -> String {
+    start_prompt(s, known_places, first_reply(s))
+}
+
+fn start_prompt(s: &StoryIn, known_places: &[String], reply: Option<String>) -> String {
     let opening = clean(&speech::without(opening_text(s)));
     let mut user = String::from("<start/>\n");
     user += &if opening.is_empty() { "<opening/>".to_string() } else { format!("<opening>\n{opening}\n</opening>") };
     // The world is built once the player has answered the introduction (ai_prewarm), so the
     // answer is there to read: an opening that asks where to start ("leave blank for a random
     // scenario") was once built in Moscow while the player asked for Atlanta (friend's logs).
-    if let Some(reply) = first_reply(s) {
+    if let Some(reply) = reply {
         user += &format!("\n<reply>\n{}\n</reply>", reply.chars().take(1200).collect::<String>().trim());
     }
     if !known_places.is_empty() {
@@ -1074,7 +1238,10 @@ mod kind_tests {
         s.history.push(msg("n1", "narrator", "She looks up."));
         assert_eq!(opening_text(&s), "*I walk through the door of our small apartment.*", "the player's opening still comes first");
         s.history = vec![msg("p1", "player", "OOC: how does this work?"), msg("n1", "narrator", "It works like this.")];
-        assert_eq!(opening_text(&s), "It works like this.", "a question outside the story isn't where it opens");
+        assert_eq!(opening_text(&s), "", "neither half of an out-of-character exchange opens a scene");
+        s.history.push(msg("p2", "player", "I open the attic door."));
+        assert_eq!(opening_text(&s), "I open the attic door.");
+        assert!(!crafter_prompt(&s, "Wren", "").contains("It works like this."));
         s.history = vec![msg("n0", "narrator", "The tavern is loud."), msg("p1", "player", "I sit.")];
         assert_eq!(opening_text(&s), "The tavern is loud.", "an introduction is the opening");
         assert!(cartographer_start_prompt(&s, &[]).contains("<opening>\nThe tavern is loud.\n</opening>"));

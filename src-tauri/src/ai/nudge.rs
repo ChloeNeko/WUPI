@@ -137,6 +137,13 @@ pub fn key(text: &str) -> String {
     super::story::choice_key(text)
 }
 
+/// Who was there when a nudge was read: what it asks of them only holds for them.
+pub fn cast(people: &[(i64, String)]) -> String {
+    let mut all: Vec<String> = people.iter().map(|(id, name)| format!("{id} {name}")).collect();
+    all.sort();
+    format!("{:x}", super::story::hash(&all.join("|")))
+}
+
 /// The Prompter's answer shape, ids limited to the people offered. Written in this order, so
 /// what it decides about keeping and overruling comes before the words it passes on.
 pub fn schema(ids: &[i64]) -> Value {

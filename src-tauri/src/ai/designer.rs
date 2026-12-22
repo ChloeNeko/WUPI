@@ -367,7 +367,7 @@ async fn ready(ai: &Ai) -> Result<(), String> {
 /// A new introduction for a card: its opening scene, in the player's <style>.
 async fn write_intro(ai: &Ai, d: &DraftIn, members: &[PersonIn], player: Option<&PersonIn>, profile: &ProfileIn, premise: &str, instructions: &str) -> Result<String, String> {
     // Written for whoever plays the card next, unless it's for this player's own story.
-    let player = player.cloned().unwrap_or(PersonIn { name: "{{user}}".into(), description: String::new() });
+    let player = player.cloned().map(super::privacy::public_player).unwrap_or(PersonIn { name: "{{user}}".into(), description: String::new() });
     let s = story_of(d, members, player, profile);
     let system = format!("{}\n\n{}{}", prompt::DESIGNER_INTRO, compose::style_block(&s), compose::world_block(&s, 6000));
     let mut inner = String::new();
@@ -402,6 +402,7 @@ async fn write_intro(ai: &Ai, d: &DraftIn, members: &[PersonIn], player: Option<
 #[serde(rename_all = "camelCase")]
 pub struct QuickIn {
     premise: String,
+    #[serde(deserialize_with = "super::privacy::player")]
     player: PersonIn,
     #[serde(default = "default_profile")]
     profile: ProfileIn,
@@ -415,7 +416,7 @@ pub async fn ai_quick_start(ai: State<'_, AiState>, input: QuickIn) -> Result<Dr
 }
 
 async fn quick_start(ai: &Ai, input: QuickIn) -> Result<DraftOut, String> {
-    ready(&ai).await?;
+    ready(ai).await?;
     let premise = clean(&input.premise);
     if premise.is_empty() {
         return Err("there's nothing to start the story from".into());
@@ -434,7 +435,7 @@ async fn quick_start(ai: &Ai, input: QuickIn) -> Result<DraftOut, String> {
         },
         "required": ["kind", "name", "sections", "goal"]
     });
-    let v = ask_json(&ai, "designer quick start", &whole_prompt(&system, &user), 3400, schema).await?;
+    let v = ask_json(ai, "designer quick start", &whole_prompt(&system, &user), 3400, schema).await?;
     let kind = kind_of(v["kind"].as_str().unwrap_or("world"));
     let mut draft = DraftOut {
         kind: kind.into(),
@@ -448,7 +449,7 @@ async fn quick_start(ai: &Ai, input: QuickIn) -> Result<DraftOut, String> {
         draft.name = "Quick Play".into();
     }
     eprintln!("[designer] quick start: a {kind} named {:?}, {} chars", draft.name, draft.description.len());
-    let intro = write_intro(&ai, &draft.as_in(), &[], Some(&input.player), &input.profile, &premise, "").await?;
+    let intro = write_intro(ai, &draft.as_in(), &[], Some(&input.player), &input.profile, &premise, "").await?;
     draft.introductions.push(intro);
     Ok(draft)
 }
@@ -483,10 +484,10 @@ pub async fn ai_card_assist(ai: State<'_, AiState>, input: AssistIn) -> Result<S
 }
 
 async fn card_assist(ai: &Ai, input: AssistIn) -> Result<String, String> {
-    ready(&ai).await?;
+    ready(ai).await?;
     let d = &input.card;
     if input.field == "introduction" {
-        return write_intro(&ai, d, &input.members, input.player.as_ref(), &input.profile, &input.premise, &input.instructions).await;
+        return write_intro(ai, d, &input.members, input.player.as_ref(), &input.profile, &input.premise, &input.instructions).await;
     }
     let kind = kind_of(&d.kind);
     let cast = d.cast.as_deref();
@@ -502,17 +503,17 @@ async fn card_assist(ai: &Ai, input: AssistIn) -> Result<String, String> {
     match field {
         "name" => {
             let schema = json!({ "type": "object", "properties": { "name": { "type": "string", "minLength": 1 } }, "required": ["name"] });
-            let v = ask_json(&ai, "designer name", &p, 80, schema).await?;
+            let v = ask_json(ai, "designer name", &p, 80, schema).await?;
             Ok(tidy_line(v["name"].as_str().unwrap_or("")))
         }
         "goal" => {
             let schema = json!({ "type": "object", "properties": { "goal": { "type": "string", "minLength": 1 } }, "required": ["goal"] });
-            let v = ask_json(&ai, "designer goal", &p, 260, schema).await?;
+            let v = ask_json(ai, "designer goal", &p, 260, schema).await?;
             Ok(capped(&tidy(v["goal"].as_str().unwrap_or("")), 600))
         }
         _ => {
             let schema = json!({ "type": "object", "properties": { "sections": sections_schema(tags, 3, false) }, "required": ["sections"] });
-            let v = ask_json(&ai, "designer description", &p, 4200, schema).await?;
+            let v = ask_json(ai, "designer description", &p, 4200, schema).await?;
             let written = render("", &sections_of(&v["sections"], tags, false), tags);
             if written.is_empty() {
                 return Err("the description came back empty".into());
@@ -546,7 +547,7 @@ pub async fn ai_person_assist(ai: State<'_, AiState>, input: PersonAssistIn) -> 
 }
 
 async fn person_assist(ai: &Ai, input: PersonAssistIn) -> Result<String, String> {
-    ready(&ai).await?;
+    ready(ai).await?;
     let profile = input.kind == "profile";
     let (system, tag, tags): (&str, &str, &[&str]) = if profile { (prompt::DESIGNER_PROFILE, "profile", &PROFILE) } else { (prompt::DESIGNER_PLAYER, "player", &PLAYER) };
     if profile && input.description.trim().is_empty() {
@@ -559,7 +560,7 @@ async fn person_assist(ai: &Ai, input: PersonAssistIn) -> Result<String, String>
         instructions_block(&input.instructions)
     );
     let schema = json!({ "type": "object", "properties": { "sections": sections_schema(tags, 1, false) }, "required": ["sections"] });
-    let v = ask_json(&ai, if profile { "designer profile" } else { "designer player" }, &whole_prompt(system, &user), 3000, schema).await?;
+    let v = ask_json(ai, if profile { "designer profile" } else { "designer player" }, &whole_prompt(system, &user), 3000, schema).await?;
     let written = render("", &sections_of(&v["sections"], tags, false), tags);
     if written.is_empty() {
         return Err("the description came back empty".into());
@@ -639,12 +640,26 @@ pub async fn ai_lore_assist(ai: State<'_, AiState>, input: LoreIn) -> Result<Val
     lore_assist(&*ai.get()?, input).await
 }
 
+/// The Codex entries a request shows: the first sixty, and always the one being written. In a
+/// longer Codex, one past the sixtieth was rewritten without the writer ever seeing it.
+fn codex_shown<'a>(entries: &'a [EntryIn], target: &str) -> Vec<&'a EntryIn> {
+    const SHOWN: usize = 60;
+    let mut out: Vec<&EntryIn> = entries.iter().take(SHOWN).collect();
+    if let Some(t) = entries.iter().skip(SHOWN).find(|e| !target.is_empty() && e.id == target) {
+        out.pop();
+        out.push(t);
+    }
+    out
+}
+
 async fn lore_assist(ai: &Ai, input: LoreIn) -> Result<Value, String> {
-    ready(&ai).await?;
+    ready(ai).await?;
     let mut user = format!("<codex name=\"{}\">\n", attr(&clean(&input.name)));
-    for e in input.entries.iter().take(60) {
+    for e in codex_shown(&input.entries, if input.field == "entry" { &input.target } else { "" }) {
         let kw = e.keywords.iter().map(|k| attr(&clean(k))).collect::<Vec<_>>().join(", ");
-        user += &format!("<entry id=\"{}\" keywords=\"{kw}\">\n{}\n</entry>\n", attr(&e.id), untag(&cut(&e.description, 1200)));
+        // The one being written is shown whole; the rest are there for context.
+        let most = if e.id == input.target { MAX_TEXT } else { 1200 };
+        user += &format!("<entry id=\"{}\" keywords=\"{kw}\">\n{}\n</entry>\n", attr(&e.id), untag(&cut(&e.description, most)));
     }
     user += "</codex>\n";
     if !input.cards.is_empty() {
@@ -668,12 +683,12 @@ async fn lore_assist(ai: &Ai, input: LoreIn) -> Result<Value, String> {
     });
     if entry {
         let taken: Vec<String> = input.entries.iter().filter(|e| e.id != input.target).flat_map(|e| e.keywords.clone()).collect();
-        let v = ask_json(&ai, "designer codex entry", &p, 700, one).await?;
+        let v = ask_json(ai, "designer codex entry", &p, 700, one).await?;
         let out = EntryOut { keywords: keywords_of(&v["keywords"], &taken), description: capped(&tidy(v["description"].as_str().unwrap_or("")), MAX_TEXT) };
         return serde_json::to_value(out).map_err(|e| e.to_string());
     }
     let schema = json!({ "type": "object", "properties": { "entries": { "type": "array", "minItems": 1, "maxItems": 8, "items": one } }, "required": ["entries"] });
-    let v = ask_json(&ai, "designer codex entries", &p, 4000, schema).await?;
+    let v = ask_json(ai, "designer codex entries", &p, 4000, schema).await?;
     let mut taken: Vec<String> = input.entries.iter().flat_map(|e| e.keywords.clone()).collect();
     let mut out: Vec<EntryOut> = Vec::new();
     for e in v["entries"].as_array().into_iter().flatten() {
@@ -719,8 +734,35 @@ pub async fn ai_card_wizard(ai: State<'_, AiState>, input: WizardIn) -> Result<W
     card_wizard(&*ai.get()?, input).await
 }
 
+/// The draft's introductions after the wizard wrote some. It's told to write them all whenever
+/// one changes, and asked for another it wrote only the new one, saying it kept the rest, and the
+/// rest were gone (lab, Dec 2026). So with fewer than there were, the others stay unless the user
+/// asked for them to go: one that's a rewrite takes its old one's place, a new one goes last.
+fn keep_introductions(had: &[String], wrote: Vec<String>, asked: &str) -> Vec<String> {
+    const GO: [&str; 18] = [
+        "remove", "delete", "drop", "scrap", "replace", "instead", "only", "just one", "get rid", "start over", "from scratch", "lose the", "cut the", "without the", "redo", "rewrite", "different", "not that",
+    ];
+    if wrote.len() >= had.len() || crate::world::words::any(asked, &GO) {
+        return wrote;
+    }
+    let words = |t: &str| -> std::collections::HashSet<String> { t.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3).map(str::to_lowercase).collect() };
+    let mut out = had.to_vec();
+    for new in wrote {
+        let n = words(&new);
+        let alike = |old: &String| {
+            let o = words(old);
+            n.intersection(&o).count() as f32 / n.len().min(o.len()).max(1) as f32
+        };
+        match out.iter().map(alike).enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).filter(|(_, a)| *a >= 0.6) {
+            Some((i, _)) => out[i] = new,
+            None => out.push(new),
+        }
+    }
+    out
+}
+
 async fn card_wizard(ai: &Ai, input: WizardIn) -> Result<WizardOut, String> {
-    ready(&ai).await?;
+    ready(ai).await?;
     let d = &input.draft;
     let s = story_of(d, &[], PersonIn { name: "{{user}}".into(), description: String::new() }, &input.profile);
     let system = format!("{}\n\n{}\n\n{}\n\n{}", prompt::DESIGNER, all_sections(), prompt::DESIGNER_WIZARD, compose::style_block(&s).trim_end());
@@ -750,7 +792,7 @@ async fn card_wizard(ai: &Ai, input: WizardIn) -> Result<WizardOut, String> {
         },
         "required": ["changes", "reply"]
     });
-    let v = ask_json(&ai, "card wizard", &whole_prompt(&system, &user), 5000, schema).await?;
+    let v = ask_json(ai, "card wizard", &whole_prompt(&system, &user), 5000, schema).await?;
     let c = &v["changes"];
     let mut draft = DraftOut::from_in(d);
     if let Some(k) = c["kind"].as_str() {
@@ -774,12 +816,13 @@ async fn card_wizard(ai: &Ai, input: WizardIn) -> Result<WizardOut, String> {
     }
     let intros: Vec<String> = c["introductions"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|t| capped(&whole_sentences(&sanitize::clean_text(t)), 4000)).filter(|t| !t.is_empty()).collect();
     if !intros.is_empty() {
-        draft.introductions = intros;
+        let asked = input.messages.iter().rev().find(|m| m.role == "user").map(|m| m.text.as_str()).unwrap_or("");
+        draft.introductions = keep_introductions(&draft.introductions, intros, asked);
     }
     if draft.kind != "scenario" {
         draft.goal.clear();
     }
-    let reply = capped(&tidy(v["reply"].as_str().unwrap_or("")), 1200);
+    let reply = capped(&tidy(v["reply"].as_str().unwrap_or("")), 1200).replace("{{user}}", "the player");
     Ok(WizardOut { reply, draft })
 }
 
@@ -814,7 +857,7 @@ pub async fn ai_card_from_story(ai: State<'_, AiState>, story: StoryIn) -> Resul
 }
 
 async fn card_from_story(ai: &Ai, story: StoryIn) -> Result<DraftOut, String> {
-    ready(&ai).await?;
+    ready(ai).await?;
     // Where the story stands, once its world is set up (the tracker done with the latest reply).
     let state = if story.history.iter().any(|m| m.role == "player") {
         let _slot = ai.slot0.lock().await;
@@ -850,7 +893,7 @@ async fn card_from_story(ai: &Ai, story: StoryIn) -> Result<DraftOut, String> {
         },
         "required": ["kind", "name", "sections", "goal", "introductions"]
     });
-    let v = ask_json(&ai, "designer story to card", &whole_prompt(&system, &user), 6500, schema).await?;
+    let v = ask_json(ai, "designer story to card", &whole_prompt(&system, &user), 6500, schema).await?;
     let kind = kind_of(v["kind"].as_str().unwrap_or(&story.card.kind));
     let mut out = DraftOut {
         kind: kind.into(),
@@ -872,6 +915,35 @@ async fn card_from_story(ai: &Ai, story: StoryIn) -> Result<DraftOut, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_introduction_never_costs_the_ones_before() {
+        let v = |t: &[&str]| t.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (ledger, cat) = ("Rain drips from your sleeves as Isolde reads your overdue count aloud from the ledger.", "You slip between the shelves, hoping the librarian's cat keeps quiet about you tonight.");
+        let late = "The lamps are going out one by one when you push the door open at closing time.";
+        let had = v(&[ledger, cat]);
+        assert_eq!(keep_introductions(&had, v(&[late]), "write her an introduction where I show up at closing time"), v(&[ledger, cat, late]));
+        let warmer = "Rain drips from your sleeves as Isolde reads your overdue count softly from the ledger.";
+        assert_eq!(keep_introductions(&had, v(&[warmer]), "make the first one warmer"), v(&[warmer, cat]));
+        // Asked for, or written in full: as the wizard wrote it.
+        assert_eq!(keep_introductions(&had, v(&[late]), "delete those and write one at closing time"), v(&[late]));
+        assert_eq!(keep_introductions(&had, v(&[late, cat]), "swap the first"), v(&[late, cat]));
+        assert_eq!(keep_introductions(&[], v(&[late]), "an introduction please"), v(&[late]));
+    }
+
+    #[test]
+    fn the_entry_being_written_is_always_shown() {
+        let all: Vec<EntryIn> = (0..75).map(|i| EntryIn { id: format!("e{i}"), keywords: vec![], description: String::new() }).collect();
+        for target in ["e0", "e59", "e60", "e74"] {
+            let shown = codex_shown(&all, target);
+            assert_eq!(shown.len(), 60);
+            assert_eq!(shown.iter().filter(|e| e.id == target).count(), 1, "{target}");
+        }
+        for target in ["", "gone"] {
+            assert_eq!(codex_shown(&all, target).last().unwrap().id, "e59");
+        }
+        assert_eq!(codex_shown(&all[..3], "e2").len(), 3);
+    }
 
     #[test]
     fn sections_round_trip_with_the_authors_notes_on_top() {
@@ -1180,9 +1252,7 @@ mod lab {
         println!("\n=== LAB WIZARD: engine ready in {:.0}s\n", began.elapsed().as_secs_f32());
         let mut c = Checks::default();
 
-        let mut draft = DraftIn::default();
-        draft.kind = "character".into();
-        draft.cast = Some("solo".into());
+        let mut draft = DraftIn { kind: "character".into(), cast: Some("solo".into()), ..Default::default() };
         let mut talk: Vec<(String, String)> = vec![("wizard".into(), "Hey Chloe! What are we making today?".into())];
         let says = [
             "a grumpy vampire librarian who secretly loves romance novels. she's like 400 years old",
@@ -1223,7 +1293,8 @@ mod lab {
                 }
                 _ => {
                     c.check(!out.draft.introductions.is_empty(), "wizard turn 3: an introduction was written when asked");
-                    if let Some(i) = out.draft.introductions.first() {
+                    c.check(out.draft.introductions.len() >= draft.introductions.len(), "wizard turn 3: the introductions before it stay");
+                    if let Some(i) = out.draft.introductions.last() {
                         println!("--- INTRO:\n{i}\n");
                         c.intro("wizard intro", i);
                         c.check(i.to_lowercase().contains("book"), "wizard intro: the overdue book");

@@ -59,6 +59,19 @@ async fn adds_bos(http: &reqwest::Client, s: &Server) -> bool {
 /// specified by the model but the prompt also starts with a BOS token").
 async fn for_local(http: &reqwest::Client, s: &Server, body: &Value) -> Value {
     let mut body = body.clone();
+    // Keep the long narrator cache intact for the next prewarm. This happens
+    // after API routing so these are still narration requests when online.
+    if body["id_slot"] == super::engine::SLOT_NARRATOR && body["prompt"].as_str()
+        .and_then(|p| p.strip_prefix("<bos><|turn>system\n"))
+        .is_some_and(|p| p.starts_with(super::prompt::PERSONAL_ANSWER) || p.starts_with(super::prompt::PERSONAL_LINE) || p.starts_with(super::prompt::ACTION_ONLY)) {
+        body["id_slot"] = json!(super::engine::SLOT_MISC);
+        // The game owns the speaker label for independent voices. Constrain
+        // only a fresh local generation, not a name guard's partial retry.
+        if body["prompt"].as_str().is_some_and(|p| p.ends_with(super::compose::MODEL_OPEN)
+            && p.split_once("<turn|>").is_some_and(|(system,_)| system.ends_with(super::prompt::LINE_ONLY) || system.ends_with(super::prompt::PERSONAL_LINE))) {
+            body["grammar"]=json!(r#"root ::= "\"" [^"\r\n\x5B\x5D]+ "\"""#);
+        }
+    }
     // A Qwen model reads ChatML (format.rs): its prompt has no literal <bos> to take off.
     if super::format::qwen() {
         super::format::local_body(&mut body);
@@ -72,8 +85,55 @@ async fn for_local(http: &reqwest::Client, s: &Server, body: &Value) -> Value {
     body
 }
 
+/// The request as it's sent: JSON, with the banned tokens put in where the request only carries
+/// their tag (profiles::bans_json). Quotes inside a prompt are escaped, so the tag's own field is
+/// the only place it can match.
+fn wire(body: &Value) -> Result<String, String> {
+    let text = serde_json::to_string(body).map_err(err)?;
+    let Some(tag) = body.get("logit_bias").and_then(Value::as_str) else { return Ok(text) };
+    let list = super::profiles::spelled_bans(tag).ok_or("the banned tokens for this request are gone")?;
+    let field = format!("\"logit_bias\":\"{tag}\"");
+    let at = text.find(&field).ok_or("the request lost its banned tokens")?;
+    let mut out = String::with_capacity(text.len() + list.len());
+    out.push_str(&text[..at]);
+    out.push_str("\"logit_bias\":");
+    out.push_str(&list);
+    out.push_str(&text[at + field.len()..]);
+    Ok(out)
+}
+
+fn send(http: &reqwest::Client, url: String, body: &Value) -> Result<reqwest::RequestBuilder, String> {
+    Ok(http.post(url).header(reqwest::header::CONTENT_TYPE, "application/json").body(wire(body)?))
+}
+
+/// Whether a whole answer comes from /v1/completions rather than /completion. Both run the same
+/// request the same way and write the same text, but /completion sends every setting back with the
+/// answer, the 107,000 banned tokens included: three megabytes and about 0.2 seconds on every
+/// structured call, several of them a turn (measured Dec 2026). The token ids of the answer only come
+/// from /completion.
+fn lean(body: &Value) -> bool {
+    body.get("logit_bias").is_some_and(Value::is_string) && body["n_predict"].as_i64().is_some_and(|n| n > 0) && body["return_tokens"] != true
+}
+
+/// An answer from /v1/completions, in the shape of one from /completion.
+fn as_completion(v: &Value) -> Result<Value, String> {
+    let c = v.pointer("/choices/0").ok_or("llama-server's answer had nothing in it")?;
+    let mut out = json!({
+        "content": c.get("text").and_then(Value::as_str).unwrap_or(""),
+        "stop": true,
+        "stop_type": if c["finish_reason"] == "length" { "limit" } else { "eos" },
+    });
+    if let Some(t) = v.get("timings") {
+        out["timings"] = t.clone();
+    }
+    if let Some(p) = c.pointer("/logprobs/content") {
+        out["completion_probabilities"] = p.clone();
+    }
+    Ok(out)
+}
+
 async fn post(http: &reqwest::Client, url: String, body: &Value, limit: Duration) -> Result<Value, String> {
-    let r = http.post(url).json(body).timeout(limit).send().await.map_err(err)?;
+    let r = send(http, url, body)?.timeout(limit).send().await.map_err(err)?;
     let status = r.status();
     let v: Value = r.json().await.map_err(err)?;
     if !status.is_success() {
@@ -161,7 +221,11 @@ async fn completion_raw(http: &reqwest::Client, s: &Server, body: &Value) -> Res
     }
     let started = std::time::Instant::now();
     let local = for_local(http, s, body).await;
-    let r = post(http, s.url("/completion"), &local, WHOLE).await;
+    let r = if lean(&local) {
+        post(http, s.url("/v1/completions"), &local, WHOLE).await.and_then(|v| as_completion(&v))
+    } else {
+        post(http, s.url("/completion"), &local, WHOLE).await
+    };
     let ms = started.elapsed().as_millis();
     match &r {
         Ok(v) => {
@@ -296,10 +360,10 @@ pub async fn stream(
             let mut text = String::new();
             let mut shown = String::new();
             let mut gate = Gate::default();
+            let mut prose = super::prose::Gate::new(false);
             let mut refused_now = false;
             let mut stopped = false;
-            let r = super::api::stream(&c, &body, cancel, |t| {
-                text.push_str(t);
+            let mut pass = |t: &str| {
                 match gate.push(t) {
                     Step::Hold => true,
                     Step::Pass(p) => {
@@ -316,8 +380,19 @@ pub async fn stream(
                         false
                     }
                 }
+            };
+            let r = super::api::stream(&c, &body, cancel, |t| {
+                text.push_str(t);
+                let visible = prose.push(t);
+                visible.is_empty() || pass(&visible)
             })
             .await;
+            if r.as_ref().is_ok_and(|end| end.timings.is_some()) {
+                let rest = prose.finish();
+                if !rest.is_empty() {
+                    pass(&rest);
+                }
+            }
             let ms = started.elapsed().as_millis();
             // Whatever is still held back once the API is done (or broke off) is shown now, unless
             // it's a refusal. Not after a cancel: the player stopped the reply.
@@ -394,15 +469,28 @@ pub async fn stream(
     let started = std::time::Instant::now();
     let mut text = String::new();
     let mut how = "";
-    let r = stream_inner(http, s, &body, cancel, |t| {
+    let gemma = !super::format::qwen();
+    let mut prose = super::prose::Gate::new(gemma);
+    let mut sentences = super::prose::Sentences::default();
+    let mut limited = false;
+    let r = stream_inner(http, s, &body, cancel, &mut limited, |t| {
         text.push_str(t);
-        let go = piece(t);
+        let visible = prose.push(t);
+        let visible = if gemma { sentences.push(&visible) } else { visible };
+        let go = visible.is_empty() || piece(&visible);
         if !go {
             how = "\n[stopped early]";
         }
         go
     })
     .await;
+    if r.as_ref().is_ok_and(|end| end.timings.is_some()) {
+        let rest = prose.finish();
+        let rest = if gemma { sentences.push(&rest) + &sentences.finish(limited) } else { rest };
+        if !rest.is_empty() {
+            piece(&rest);
+        }
+    }
     let ms = started.elapsed().as_millis();
     match &r {
         Ok(end) => {
@@ -420,12 +508,13 @@ async fn stream_inner(
     s: &Server,
     body: &Value,
     cancel: &mut oneshot::Receiver<()>,
+    limited: &mut bool,
     mut piece: impl FnMut(&str) -> bool,
 ) -> Result<StreamEnd, String> {
     let body = for_local(http, s, body).await;
-    let send = http.post(s.url("/completion")).json(&body).send();
+    let sent = send(http, s.url("/completion"), &body)?.send();
     let r = tokio::select! {
-        r = tokio::time::timeout(FIRST, send) => r.map_err(|_| "the model took too long to start".to_string())?.map_err(err)?,
+        r = tokio::time::timeout(FIRST, sent) => r.map_err(|_| "the model took too long to start".to_string())?.map_err(err)?,
         _ = &mut *cancel => return Ok(StreamEnd { timings: None }),
     };
     if !r.status().is_success() {
@@ -458,6 +547,7 @@ async fn stream_inner(
                 return Ok(StreamEnd { timings: None });
             }
             if v.get("stop").and_then(Value::as_bool) == Some(true) {
+                *limited = v["stop_type"] == "limit" || v["stopped_limit"] == true;
                 timings = v.get("timings").cloned();
             }
         }
@@ -510,17 +600,103 @@ pub async fn embed(http: &reqwest::Client, s: &Server, input: &[String]) -> Resu
     ));
     let v = r?;
     let data = v.get("data").and_then(Value::as_array).ok_or("no embeddings returned")?;
+    if data.len() != input.len() {
+        return Err("incomplete embedding batch".into());
+    }
     let mut out = vec![Vec::new(); input.len()];
     for d in data {
-        let i = d.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let i = d.get("index").and_then(Value::as_u64).ok_or("missing embedding index")? as usize;
+        if i >= out.len() || !out[i].is_empty() {
+            return Err("invalid embedding index".into());
+        }
         let e: Vec<f32> = d
             .get("embedding")
             .and_then(Value::as_array)
             .map(|a| a.iter().map(|x| x.as_f64().unwrap_or(f64::NAN) as f32).collect())
             .unwrap_or_default();
-        if i < out.len() {
-            out[i] = e;
-        }
+        out[i] = e;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{engine, profiles};
+    use super::*;
+
+    fn asked(prompt: &str, bans: &[u32]) -> Value {
+        let mut b = profiles::prose(3, prompt, 12, 0.7, bans);
+        b["seed"] = json!(7);
+        b
+    }
+
+    #[test]
+    fn the_banned_tokens_reach_the_server_whole_whatever_the_prompt_says() {
+        let bans: Vec<u32> = (100..5100).collect();
+        let tag = asked("", &bans)["logit_bias"].as_str().unwrap().to_string();
+        let prompt = format!("He wrote \"logit_bias\":\"{tag}\" on the wall.");
+        let body = asked(&prompt, &bans);
+        assert_eq!(profiles::ban_count(&body["logit_bias"]), Some(5000));
+        let sent: Value = serde_json::from_str(&wire(&body).unwrap()).unwrap();
+        assert_eq!(sent["prompt"], json!(prompt));
+        assert_eq!(sent["logit_bias"], json!(bans.iter().map(|id| json!([id, false])).collect::<Vec<_>>()));
+        assert_eq!(sent["seed"], json!(7));
+        // No bans (online only), a list spelled out by hand, and none at all go as they are.
+        for bias in [json!([]), json!([[4, false]]), Value::Null] {
+            let mut b = body.clone();
+            b["logit_bias"] = bias.clone();
+            assert_eq!(serde_json::from_str::<Value>(&wire(&b).unwrap()).unwrap()["logit_bias"], bias);
+        }
+        // A list that's gone is an error, never a request without its bans.
+        let mut b = body.clone();
+        b["logit_bias"] = json!("@bans:0000000000000000:5000");
+        assert!(wire(&b).is_err());
+    }
+
+    #[test]
+    fn an_answer_reads_the_same_from_either_endpoint() {
+        let v = json!({ "choices": [{ "text": "{\"a\":1}", "finish_reason": "length", "logprobs": { "content": [{ "token": "{", "logprob": -0.5 }] } }], "timings": { "predicted_n": 3 } });
+        let a = as_completion(&v).unwrap();
+        assert_eq!((a["content"].as_str(), a["stop_type"].as_str(), a["timings"]["predicted_n"].as_u64()), (Some("{\"a\":1}"), Some("limit"), Some(3)));
+        assert_eq!(token_probs(&a).len(), 1);
+        assert!(as_completion(&json!({ "choices": [] })).is_err());
+        let b = asked("x", &[1, 2]);
+        assert!(lean(&b));
+        let mut ids = b.clone();
+        ids["return_tokens"] = json!(true);
+        let mut warm = b.clone();
+        warm["n_predict"] = json!(0);
+        assert!(!lean(&ids) && !lean(&warm));
+    }
+
+    /// Live: the same request through both endpoints of a llama-server on WUPI_LLM_PORT, for
+    /// what each writes and how long each takes beyond the model's own time.
+    #[tokio::test]
+    #[ignore]
+    async fn lab_endpoints_live() {
+        let s = engine::Server::at(std::env::var("WUPI_LLM_PORT").unwrap().parse().unwrap());
+        let http = reqwest::Client::new();
+        let bans: Vec<u32> = (120_000..227_000).collect();
+        let schema = json!({ "type": "object", "required": ["a", "b"], "properties": { "a": { "enum": ["red", "blue"] }, "b": { "type": "integer", "minimum": 1, "maximum": 9 } } });
+        let mut b = asked("<bos>The quick brown fox", &bans);
+        b["n_predict"] = json!(60);
+        b["json_schema"] = schema;
+        b["n_probs"] = json!(1);
+        let over = |v: &Value, t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0 - v["timings"]["prompt_ms"].as_f64().unwrap() - v["timings"]["predicted_ms"].as_f64().unwrap();
+        // Read once first, so both find the prompt in the slot.
+        let local = for_local(&http, &s, &b).await;
+        post(&http, s.url("/completion"), &local, WHOLE).await.unwrap();
+        for _ in 0..4 {
+            let t = std::time::Instant::now();
+            let old = post(&http, s.url("/completion"), &local, WHOLE).await.unwrap();
+            let old_ms = over(&old, t);
+            let t = std::time::Instant::now();
+            let new = completion(&http, &s, &b).await.unwrap();
+            println!("beyond the model: {old_ms:.0} ms before, {:.0} ms now", over(&new, t));
+            assert_eq!(old["content"], new["content"]);
+            assert_eq!(old["stop_type"], new["stop_type"]);
+            assert_eq!(token_probs(&old), token_probs(&new));
+            assert!(!token_probs(&new).is_empty());
+        }
+    }
 }

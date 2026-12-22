@@ -164,6 +164,9 @@ pub struct Fate {
     /// (World::people_here): their portraits join the cast's. Read with `away`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub here: Option<Vec<String>>,
+    /// Something about the save the player should know (Stories::warning). Said once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 /// What the tracker changed after one reply, in the player's words (delta::notice_lines).
@@ -222,7 +225,7 @@ impl World {
             .map_err(err)?;
         let ending = self.meta("ending")?.and_then(|j| serde_json::from_str(&j).ok());
         let sky = format!("{:?}", super::clock::part(self.now()?)).to_lowercase();
-        Ok(Fate { dead: death_turn.is_some(), death_turn, checkpoint, ending, sky, changes: None, away: None, here: None })
+        Ok(Fate { dead: death_turn.is_some(), death_turn, checkpoint, ending, sky, changes: None, away: None, here: None, warning: None })
     }
 
     /// Empties the world so story setup can build it again from a different opening. Only for a
@@ -243,6 +246,7 @@ impl World {
         for t in self.memory_turns("turn")? {
             self.forget_turn(&t)?;
         }
+        self.db.execute_batch("DELETE FROM memory_sources; DELETE FROM memory_edits;").map_err(err)?;
         Ok(())
     }
 

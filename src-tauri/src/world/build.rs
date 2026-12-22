@@ -48,7 +48,8 @@ pub const OVERUSED: [&str; 28] = [
 /// People in a new cast whose first name someone in the world already has (or nearly: Bram and
 /// Bramley), returned as that first name, once each. Only named people who matter are checked;
 /// a "Weary traveler" sharing a word with a "Weary peat barge captain" is no clash.
-pub fn taken_names(cast: &[CastIn], existing: &[String]) -> Vec<String> {
+#[cfg(test)]
+fn taken_names(cast: &[CastIn], existing: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for i in clashes(cast, existing) {
         let w = first_word(&cast[i].name).to_string();
@@ -106,7 +107,7 @@ fn first_word(n: &str) -> &str {
 
 /// Which of a cast clash with a first name already in the world, or with someone earlier in the
 /// same cast.
-fn clashes(cast: &[CastIn], existing: &[String]) -> Vec<usize> {
+pub(crate) fn clashes(cast: &[CastIn], existing: &[String]) -> Vec<usize> {
     // Everyone already in the world with a name of their own, then each new person in turn, so
     // two in one cast clash too. Names, not descriptions: two "Fish Sellers" don't clash.
     let mut theirs: Vec<String> = existing.iter().filter(|n| super::delta::personal_name(n)).map(|n| first_word(n).to_lowercase()).filter(|w| w.len() >= 3).collect();
@@ -148,6 +149,7 @@ pub fn overused<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
 
 /// Anyone who still has an overused name after the retry is known by what they are instead,
 /// so the name never enters the world.
+#[cfg(test)]
 pub fn unname_overused(people: &mut [CastIn]) {
     for p in people {
         if !overused([p.name.as_str()]).is_empty() {
@@ -526,7 +528,7 @@ pub struct ExitIn {
     pub hidden: i32,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 pub struct CastIn {
     #[serde(default)]
     pub name: String,
@@ -554,7 +556,7 @@ pub struct CastIn {
     pub abilities: Vec<NpcAbilityIn>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 pub struct NpcAbilityIn {
     #[serde(default)]
     pub name: String,
@@ -611,6 +613,36 @@ pub struct StartIn {
     pub items: Vec<ItemIn>,
     #[serde(default)]
     pub features: Vec<FeatureIn>,
+}
+
+impl StartIn {
+    /// The player already has a sheet. A duplicate here is neither a new
+    /// person nor a reason to redraw the whole location. Holder numbers
+    /// are one-based indices in the original people array.
+    pub(crate) fn exclude_player(&mut self, player: &str) {
+        let key = simplify(player);
+        if key.is_empty() { return; }
+        let mut holders = Vec::with_capacity(self.people.len());
+        let mut next = 0;
+        self.people.retain(|p| {
+            if simplify(&p.name) == key {
+                holders.push(None);
+                return false;
+            }
+            next += 1;
+            holders.push(Some(next));
+            true
+        });
+        if self.people.len() == holders.len() { return; }
+        self.items.retain_mut(|item| {
+            let Some(index) = item.holder.and_then(|h| h.checked_sub(1)) else { return true };
+            match holders.get(index) {
+                Some(None) => false, // the player's own gear comes from their sheet
+                Some(&Some(id)) => { item.holder = Some(id); true }
+                None => true,
+            }
+        });
+    }
 }
 
 /// A place filled in ahead of the player, from the Cartographer.
@@ -1585,7 +1617,8 @@ impl World {
         // checked against the world before the other was in it.
         let mut people = b.people.clone();
         let existing = self.people_names()?;
-        unname_overused(&mut people);
+        // The Cartographer already checked style against the card and lore.
+        // Only actual collisions can have changed since then.
         unname_taken(&mut people, &existing);
         self.furnish(referee, loc, &people, &b.items, &b.features, Some(budget), false)?;
         self.db.execute("UPDATE locations SET built = 1 WHERE id = ?1", params![loc]).map_err(err)?;

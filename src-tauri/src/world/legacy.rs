@@ -44,6 +44,7 @@ impl World {
         self.db
             .execute("UPDATE memories SET kind = 'legacy' || substr(kind, 5) WHERE kind = 'turn' OR kind LIKE 'turn.%'", [])
             .map_err(err)?;
+        self.db.execute_batch("DELETE FROM memory_sources; DELETE FROM memory_edits;").map_err(err)?;
         // The new hero is a stranger. People keep their memories of the fallen one, as that.
         let names = fallen.iter().map(|f| f.1.as_str()).collect::<Vec<_>>().join(" and ");
         self.db

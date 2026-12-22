@@ -185,10 +185,11 @@ function Storage({ info, reload }: Loaded) {
           r.players && count(r.players, "Player Card", "Player Cards"),
           r.stories && count(r.stories, "Story", "Stories"),
         ].filter(Boolean);
-        const skipped = r.skipped ? `, ${count(r.skipped, "Story", "Stories")} Skipped While in Use` : "";
-        setNote({ text: `Brought Back ${parts.join(", ") || "Nothing New"}${skipped}` });
-        // Everything is read from disk again, the stories and their worlds with it.
-        window.setTimeout(() => window.location.reload(), 1400);
+        const kept = r.failed.length ? `. Couldn't Bring Back, Left as They Were: ${r.failed.join(", ")}` : "";
+        setNote({ text: `Brought Back ${parts.join(", ") || "Nothing"}${kept}`, error: r.failed.length > 0 });
+        // Everything is read from disk again, the stories and their worlds with it. What didn't
+        // come back stays up long enough to read.
+        window.setTimeout(() => window.location.reload(), r.failed.length ? 8000 : 1400);
         return;
       }
       // An older backup: cards, Player Cards and Codex are added or replace the ones with the same

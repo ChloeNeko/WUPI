@@ -12,6 +12,9 @@
 //! and replaces only what has the same id: a card, Codex or Player Card by the id in its file, a
 //! story by its chat's id, its world and memory with it. Older backups were the library as one
 //! JSON file; those are handed to the page to read back as before.
+//!
+//! Nothing is taken away before what replaces it is written and checked, so a restore that fails
+//! or is cut off anywhere leaves each story whole, as it was or as the backup has it (`recover`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -38,7 +41,7 @@ fn io(e: impl std::fmt::Display) -> String {
 /// A story's own files, apart from its world and the database's side files.
 fn story_file(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    !n.starts_with("world.db") && !n.ends_with(".tmp")
+    !n.starts_with("world.db") && !n.ends_with(".tmp") && !n.ends_with(".next") && !n.starts_with("state.damaged")
 }
 
 fn json_files(dir: &Path) -> Vec<PathBuf> {
@@ -145,7 +148,8 @@ fn write_zip(data: &Path, to: &Path) -> Result<(), String> {
 pub enum Restored {
     /// An older backup, the library as one JSON file: the page reads it back itself.
     Json { text: String },
-    Zip { cards: usize, codex: usize, players: usize, stories: usize, skipped: usize },
+    /// `failed` names what couldn't be brought back and stays as it was.
+    Zip { cards: usize, codex: usize, players: usize, stories: usize, failed: Vec<String> },
 }
 
 struct LibraryFile {
@@ -164,6 +168,15 @@ struct StoryFiles {
 struct Backup {
     library: Vec<LibraryFile>,
     stories: Vec<StoryFiles>,
+}
+
+impl Backup {
+    /// What to call a story: its card's name, when the backup has the card.
+    fn title(&self, s: &StoryFiles) -> String {
+        let field = |bytes: &[u8], key: &str| serde_json::from_slice::<Value>(bytes).ok()?.get(key)?.as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+        let card = s.files.iter().find(|(n, _)| n == "chat.json").and_then(|(_, b)| field(b, "cardId"));
+        self.library.iter().find(|f| f.kind == "Cards" && Some(&f.id) == card.as_ref()).and_then(|f| field(&f.bytes, "name")).unwrap_or_else(|| s.id.clone())
+    }
 }
 
 /// Asks for a backup and brings it back. Nothing when the player closes the picker.
@@ -189,21 +202,30 @@ pub async fn app_restore(app: AppHandle, ai: State<'_, AiState>) -> Result<Optio
     // The whole file is read and checked first, so one that isn't a backup changes nothing.
     let from = path.clone();
     let backup = tauri::async_runtime::spawn_blocking(move || read_backup(&from)).await.map_err(io)??;
-    // Stories about to be replaced: the engine lets go of them first.
-    if let Ok(running) = ai.get() {
-        for s in &backup.stories {
-            running.release_story(&s.id).await;
+    // Stories about to be replaced: the engine lets go of them first, and leaves them alone until
+    // they're in place.
+    let running = ai.get().ok();
+    let ids: Vec<String> = backup.stories.iter().map(|s| s.id.clone()).collect();
+    if let Some(running) = &running {
+        for id in &ids {
+            running.release_story(id).await;
         }
     }
     let data = folder::data();
-    let restored = tauri::async_runtime::spawn_blocking(move || apply(&data, backup)).await.map_err(io)?;
-    if let Restored::Zip { cards, codex, players, stories, skipped } = &restored {
+    let restored = tauri::async_runtime::spawn_blocking(move || crate::store::alone(|| apply(&data, backup))).await;
+    if let Some(running) = &running {
+        for id in &ids {
+            running.reopen_story(id);
+        }
+    }
+    let restored = restored.map_err(io)?;
+    if let Restored::Zip { cards, codex, players, stories, failed } = &restored {
         crate::logs::line(&format!(
             "[backup] brought back {} from {}: {cards} card(s), {codex} Codex, {players} Player Card(s), {stories} stor{}{}",
             path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             path.parent().map(|p| p.display().to_string()).unwrap_or_default(),
             if *stories == 1 { "y" } else { "ies" },
-            if *skipped > 0 { format!(", {skipped} skipped (their files were in use)") } else { String::new() }
+            if failed.is_empty() { String::new() } else { format!("; {} stayed as they were: {}", failed.len(), failed.join(", ")) }
         ));
     }
     Ok(Some(restored))
@@ -228,7 +250,8 @@ fn read_backup(path: &Path) -> Result<Backup, String> {
             if size > MAX_FILE {
                 return Err(format!("{label} is too big to be part of a backup"));
             }
-            let mut bytes = Vec::with_capacity(size as usize);
+            // The size is only what the zip claims: a wrong one mustn't reserve all of memory.
+            let mut bytes = Vec::with_capacity(size.min(64 * 1024 * 1024) as usize);
             (&mut f).take(MAX_FILE).read_to_end(&mut bytes).map_err(io)?;
             Ok(bytes)
         };
@@ -261,22 +284,79 @@ fn read_backup(path: &Path) -> Result<Backup, String> {
     Ok(Backup { library, stories })
 }
 
-/// Writes a file whole or not at all.
-fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("restore.tmp");
-    fs::File::create(&tmp)?.write_all(bytes)?;
-    fs::rename(&tmp, path)
+/// Every place a restore could be cut off (a crash, the power going). Nothing outside tests; there
+/// it stops dead at the step a test picks, with no chance to clean up.
+#[inline]
+fn step() {
+    #[cfg(test)]
+    tests::die_here();
 }
 
+/// Where a restore works, beside Saves on the same disk, so a story's whole folder moves between
+/// them in one rename. Never inside Saves: a story waiting there would be listed as one.
+///
+/// ```text
+/// Restore\<story>.new    the backup's story, being put together and checked
+/// Restore\<story>.old    the save it replaces, until the new one is in its place
+/// Restore\<story>.done   that save, once it isn't needed
+/// ```
+fn workshop(data: &Path) -> PathBuf {
+    data.join("Restore")
+}
+
+/// Finishes or takes back a restore that was cut off. Runs before anything opens a story. A save
+/// is only ever whole: the one from before, unless the backup's was already in its place.
+pub fn recover(data: &Path) -> Vec<String> {
+    let mut notes = Vec::new();
+    let shop = workshop(data);
+    let Ok(rd) = fs::read_dir(&shop) else { return notes };
+    let mut left: Vec<PathBuf> = rd.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    // Every .old is settled before any .new goes.
+    left.sort_by_key(|p| p.extension().is_none_or(|x| x != "old"));
+    for dir in left {
+        let Some(story) = dir.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
+        let kind = dir.extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+        let live = data.join("Saves").join(&story);
+        match kind.as_str() {
+            "old" if !live.join("chat.json").is_file() => {
+                // Something without a chat isn't a story, but it isn't this to throw away either.
+                if live.exists() {
+                    let aside = (1..).map(|n| shop.join(format!("{story}.stray{n}"))).find(|p| !p.exists()).expect("a free name");
+                    if fs::rename(&live, &aside).is_err() {
+                        notes.push(format!("[backup] the save of {story} from before a restore is still in {}: something is in its place", dir.display()));
+                        continue;
+                    }
+                }
+                notes.push(match fs::rename(&dir, &live) {
+                    Ok(()) => format!("[backup] a restore was cut off: {story} is back as it was before it"),
+                    Err(e) => format!("[backup] the save of {story} from before a restore is still in {}: {e}", dir.display()),
+                });
+            }
+            "old" | "new" | "done" => {
+                if let Err(e) = fs::remove_dir_all(&dir) {
+                    notes.push(format!("[backup] couldn't clear {}: {e}", dir.display()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let _ = fs::remove_dir(&shop);
+    notes
+}
+
+/// Brings a backup's things back, each whole or not at all: whatever can't be stays as it was,
+/// and is named in what this returns.
 fn apply(data: &Path, backup: Backup) -> Restored {
     let mut counts: HashMap<&'static str, usize> = HashMap::new();
+    let mut failed: Vec<String> = Vec::new();
     for kind in LIBRARY {
         let dir = data.join(kind);
         let files: Vec<&LibraryFile> = backup.library.iter().filter(|f| f.kind == kind).collect();
-        if files.is_empty() || fs::create_dir_all(&dir).is_err() {
+        if files.is_empty() {
             continue;
         }
-        // What's there now, by id: the file of each one the backup replaces goes first.
+        let made = fs::create_dir_all(&dir);
+        // What's there now, by id.
         let mut here: HashMap<String, Vec<PathBuf>> = HashMap::new();
         for p in json_files(&dir) {
             if let Some(id) = fs::read(&p).ok().and_then(|b| id_of(&b)) {
@@ -284,59 +364,132 @@ fn apply(data: &Path, backup: Backup) -> Restored {
             }
         }
         for f in files {
-            for old in here.remove(&f.id).unwrap_or_default() {
-                let _ = fs::remove_file(old);
-            }
+            let olds = here.remove(&f.id).unwrap_or_default();
             // Its own name, unless something else has it now: then "Name 2.json" and on.
             let stem = Path::new(&f.name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
             let mut target = dir.join(&f.name);
             for n in 2.. {
-                if !target.exists() {
+                if !target.exists() || olds.iter().any(|o| folder::same(o, &target)) {
                     break;
                 }
                 target = dir.join(format!("{stem} {n}.json"));
             }
-            if write(&target, &f.bytes).is_ok() {
-                *counts.entry(kind).or_default() += 1;
+            step();
+            let written = made.as_ref().map_err(|e| e.to_string()).and_then(|_| folder::write_whole(&target, &f.bytes).map_err(io));
+            if let Err(e) = written {
+                crate::logs::line(&format!("[backup] couldn't bring back {kind}/{}: {e}", f.name));
+                failed.push(stem);
+                continue;
+            }
+            *counts.entry(kind).or_default() += 1;
+            step();
+            // Only now does the file it replaces go, when that had another name.
+            for old in olds.iter().filter(|o| !folder::same(o, &target)) {
+                if let Err(e) = fs::remove_file(old) {
+                    crate::logs::line(&format!("[backup] couldn't remove {}, which {} replaces: {e}", old.display(), target.display()));
+                }
             }
         }
     }
-    let saves = data.join("Saves");
-    let (mut stories, mut skipped) = (0, 0);
+    recover(data).iter().for_each(|n| crate::logs::line(n));
+    let mut stories = 0;
     for s in &backup.stories {
-        let dir = saves.join(&s.folder);
-        if clear_story(&dir) && fs::create_dir_all(&dir).is_ok() && s.files.iter().all(|(name, bytes)| write(&dir.join(name), bytes).is_ok()) {
-            stories += 1;
-        } else {
-            skipped += 1;
+        match bring_back(data, s) {
+            Ok(()) => stories += 1,
+            Err(e) => {
+                let name = backup.title(s);
+                crate::logs::line(&format!("[backup] couldn't bring back the story \"{name}\" ({}): {e}", s.folder));
+                failed.push(name);
+            }
         }
     }
+    let _ = fs::remove_dir(workshop(data));
     Restored::Zip {
         cards: counts.get("Cards").copied().unwrap_or(0),
         codex: counts.get("Codex").copied().unwrap_or(0),
         players: counts.get("Player").copied().unwrap_or(0),
         stories,
-        skipped,
+        failed,
     }
 }
 
-/// Empties a story's folder for the files coming back. A job that was mid call when the engine
-/// let go of the story can hold its world a few moments longer, so this keeps trying briefly.
-/// False when something is still in use.
-fn clear_story(dir: &Path) -> bool {
-    if !dir.exists() {
-        return true;
-    }
-    for _ in 0..20 {
-        let left = fs::read_dir(dir)
-            .map(|rd| rd.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_file()).filter(|p| fs::remove_file(p).is_err()).count())
-            .unwrap_or(0);
-        if left == 0 {
-            return true;
+/// Puts one story in place of the save with its id. The backup's is written out and checked
+/// first; then the two folders change places. Cut off anywhere, `recover` finds one whole save.
+fn bring_back(data: &Path, s: &StoryFiles) -> Result<(), String> {
+    let shop = workshop(data);
+    let at = |what: &str| shop.join(format!("{}.{what}", s.folder));
+    let (new, old, done) = (at("new"), at("old"), at("done"));
+    let live = data.join("Saves").join(&s.folder);
+    step();
+    let ready = (|| {
+        if new.exists() {
+            fs::remove_dir_all(&new).map_err(io)?;
         }
-        std::thread::sleep(Duration::from_millis(250));
+        fs::create_dir_all(&new).map_err(io)?;
+        for (name, bytes) in &s.files {
+            folder::write_whole(&new.join(name), bytes).map_err(|e| format!("{name}: {e}"))?;
+            step();
+        }
+        check(&new, s)?;
+        fs::create_dir_all(data.join("Saves")).map_err(io)
+    })();
+    if let Err(e) = ready {
+        let _ = fs::remove_dir_all(&new);
+        return Err(e);
     }
-    false
+    step();
+    let replaces = live.exists();
+    if replaces && let Err(e) = move_folder(&live, &old) {
+        let _ = fs::remove_dir_all(&new);
+        return Err(format!("its files are still in use: {e}"));
+    }
+    step();
+    if let Err(e) = move_folder(&new, &live) {
+        if replaces && let Err(back) = move_folder(&old, &live) {
+            return Err(format!("{e}; the save from before is in {} and goes back when WUPI next starts ({back})", old.display()));
+        }
+        let _ = fs::remove_dir_all(&new);
+        return Err(e.to_string());
+    }
+    step();
+    // It's in. The old one is marked as spent before it's taken apart, so what a cut off
+    // clean up leaves is never taken for a save.
+    if replaces && fs::rename(&old, &done).is_ok() {
+        step();
+        let _ = fs::remove_dir_all(&done);
+    }
+    Ok(())
+}
+
+/// Moves a story's folder, whole or not at all: Windows refuses while anything in it is open. A
+/// job that was mid call when the engine let go of the story can hold its world a few moments
+/// longer, so this keeps trying briefly.
+fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    const TRIES: usize = if cfg!(test) { 3 } else { 40 };
+    let mut last = Ok(());
+    for n in 0..TRIES {
+        if n > 0 {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        last = fs::rename(from, to);
+        if last.is_ok() {
+            break;
+        }
+    }
+    last
+}
+
+/// A story put together from a backup, read back from the disk: its chat is its own, and its
+/// world opens, is sound, and isn't from a newer WUPI than this one.
+fn check(dir: &Path, s: &StoryFiles) -> Result<(), String> {
+    if id_of(&fs::read(dir.join("chat.json")).map_err(io)?).as_deref() != Some(s.id.as_str()) {
+        return Err("its chat can't be read".into());
+    }
+    let db = dir.join("world.db");
+    if !db.is_file() {
+        return Ok(());
+    }
+    crate::world::check_save(&db)
 }
 
 #[cfg(test)]
@@ -369,13 +522,116 @@ mod tests {
 
         let b = read_backup(&path).unwrap();
         assert_eq!((b.library.len(), b.stories.len()), (1, 1));
-        let Restored::Zip { cards, stories, skipped, .. } = apply(&data, b) else { panic!() };
-        assert_eq!((cards, stories, skipped), (1, 1, 0));
+        let Restored::Zip { cards, stories, failed, .. } = apply(&data, b) else { panic!() };
+        assert_eq!((cards, stories, failed.len()), (1, 1, 0));
+        assert!(!data.join("Restore").exists(), "nothing is left behind");
         assert!(data.join("Cards/Harrowmere.json").is_file() && !data.join("Cards/Salt Road.json").exists(), "the same card, back as it was");
         assert!(data.join("Cards/Other.json").is_file(), "what the backup doesn't have stays");
         assert!(fs::read_to_string(story.join("chat.json")).unwrap().contains("[]"));
         assert!(story.join("world.db").is_file());
         let _ = (fs::remove_dir_all(&data), fs::remove_dir_all(&out));
+    }
+
+    thread_local! {
+        /// How many more steps a restore on this thread gets before it's cut off.
+        static LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// The step a test cuts a restore off at: a panic, so nothing after it runs.
+    pub(super) fn die_here() {
+        LEFT.with(|l| match l.get() {
+            Some(0) => std::panic::resume_unwind(Box::new("cut off")),
+            Some(n) => l.set(Some(n - 1)),
+            None => {}
+        });
+    }
+
+    /// A story and a card, in a library of their own, as they stand in `era`.
+    fn library(era: &str) -> PathBuf {
+        let data = temp();
+        let story = data.join("Saves/s-1");
+        fs::create_dir_all(data.join("Cards")).unwrap();
+        fs::create_dir_all(&story).unwrap();
+        fs::write(data.join(format!("Cards/{era}.json")), format!(r#"{{ "id": "c1", "name": "{era}" }}"#)).unwrap();
+        fs::write(story.join("chat.json"), format!(r#"{{ "id": "s-1", "cardId": "c1", "era": "{era}" }}"#)).unwrap();
+        fs::write(story.join("state.json"), format!(r#"{{ "recap_text": "{era}" }}"#)).unwrap();
+        crate::world::World::open(&story.join("world.db")).unwrap().set_meta("era", era).unwrap();
+        data
+    }
+
+    /// Which era the story on disk is from: every one of its files has to agree.
+    fn era(data: &Path) -> String {
+        let story = data.join("Saves/s-1");
+        let text = |f: &str| fs::read_to_string(story.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+        let chat = serde_json::from_str::<Value>(&text("chat.json")).unwrap()["era"].as_str().unwrap().to_string();
+        assert!(text("state.json").contains(&chat), "the notes are from another version");
+        assert_eq!(crate::world::World::open(&story.join("world.db")).unwrap().meta("era").unwrap(), Some(chat.clone()), "the world is from another version");
+        chat
+    }
+
+    #[test]
+    fn a_restore_cut_off_anywhere_leaves_one_whole_story() {
+        let (before, out) = (library("Then"), temp());
+        let zip = write_backup(&before, &out).unwrap();
+        let (mut kept, mut replaced) = (0, 0);
+        for steps in 0.. {
+            assert!(steps < 100, "the restore never finished");
+            let data = library("Now");
+            LEFT.set(Some(steps));
+            let ended = std::panic::catch_unwind(|| apply(&data, read_backup(&zip).unwrap()));
+            LEFT.set(None);
+            // What WUPI does when it starts again, before anything opens a story.
+            recover(&data);
+            assert!(!data.join("Restore").exists(), "step {steps} left something behind");
+            let cards = json_files(&data.join("Cards"));
+            assert!(!cards.is_empty() && cards.iter().all(|c| id_of(&fs::read(c).unwrap()).is_some()), "step {steps} lost the card");
+            match era(&data).as_str() {
+                "Now" => kept += 1,
+                _ => replaced += 1,
+            }
+            let _ = fs::remove_dir_all(&data);
+            if ended.is_ok() {
+                break;
+            }
+        }
+        // Both sides of the moment it changes over were tried.
+        assert!(kept >= 5 && replaced >= 2, "kept {kept}, replaced {replaced}");
+        let _ = (fs::remove_dir_all(&before), fs::remove_dir_all(&out));
+    }
+
+    #[test]
+    fn a_story_in_use_stays_whole_and_is_named() {
+        let (before, out) = (library("Then"), temp());
+        let zip = write_backup(&before, &out).unwrap();
+        let data = library("Now");
+        let held = crate::world::World::open(&data.join("Saves/s-1/world.db")).unwrap();
+        let Restored::Zip { cards, stories, failed, .. } = apply(&data, read_backup(&zip).unwrap()) else { panic!() };
+        assert_eq!((cards, stories), (1, 0));
+        assert_eq!(failed, ["Then"], "named by its card");
+        drop(held);
+        assert_eq!(era(&data), "Now");
+        assert!(!data.join("Restore").exists());
+        let _ = (fs::remove_dir_all(&before), fs::remove_dir_all(&out), fs::remove_dir_all(&data));
+    }
+
+    #[test]
+    fn a_damaged_or_newer_world_never_replaces_a_good_one() {
+        let data = library("Now");
+        let story = |db: Vec<u8>| StoryFiles {
+            folder: "s-1".into(),
+            id: "s-1".into(),
+            files: vec![("chat.json".into(), br#"{ "id": "s-1", "era": "Then" }"#.to_vec()), ("world.db".into(), db)],
+        };
+        let good = {
+            let d = library("Then");
+            crate::world::World::open(&d.join("Saves/s-1/world.db")).unwrap().db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA user_version = 9999;").unwrap();
+            fs::read(d.join("Saves/s-1/world.db")).unwrap()
+        };
+        assert!(bring_back(&data, &story(good.clone())).unwrap_err().contains("newer"));
+        assert!(bring_back(&data, &story(good[..good.len() / 2].to_vec())).is_err(), "cut short");
+        assert!(bring_back(&data, &story(b"not a database at all".repeat(400))).is_err());
+        assert_eq!(era(&data), "Now");
+        let _ = fs::remove_dir_all(&data);
     }
 
     #[test]
