@@ -24,8 +24,9 @@ pub const SLOT_CTX: u32 = 32768;
 /// cached instructions out and read its own again from the top, every turn. Slot 8 is a second
 /// Cartographer for places built ahead: two background jobs may write at once (queue.rs), so two
 /// places are built side by side, each keeping its own conversation. Slot 9 is WUPI, the assistant:
-/// its long instructions and tool list stay cached between questions.
-pub const SLOTS: u32 = 10;
+/// its long instructions and tool list stay cached between questions. Slot 10 is a second
+/// Performer (PERFORMERS); a slot costs about 60 MB of VRAM on Qwen 4 35B-A3B.
+pub const SLOTS: u32 = 11;
 /// Shared KV pool: 40K in all (decided 2026-12-19; never past 50K, which costs local models too
 /// much VRAM). 32K was the narrator's whole window, so when the narrator filled it every other
 /// slot was purged: 50 purges and 48 cold calls in one evening (friend's logs, Dec 2026). The
@@ -43,6 +44,12 @@ pub const SLOT_DIRECTOR: u32 = 6;
 pub const SLOT_ARCHIVIST: u32 = 7;
 pub const SLOT_BUILDER_B: u32 = 8;
 pub const SLOT_WUPI: u32 = 9;
+pub const SLOT_PERFORMER_B: u32 = 10;
+/// Where the people in a scene react, side by side: each is asked alone, with only what they know,
+/// and the next turn waits for all of them. Three reactions took 5.3 s one after another, 4.4 s
+/// two at a time and 2.6 s three at a time (Qwen 4 35B-A3B, RTX 5070 Ti laptop, 2026-12-22). The
+/// third shares the misc slot, whose jobs have no instructions of their own worth keeping.
+pub const PERFORMERS: [u32; 3] = [SLOT_PERFORMER, SLOT_PERFORMER_B, SLOT_MISC];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {

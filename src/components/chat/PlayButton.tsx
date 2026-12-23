@@ -2,7 +2,7 @@ import { CircleUser } from "lucide-react";
 import { useCallback, useRef, useState, type CSSProperties } from "react";
 import { SendIcon } from "@/components/chat/SendIcon";
 import { MenuItem, PopMenu } from "@/components/common/Menu";
-import { KIND_BY_ID, PLAYER_META, playerLabel, type Card, type PlayerCard } from "@/lib/cards";
+import { KIND_BY_ID, PLAYER_META, playerLabel, settingOf, type Card, type PlayerCard } from "@/lib/cards";
 import { newChat, useChats } from "@/lib/chats";
 import { useDismiss } from "@/lib/hooks";
 import { useLibrary } from "@/lib/library";
@@ -18,7 +18,7 @@ interface PlayButtonProps {
  * yourself (the profile name) or one of them.
  */
 export function PlayButton({ card, onStart }: PlayButtonProps) {
-  const { players } = useLibrary();
+  const { players, cards } = useLibrary();
   const { prefs } = usePrefs();
   const { saveChat } = useChats();
   const [open, setOpen] = useState(false);
@@ -27,7 +27,7 @@ export function PlayButton({ card, onStart }: PlayButtonProps) {
   useDismiss(ref, open, close);
 
   const start = (player: PlayerCard | null) => {
-    const chat = newChat(card, player, prefs.callName);
+    const chat = newChat(card, player, prefs.callName, settingOf(card, cards));
     saveChat(chat);
     close();
     onStart(chat.id);

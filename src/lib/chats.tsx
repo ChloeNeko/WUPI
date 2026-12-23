@@ -69,6 +69,9 @@ export interface Chat {
   /** The Player Card played as, or null to play as the profile name. */
   playerId: string | null;
   messages: ChatMessage[];
+  /** A Character's story set in a World or Scenario: that card's id. Kept by the story itself, so
+   *  one already under way never changes worlds because its character's card did. */
+  setting?: string;
   /** Set when this story is a New Life after a previous hero died. */
   legacy?: Legacy;
   /** The ending the player chose to play on past. */
@@ -97,8 +100,9 @@ export function withText(m: ChatMessage, text: string): ChatMessage {
   return { ...m, versions };
 }
 
-/** `userName` is who plays when there's no Player Card: the Name in Settings, or Traveler. */
-export function newChat(card: Card, player: PlayerCard | null, userName = "Traveler"): Chat {
+/** `userName` is who plays when there's no Player Card: the Name in Settings, or Traveler.
+ *  `setting` is the World or Scenario a character is in (settingOf). */
+export function newChat(card: Card, player: PlayerCard | null, userName = "Traveler", setting: Card | null = null): Chat {
   const now = Date.now();
   const who = player?.name.trim() || userName.trim() || "Traveler";
   const intros = card.introductions
@@ -109,10 +113,27 @@ export function newChat(card: Card, player: PlayerCard | null, userName = "Trave
     id: crypto.randomUUID(),
     cardId: card.id,
     playerId: player?.id ?? null,
+    ...(setting ? { setting: setting.id } : {}),
     messages: intros.length ? [{ id: crypto.randomUUID(), role: "narrator", versions: intros, current: 0, intro: true }] : [],
     createdAt: now,
     updatedAt: now,
   };
+}
+
+/** This character's stories that could go on in that World or Scenario, newest first: played at
+ *  least once, not over, and not set there already. */
+export function storiesToBring(chats: Chat[], characterId: string, settingId: string): Chat[] {
+  return chats
+    .filter((c) => c.cardId === characterId && c.setting !== settingId && c.messages.some((m) => m.role === "player") && !c.messages.some((m) => m.epilogue))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/** The same story as a new save, going on in a World or Scenario. Its messages keep their ids:
+ *  the copied world and notes know them by those (ai_bring_story). `replot`: it left or entered
+ *  a Scenario, so an ending played on past before is no longer the one it could reach. */
+export function broughtInto(chat: Chat, id: string, settingId: string, replot = false): Chat {
+  const now = Date.now();
+  return { ...chat, id, setting: settingId, createdAt: now, updatedAt: now, ...(replot ? { endingSeen: undefined } : {}) };
 }
 
 /** Drops empty versions left behind by a reply that never finished. */

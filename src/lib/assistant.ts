@@ -66,7 +66,7 @@ export interface Turn {
 /** Every ref that exists right now. */
 export interface Refs {
   cards: string[];
-  solo: string[];
+  characters: string[];
   codex: string[];
   entries: string[];
   players: string[];

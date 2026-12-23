@@ -58,7 +58,7 @@ async fn long_campaign_survives_reopen_edits_resets_and_deletion() {
         assert!(found.memories.iter().any(|m| m.text.contains("floorboard")));
     }
     let prompt = ai.narrator_prompt(&s, Open::Reply, None, &Query::default()).await;
-    assert!(prompt.contains("<memory when=\"earlier, time unknown\">"));
+    assert!(prompt.contains("<memory when=\"earlier, time unknown\""));
     assert!(prompt.contains("The moonstone is under a floorboard in the mill."));
     assert!(prompt.contains("The blacksmith locks the emerald"));
     assert!(!prompt.contains("At stall 12 the merchant"));

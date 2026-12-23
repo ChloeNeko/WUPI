@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Card, Codex, PlayerCard } from "@/lib/cards";
+import { withCard, withSetting, type Card, type Codex, type PlayerCard } from "@/lib/cards";
 import { onDisk, readAll, writer } from "@/lib/disk";
 
 /**
@@ -22,6 +22,8 @@ interface LibraryCtx {
   players: PlayerCard[];
   codex: Codex[];
   saveCard: (card: Card) => void;
+  /** Puts a character in a World or Scenario, out of any other, or in none (null). */
+  setSetting: (characterId: string, settingId: string | null) => void;
   deleteCard: (id: string) => void;
   savePlayer: (player: PlayerCard) => void;
   deletePlayer: (id: string) => void;
@@ -111,7 +113,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     if (loaded) writers.current?.codex(codex);
   }, [codex, loaded]);
 
-  const saveCard = useCallback((card: Card) => setCards((l) => upsert(l, card)), []);
+  const saveCard = useCallback((card: Card) => setCards((l) => withCard(l, { ...card, updatedAt: Date.now() })), []);
+  const setSetting = useCallback((characterId: string, settingId: string | null) => setCards((l) => withSetting(l, characterId, settingId)), []);
   const deleteCard = useCallback(
     (id: string) => setCards((l) => l.filter((c) => c.id !== id).map((c) => ({ ...c, members: c.members?.filter((m) => m !== id) }))),
     [],
@@ -130,7 +133,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
 
   return (
     <Ctx.Provider
-      value={{ ready, failed, retry, cards: listed, allCards: cards, players, codex, saveCard, deleteCard, savePlayer, deletePlayer, saveCodex, deleteCodex }}
+      value={{ ready, failed, retry, cards: listed, allCards: cards, players, codex, saveCard, setSetting, deleteCard, savePlayer, deletePlayer, saveCodex, deleteCodex }}
     >
       {children}
     </Ctx.Provider>

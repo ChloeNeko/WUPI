@@ -423,11 +423,19 @@ impl World {
     }
 
     fn memories_of(&self, id: i64, n: usize) -> Result<Vec<String>> {
-        let mut stmt = self.db.prepare_cached("SELECT text FROM npc_memories WHERE entity_id = ?1 AND text NOT LIKE 'Heard % say (question):%' ORDER BY id DESC LIMIT ?2").map_err(err)?;
+        let mut stmt = self
+            .db
+            .prepare_cached(&format!("SELECT text FROM npc_memories WHERE entity_id = ?1 AND text NOT LIKE 'Heard % say (question):%' AND {} ORDER BY id DESC LIMIT ?2", super::perceptions::personal("text")))
+            .map_err(err)?;
         let rows = stmt.query_map(params![id, n as i64], |r| Ok(super::perceptions::excerpt(&r.get::<_, String>(0)?))).map_err(err)?;
         let mut v: Vec<String> = rows.collect::<std::result::Result<_, _>>().map_err(err)?;
         v.reverse();
         Ok(v)
+    }
+
+    #[cfg(test)]
+    pub(super) fn memories_shown(&self, id: i64) -> Vec<String> {
+        self.memories_of(id, 9).unwrap()
     }
 
     fn relations_of(&self, id: i64) -> Result<Vec<String>> {
@@ -769,10 +777,13 @@ impl World {
         let mut line = format!("{} toward {player}: {}, {}, {}.",name,trust_word(m.trust),affection_word(m.affection),fear_word(m.fear));
         if !rel.is_empty(){line+=&format!(" Other relationships: {}.",rel.trim_end_matches('.'))}
         let mut evidence=self.earlier_evidence(id,name,query,turn,"")?;
+        let aloud = if question { self.aloud_evidence(id,name,query,turn)? } else { Vec::new() };
         if question {
             let reports_only = !evidence.is_empty() && evidence.iter().all(|s| s.contains(" — Heard ") || s.contains(" — Told (claim):"));
             let player_reports = evidence.iter().filter(|s| s.contains(&format!(" — Heard {player} say (claim):"))).count();
-            let rule = if evidence.is_empty() {
+            let rule = if evidence.is_empty() && !aloud.is_empty() {
+                format!("{name} was there for the talk listed below and can repeat it, naming who said it. Lines {name} said are their own words. If the talk does not hold the answer, leave them uncertain.")
+            } else if evidence.is_empty() {
                 format!("{name} has no recorded answer. Leave them uncertain unless this scene directly showed them the answer.")
             } else if reports_only {
                 let source = if player_reports == evidence.len() {
@@ -787,6 +798,9 @@ impl World {
             } else {
                 format!("Have {name} distinguish what they witnessed from what they were told. If accounts differ, acknowledge that uncertainty.")
             };
+            if !aloud.is_empty() {
+                evidence.push(format!("Talk {name} was there for, oldest first:\n{}", aloud.join("\n")));
+            }
             evidence.push(format!("{rule} Answer briefly in dialogue. Keep past details strictly to these records. Remain in the current scene. A remembered place is never a change of scene."));
         } else if evidence.is_empty() && recent {
             evidence=self.memories_of(id,2)?;
@@ -803,7 +817,7 @@ impl World {
         let Some(pid)=self.player()? else {return Ok(String::new())};
         let Some(loc)=self.entity_location(pid)? else {return Ok(String::new())};
         let disguised=self.disguise()?.is_some();
-        let mut out=String::from("<view>Only named witnesses know an observation. Treat private exchanges as inaudible. Do not supply missing dialogue, motives or past events. If nobody has evidence, leave the answer open.\n");
+        let mut out=String::from("<view>Everyone here heard what was said aloud in front of them and can repeat it. Someone who came later did not. Only named witnesses know an observation. Treat private exchanges as inaudible. Do not supply missing dialogue, motives or past events. If nobody has evidence, leave the answer open.\n");
         for (id,name) in self.minded_at(loc)?.into_iter().take(12) {
             if self.knowledge("entity",id)?.is_none_or(|k| k==SENSED) {continue}
             let Some(m)=self.mind(id)? else {continue};

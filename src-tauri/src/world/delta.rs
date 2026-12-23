@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::clock::{self, DAY};
+use super::items::To;
 use super::{err, Result, World};
 
 /// Who a delta is about: the player, or an entity id from the tracker view.
@@ -713,6 +714,25 @@ fn normalize(s: &str) -> String {
         .join(" ")
 }
 
+/// Whether a sentence shows something put down where it can be picked up again: left on the
+/// table, not dropped into the river, thrown on the fire or handed to someone.
+fn set_down(sentence: &str) -> bool {
+    use super::words::{affirms, any};
+    const LET_GO: [&str; 16] = [
+        "drop", "set down", "sets down", "put down", "puts down", "lay down", "lays down", "set it down", "put it down", "leave behind", "left behind", "let go of", "clatter", "slips from", "falls from", "slides from",
+    ];
+    const PLACED: [&str; 9] = ["set", "put", "place", "lay", "laid", "leave", "left", "rest", "prop"];
+    const SOMEWHERE: [&str; 7] = ["on the", "onto the", "against the", "beside the", "by the", "under the", "on a"];
+    const GONE: [&str; 32] = [
+        "fire", "flames", "hearth", "forge", "furnace", "river", "sea", "water", "into the well", "harbor", "canal", "lake", "chasm", "abyss", "pit", "gorge", "cliff", "drain", "sewer", "overboard", "shatter", "break",
+        "broke", "broken", "crumble", "dissolve", "burn", "sink", "sank", "vanish", "swallow", "put on",
+    ];
+    (affirms(sentence, &LET_GO) || (affirms(sentence, &PLACED) && any(sentence, &SOMEWHERE))) && !any(sentence, &GONE)
+}
+
+/// Why a change to a stack the engine already took from is refused.
+const SETTLED: &str = "the engine already settled that this turn; leave it out";
+
 impl World {
     fn resolve(&self, who: &Who) -> Result<Option<i64>> {
         match who {
@@ -760,6 +780,12 @@ impl World {
             }
         }
         Ok(None)
+    }
+
+    /// How many of a stack the narration's words are about, and how many there are.
+    fn quoted(&self, item: i64, quote: &str) -> Result<(i64, i64)> {
+        let name: String = self.db.query_row("SELECT name FROM items WHERE id = ?1", params![item], |r| r.get(0)).map_err(err)?;
+        self.asked_for(item, &name, quote)
     }
 
     fn owns(&self, who: i64, item: i64) -> Result<Option<i64>> {
@@ -962,7 +988,7 @@ impl World {
                                 _ => {}
                             }
                         }
-                        None if locked && Some(id) == player => no(i, "nothing new can appear while enemies have the player cornered".into()),
+                        None if locked && Some(id) == player && !self.just_stolen(item)? => no(i, "nothing new can appear while enemies have the player cornered".into()),
                         None if Some(id) == player && self.bought_this_turn(item)? => {
                             no(i, "the engine already handed over what the player character bought or made this turn; leave it out".into())
                         }
@@ -973,6 +999,7 @@ impl World {
                     let Some(id) = self.resolve(who)? else { no(i, "no such person".into()); continue };
                     match self.owns(id, *item_id)? {
                         None => no(i, "they don't have that item".into()),
+                        Some(_) if !directed && Some(id) == player && self.settled_stack(*item_id)? => no(i, SETTLED.into()),
                         Some(have) if have < *qty => no(i, format!("they only have {have}")),
                         _ => {}
                     }
@@ -981,6 +1008,8 @@ impl World {
                     let (Some(a), Some(b)) = (self.resolve(from)?, self.resolve(to)?) else { no(i, "no such person".into()); continue };
                     if self.owns(a, *item_id)?.is_none() {
                         no(i, "the giver doesn't have that item".into());
+                    } else if !directed && Some(a) == player && self.settled_stack(*item_id)? {
+                        no(i, SETTLED.into());
                     } else if self.entity_location(a)? != self.entity_location(b)? {
                         no(i, "they aren't in the same place".into());
                     } else if !self.alive(b)? {
@@ -1254,19 +1283,34 @@ impl World {
                         (None, Some(loc)) => self.item_here_named(loc, item)?,
                         _ => None,
                     };
-                    match item_id.or(lying) {
-                        Some(it) => self.db.execute("UPDATE items SET owner_id = ?2, location_id = NULL WHERE id = ?1", params![it, id]).map_err(err)?,
-                        None => self.db.execute("INSERT INTO items (name, owner_id, quantity) VALUES (?1, ?2, ?3)", params![item, id, qty]).map_err(err)?,
+                    match (item_id.or(lying), id) {
+                        (Some(it), Some(to)) => {
+                            let (n, _) = self.quoted(it, d.quote())?;
+                            self.hand_over(it, n, To::Person(to))?;
+                        }
+                        (_, id) => {
+                            self.db.execute("INSERT INTO items (name, owner_id, quantity) VALUES (?1, ?2, ?3)", params![item, id, qty]).map_err(err)?;
+                        }
                     };
                 }
                 Delta::Lose { who, item_id, qty, .. } => {
                     let id = self.resolve(who)?;
+                    // Put down is not gone: it lies where they left it, to be picked up again.
+                    if let Some(here) = player_loc.filter(|_| id == player && set_down(&sentence_of(narration, d.quote()))) {
+                        let have = self.count_of(*item_id)?;
+                        let (said, _) = self.quoted(*item_id, d.quote())?;
+                        let lying = self.hand_over(*item_id, if *qty > 1 { *qty } else { said }.min(have), To::Ground(here))?;
+                        self.learn("item", lying, super::fog::KNOWN)?;
+                        continue;
+                    }
                     self.db.execute("UPDATE items SET quantity = quantity - ?3 WHERE id = ?1 AND owner_id = ?2", params![item_id, id, qty]).map_err(err)?;
                     self.db.execute("DELETE FROM items WHERE id = ?1 AND quantity <= 0", params![item_id]).map_err(err)?;
                 }
                 Delta::Give { to, item_id, .. } => {
-                    let b = self.resolve(to)?;
-                    self.db.execute("UPDATE items SET owner_id = ?2 WHERE id = ?1", params![item_id, b]).map_err(err)?;
+                    if let Some(b) = self.resolve(to)? {
+                        let (n, _) = self.quoted(*item_id, d.quote())?;
+                        self.hand_over(*item_id, n, To::Person(b))?;
+                    }
                 }
                 Delta::Attitude { who, attitude, .. } => {
                     // People with a mind feel through the Performer (minds.rs), whose shifts Rust
@@ -2469,5 +2513,34 @@ mod tests {
         for name in ["Brenn Osk", "Etta Grell", "Captain Hale", "Joss", "Anne-Marie Dubois"] {
             assert!(personal_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn a_thing_put_down_lies_there_and_a_thing_used_up_is_gone() {
+        let (mut w, p, _, _, _) = setup();
+        w.set_meta("resolved_turn", "p0").unwrap();
+        let hall = w.entity_location(p).unwrap().unwrap();
+        for (id, name, qty) in [(80, "lantern", 1), (81, "arrow", 9), (82, "letter", 1)] {
+            w.db.execute("INSERT INTO items (id, name, owner_id, quantity) VALUES (?1, ?2, ?3, ?4)", params![id, name, p, qty]).unwrap();
+        }
+        let story = "You set the lantern on the table. Two arrows clatter to the floor. You drop the letter into the fire.";
+        let d = parse(
+            r#"{"changes":[{"op":"lose","who":"player","item_id":80,"qty":1,"quote":"set the lantern on the table"},
+            {"op":"lose","who":"player","item_id":81,"qty":2,"quote":"Two arrows clatter to the floor"},
+            {"op":"lose","who":"player","item_id":82,"qty":1,"quote":"drop the letter into the fire"}]}"#,
+        )
+        .unwrap();
+        w.apply_deltas(&d, story).unwrap().unwrap();
+        let there = |name: &str| w.db.query_row("SELECT COALESCE(SUM(quantity), 0) FROM items WHERE name = ?1 AND location_id = ?2", params![name, hall], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((there("lantern"), there("arrow"), there("letter")), (1, 2, 0));
+        assert_eq!(w.owns(p, 81).unwrap(), Some(7));
+        assert!(w.tracker_view().unwrap().items_here.iter().any(|i| i.1 == "lantern"), "still in plain sight");
+        assert_eq!(w.db.query_row("SELECT COUNT(*) FROM items WHERE name = 'letter'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        // Handing over some of a stack, by the passage's own number.
+        w.set_turn("n2", "v1").unwrap();
+        let mara = w.person_named("Mara").unwrap().unwrap();
+        let d = parse(&format!(r#"{{"changes":[{{"op":"give","from":"player","to":{mara},"item_id":81,"quote":"hand Mara three arrows"}}]}}"#)).unwrap();
+        w.apply_deltas(&d, "You hand Mara three arrows.").unwrap().unwrap();
+        assert_eq!(w.owns(p, 81).unwrap(), Some(4));
     }
 }

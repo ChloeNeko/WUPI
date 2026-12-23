@@ -1,8 +1,10 @@
 import { Search, SearchX } from "lucide-react";
 import { useMemo, useState } from "react";
 import { ArtCard } from "@/components/cards/ArtCard";
+import { BringStories } from "@/components/cards/BringStories";
 import { CardEditor } from "@/components/cards/CardEditor";
 import { CardWizard } from "@/components/cards/CardWizard";
+import { SetIn } from "@/components/cards/StoryMeta";
 import { PlayButton } from "@/components/chat/PlayButton";
 import { NewCardMenu } from "@/components/cards/NewCardMenu";
 import { Input } from "@/components/common/Field";
@@ -10,7 +12,8 @@ import { ImportButton } from "@/components/common/ImportButton";
 import { importCards } from "@/lib/importers";
 import { EmptyState, Page, PageHeader } from "@/components/common/Page";
 import { Segmented } from "@/components/common/Segmented";
-import { blankCard, CARD_KINDS, KIND_BY_ID, type Card, type CardKind } from "@/lib/cards";
+import { blankCard, CARD_KINDS, KIND_BY_ID, settingOf, type Card, type CardKind } from "@/lib/cards";
+import type { Chat } from "@/lib/chats";
 import { DEMO_CARDS } from "@/lib/demo";
 import { useLibrary } from "@/lib/library";
 import { NAV_BY_ID } from "@/lib/nav";
@@ -35,6 +38,9 @@ export function CardsPage({ intent, onPlay, demo = false }: { intent: CardsInten
     intent.create ? { card: blankCard(intent.create), isNew: true } : null,
   );
 
+  /** A character just put in a World or Scenario, and the stories that could go on there. */
+  const [linked, setLinked] = useState<{ setting: Card; stories: Chat[] } | null>(null);
+
   /** The Card Wizard: a card designed in a conversation, then finished in the editor. */
   const [wizard, setWizard] = useState(!!intent.wizard && !demo);
 
@@ -57,7 +63,7 @@ export function CardsPage({ intent, onPlay, demo = false }: { intent: CardsInten
   }, [cards, filter, cast, query]);
 
   if (editing) {
-    return <CardEditor initial={editing.card} isNew={editing.isNew} onClose={() => setEditing(null)} />;
+    return <CardEditor initial={editing.card} isNew={editing.isNew} onClose={() => setEditing(null)} onLinked={(setting, stories) => setLinked({ setting, stories })} />;
   }
   if (wizard) {
     return (
@@ -84,6 +90,7 @@ export function CardsPage({ intent, onPlay, demo = false }: { intent: CardsInten
 
   return (
     <Page>
+      {linked && <BringStories {...linked} onClose={() => setLinked(null)} onPlay={onPlay} />}
       <PageHeader
         title={nav.label}
         icon={nav.icon}
@@ -167,6 +174,7 @@ export function CardsPage({ intent, onPlay, demo = false }: { intent: CardsInten
                 icon={k.icon}
                 color={k.color}
                 badge={c.kind === "character" && c.cast === "group" ? "Group" : k.label}
+                caption={<SetIn setting={settingOf(c, cards)} />}
                 onClick={() => !demo && setEditing({ card: c, isNew: false })}
                 action={demo ? undefined : <PlayButton card={c} onStart={onPlay} />}
               />

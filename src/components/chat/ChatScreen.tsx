@@ -39,6 +39,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { CastRow, CueLine, type CastPerson } from "@/components/chat/CastRow";
 import { Nudge } from "@/components/chat/Nudge";
@@ -47,7 +48,7 @@ import { SendIcon } from "@/components/chat/SendIcon";
 import { MenuItem, PopMenu } from "@/components/common/Menu";
 import { PredictBar, SpellLayer } from "@/components/common/Spell";
 import { RETRY_TURN } from "@/components/shell/ApiNotice";
-import { castOf, KIND_BY_ID, PLAYER_META, playerLabel, type Card, type PlayerCard } from "@/lib/cards";
+import { castOf, KIND_BY_ID, membersOf, PLAYER_META, playerLabel, storyLore, type Card, type PlayerCard } from "@/lib/cards";
 import { NARRATION_CUE, partsOf, sameName, tintOf } from "@/lib/speakers";
 import { MAX_KEPT_NUDGES, messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/chats";
 import { fillNames, smartQuotes, snapToWords, toParagraphs, withoutUnwritten, type Mark } from "@/lib/chatText";
@@ -171,9 +172,9 @@ function ParagraphsInner({ text, speech, marks, from, to }: { text: string; spee
 
 /* The reply being written, kept outside the play screen's state: each streamed word re-renders
    only the message it lands in, not the whole story around it. */
-type StreamStore = { get: () => string; set: (text: string) => void; subscribe: (on: () => void) => () => void };
+type TextStore = { get: () => string; set: (text: string) => void; subscribe: (on: () => void) => () => void };
 
-function streamStore(): StreamStore {
+function textStore(): TextStore {
   let text = "";
   const subs = new Set<() => void>();
   return {
@@ -189,7 +190,7 @@ function streamStore(): StreamStore {
   };
 }
 
-function StreamedParagraphs({ store, marks, onGrow }: { store: StreamStore; marks: Mark[]; onGrow: () => void }) {
+function StreamedParagraphs({ store, marks, onGrow }: { store: TextStore; marks: Mark[]; onGrow: () => void }) {
   const text = useSyncExternalStore(store.subscribe, store.get);
   // The story re-renders no more while this grows, so the newest words are kept in view here.
   useLayoutEffect(onGrow, [text, onGrow]);
@@ -205,6 +206,62 @@ type Face = { name: string; image: string | null; kind: "scene" | "member" | "np
 /** The card, its characters, the names a reply can open a part with (the characters first), and
  *  the people a reply with no name lines is split among (its characters and who matters here). */
 type Cast = { card: Card; members: Card[]; names: string[]; people: string[] };
+
+interface DraftBoxProps {
+  store: TextStore;
+  target: RefObject<HTMLTextAreaElement | null>;
+  /** What Phrase Prediction learns from. */
+  texts: [string, number][];
+  designing: boolean;
+  queued: boolean;
+  /** Something can be sent now. */
+  ready: boolean;
+  /** Even an empty box can be sent: the moment carries on. */
+  bare: boolean;
+  onType: () => void;
+  onSend: () => void;
+  /** The box may have grown or shrunk with its text. */
+  onGrow: () => void;
+}
+
+/** The message box, with its word suggestions, spelling and Send. Its text is kept in a store like
+    a streaming reply's, so a key pressed in a long story doesn't draw every message above it again. */
+function DraftBox({ store, target, texts, designing, queued, ready, bare, onType, onSend, onGrow }: DraftBoxProps) {
+  const draft = useSyncExternalStore(store.subscribe, store.get);
+  useLayoutEffect(onGrow, [draft, onGrow]);
+  return (
+    <>
+      <PredictBar target={target} value={draft} texts={texts} disabled={queued} />
+      <div className="chat-row">
+        <textarea
+          ref={target}
+          className="chat-input"
+          rows={1}
+          aria-label="Message"
+          title={designing ? undefined : "Keep thoughts in your chat and out of story prompts with [private]…[/private]."}
+          placeholder={designing ? "What Do You Want to Play?" : "Type a Message..."}
+          disabled={queued}
+          value={draft}
+          onChange={(e) => {
+            onType();
+            store.set(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (composing(e)) return;
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              onSend();
+            }
+          }}
+        />
+        <SpellLayer target={target} value={draft} />
+        <button type="button" className="chat-send" aria-label="Send" disabled={!ready || (!bare && !draft.trim())} onClick={onSend}>
+          <SendIcon />
+        </button>
+      </div>
+    </>
+  );
+}
 
 function faceOf(name: string | null, cast: Cast): Face {
   const scene: Face = { name: cast.card.name.trim() || "Untitled", image: cast.card.image, kind: "scene" };
@@ -253,7 +310,7 @@ function GroupFace({ text, cast, icon, tools }: { text: string; cast: Cast; icon
   );
 }
 
-function StreamedGroupFace({ store, ...rest }: { store: StreamStore; cast: Cast; icon: LucideIcon; tools: ReactNode }) {
+function StreamedGroupFace({ store, ...rest }: { store: TextStore; cast: Cast; icon: LucideIcon; tools: ReactNode }) {
   const text = useSyncExternalStore(store.subscribe, store.get);
   return <GroupFace text={text} {...rest} />;
 }
@@ -281,7 +338,7 @@ function GroupParagraphs({ text, cast, icon, marks }: { text: string; cast: Cast
   );
 }
 
-function StreamedGroupParagraphs({ store, cast, icon, marks, onGrow }: { store: StreamStore; cast: Cast; icon: LucideIcon; marks: Mark[]; onGrow: () => void }) {
+function StreamedGroupParagraphs({ store, cast, icon, marks, onGrow }: { store: TextStore; cast: Cast; icon: LucideIcon; marks: Mark[]; onGrow: () => void }) {
   const text = useSyncExternalStore(store.subscribe, store.get);
   useLayoutEffect(onGrow, [text, onGrow]);
   return <GroupParagraphs text={text} cast={cast} icon={icon} marks={marks} />;
@@ -317,24 +374,30 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     [card, castCards],
   );
 
-  // The story's Codex: the card's, its characters' own, and the Player Card's, each once.
+  // Everyone's cards as the storyteller reads them: a Group in a World is there beside its members.
+  const memberCards = useMemo(() => membersOf(card, cards), [card, cards]);
+  // The World or Scenario this character's story is set in.
+  const settingId = initial.setting;
+  const setting = useMemo(() => (card.kind === "character" && settingId ? (cards.find((c) => c.id === settingId && c.kind !== "character") ?? null) : null), [card.kind, cards, settingId]);
+
+  // The story's Codex: its characters' own, the Player Card's, and the World's around them.
   const playerCodex = (player.codex ?? []).join("\n");
-  const codexIds = useMemo(() => {
-    const ids = new Set(card.codex);
-    for (const c of castCards) for (const k of c.codex) ids.add(k);
-    for (const k of playerCodex.split("\n")) if (k) ids.add(k);
-    return ids;
-  }, [card.codex, castCards, playerCodex]);
+  const lore = useMemo(() => {
+    const own = [card, ...memberCards].filter((c) => c.kind === "character").flatMap((c) => c.codex);
+    const around = card.kind === "character" ? (setting?.codex ?? []) : card.codex;
+    return storyLore(codex, own, playerCodex.split("\n"), around);
+  }, [card, memberCards, setting, playerCodex, codex]);
 
   const [chat, setChat] = useState<Chat>(initial);
   const [pending, setPending] = useState<Pending>(null);
   const [thinking, setThinking] = useState(false);
   /** The message a reply is streaming into; its words so far are in `streamed`. */
   const [stream, setStream] = useState<string | null>(null);
-  const [streamed] = useState(streamStore);
+  const [streamed] = useState(textStore);
   const [choices, setChoices] = useState<Choices>({ key: null, status: "none", list: [] });
   const [picked, setPicked] = useState(-1);
-  const [draft, setDraft] = useState("");
+  const [draft] = useState(textStore);
+  const setDraft = draft.set;
   // Phrase Prediction learns from this story: the player's own messages count most, so the
   // chips sound like them; the story's words bring its names and places.
   const learnFrom = useMemo<[string, number][]>(
@@ -535,9 +598,10 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       legacy,
       chatId,
       card,
-      members: castCards.map((c) => ({ name: c.name, description: c.description })),
+      setting,
+      members: memberCards.map((c) => ({ name: c.name, description: c.description })),
       player: { name: player.name, description: player.description },
-      codex: codex.filter((x) => codexIds.has(x.id)).flatMap((x) => x.entries),
+      codex: lore,
       profile: { pronouns, perspective, length },
       systems,
       history: history
@@ -549,7 +613,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       // Read as the story stands when it's sent, without remaking every job that holds ctxFor.
       kept: latest.current.kept ?? [],
     }),
-    [chatId, legacy, card, castCards, codex, codexIds, player.name, player.description, pronouns, perspective, length, systems],
+    [chatId, legacy, card, setting, memberCards, lore, player.name, player.description, pronouns, perspective, length, systems],
   );
 
   /* Whenever the story changes without the narrator writing, the backend brings the world in line
@@ -684,6 +748,11 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     const el = listRef.current;
     if (stick.current && el) el.scrollTop = el.scrollHeight;
   }, []);
+  /* And while the message box grows, unless a message is being edited or highlighted. */
+  const holding = !!editing || !!sel;
+  const boxGrew = useCallback(() => {
+    if (!holding) keepInView();
+  }, [holding, keepInView]);
   const follow = (ms: number) => {
     const end = performance.now() + ms;
     const tick = () => {
@@ -1043,13 +1112,13 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const send = () => {
     if (busy || dead) return;
     if (designing) {
-      const premise = smartQuotes(draft.trim());
+      const premise = smartQuotes(draft.get().trim());
       if (premise) void designFrom(premise);
       return;
     }
     // Sent while a picked choice is still typing itself in: the whole choice goes, not the part
     // typed so far (a half-typed "I'll take the deal. I" once went out on its own).
-    const text = smartQuotes((mimicRef.current !== null && mimicFull.current ? mimicFull.current : draft).trim());
+    const text = smartQuotes((mimicRef.current !== null && mimicFull.current ? mimicFull.current : draft.get()).trim());
     const flags = ended ? { afterword: true } : {};
     const chosen = picked >= 0 && choices.list[picked] !== undefined ? (smartQuotes(choices.list[picked].trim()) === text ? ", a choice sent as it was" : ", a choice edited first") : "";
     // Who they picked to answer, in order, minus anyone who has since left the scene.
@@ -1193,7 +1262,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     // The move goes back in the box to change, after the cut has rendered, with the box ready.
     setDraft(text);
     window.setTimeout(() => {
-      setDraft((d) => d || text);
+      if (!draft.get()) setDraft(text);
       inputRef.current?.focus();
     }, 0);
   };
@@ -1246,6 +1315,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
         id: newId,
         cardId: card.id,
         playerId: p?.id ?? null,
+        setting: chat.setting,
         messages: [],
         legacy: { fromChat: chatId, previousName: player.name, epilogue: epilogueText, elapsed },
         createdAt: now,
@@ -1494,7 +1564,6 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
   const lastIsNarrator = last?.role === "narrator";
   const showShimmer = busy || choices.status === "loading";
   const showChoices = !showShimmer && lastIsNarrator && choices.status === "ready" && choices.key === lastKey;
-  const canSend = !busy && !dead && (designing ? draft.trim().length > 0 : draft.trim().length > 0 || (cue.length > 0 && !ended) || last?.role === "player");
   // The narrator as prose, the player in bubbles (the Bubbles style for both is retired).
   const mode = "is-story";
 
@@ -1688,7 +1757,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
 
   return (
     <div className="chat-root" style={{ "--c": kind.color, "--chat-scale": TEXT_SCALE[prefs.textSize] ?? 1 } as CSSProperties}>
-      <SceneMenu value={chat.background} cardImage={card.background ?? null} color={kind.color} onChange={setBackground} />
+      <SceneMenu value={chat.background} cardImage={card.background ?? setting?.background ?? null} color={kind.color} onChange={setBackground} />
       {/* Quick Play, once its card is written: keep the story as a card of its own. */}
       {quick && !designing && (
         <div className="chat-scene chat-keep" style={{ "--c": kind.color } as CSSProperties}>
@@ -1904,34 +1973,18 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
             </div>
           </div>
 
-          <PredictBar target={inputRef} value={draft} texts={learnFrom} disabled={queued} />
-          <div className="chat-row">
-            <textarea
-              ref={inputRef}
-              className="chat-input"
-              rows={1}
-              aria-label="Message"
-              title={designing ? undefined : "Keep thoughts in your chat and out of story prompts with [private]…[/private]."}
-              placeholder={designing ? "What Do You Want to Play?" : "Type a Message..."}
-              disabled={queued}
-              value={draft}
-              onChange={(e) => {
-                stopMimic();
-                setDraft(e.target.value);
-              }}
-              onKeyDown={(e) => {
-                if (composing(e)) return;
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  send();
-                }
-              }}
-            />
-            <SpellLayer target={inputRef} value={draft} />
-            <button type="button" className="chat-send" aria-label="Send" disabled={!canSend} onClick={send}>
-              <SendIcon />
-            </button>
-          </div>
+          <DraftBox
+            store={draft}
+            target={inputRef}
+            texts={learnFrom}
+            designing={designing}
+            queued={queued}
+            ready={!busy && !dead}
+            bare={!designing && ((cue.length > 0 && !ended) || last?.role === "player")}
+            onType={stopMimic}
+            onSend={send}
+            onGrow={boxGrew}
+          />
         </div>
         <Nudge
           pending={chat.nudges ?? []}

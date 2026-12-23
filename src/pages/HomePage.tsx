@@ -2,7 +2,7 @@ import { ArrowRight, LoaderCircle, Play, Sprout, TriangleAlert, UserRound, WandS
 import { QuickPlay } from "@/components/chat/QuickPlay";
 import type { CSSProperties } from "react";
 import { ArtCard } from "@/components/cards/ArtCard";
-import { playedAs, StoryMeta, useGlances } from "@/components/cards/StoryMeta";
+import { playedAs, SetIn, StoryMeta, useGlances } from "@/components/cards/StoryMeta";
 import { PawLogo } from "@/components/brand/PawLogo";
 import { PlayButton } from "@/components/chat/PlayButton";
 import { Button } from "@/components/common/Button";
@@ -46,13 +46,15 @@ interface StoryProps {
   card: Card;
   /** Who it's played as. */
   as: string;
+  /** The World or Scenario its character's story is set in. */
+  setting: Card | undefined;
   /** Its time and place, once known. */
   at: Glance | undefined;
   onPlay: () => void;
 }
 
 /** The newest story, the whole width of the page: one click and you're back in it. */
-function ContinueStory({ chat, card, as, at, onPlay }: StoryProps) {
+function ContinueStory({ chat, card, as, setting, at, onPlay }: StoryProps) {
   const kind = KIND_BY_ID[card.kind];
   // The newest words: a turn the player only passed to someone (a cue) has none of its own.
   const last = [...chat.messages].reverse().find((m) => messageText(m).trim());
@@ -96,6 +98,7 @@ function ContinueStory({ chat, card, as, at, onPlay }: StoryProps) {
               After {chat.legacy.previousName}
             </span>
           )}
+          <SetIn setting={setting} />
           <StoryMeta at={at} />
         </span>
         {line && <span className="line-clamp-2 max-w-3xl text-[15px] leading-relaxed text-foreground/70">{line}</span>}
@@ -109,7 +112,7 @@ function ContinueStory({ chat, card, as, at, onPlay }: StoryProps) {
 }
 
 /** One of the other recent stories. */
-function StoryTile({ chat, card, as, at, onPlay }: StoryProps) {
+function StoryTile({ chat, card, as, setting, at, onPlay }: StoryProps) {
   const kind = KIND_BY_ID[card.kind];
   return (
     <button
@@ -134,6 +137,7 @@ function StoryTile({ chat, card, as, at, onPlay }: StoryProps) {
           <UserRound className="size-3.5 shrink-0" strokeWidth={2.2} aria-hidden />
           <span className="truncate">{chat.legacy ? `${as}, After ${chat.legacy.previousName}` : as}</span>
         </span>
+        <SetIn setting={setting} />
         <StoryMeta at={at} />
       </span>
     </button>
@@ -171,6 +175,7 @@ export function HomePage({ go, play, openCards, demo = false }: HomePageProps) {
     chat: s.chat,
     card: s.card,
     as: playedAs(s.chat, players, prefs.callName),
+    setting: s.chat.setting ? library.allCards.find((c) => c.id === s.chat.setting) : undefined,
     at: at[s.chat.id],
     onPlay: demo ? nothing : () => play(s.chat.id),
   });

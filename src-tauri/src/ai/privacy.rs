@@ -225,35 +225,76 @@ pub(super) fn shared_text(history: &[MessageIn], i: usize) -> Cow<'_, str> {
     if previous.is_some_and(|p| speech::private_exchange(&p.text)) {
         return Cow::Borrowed("(private reply)");
     }
-    if previous.is_some_and(|p| speech::dialogue_question(&p.text)) && speech::has_speech(&m.text) {
-        return Cow::Owned(speech::without(&m.text));
-    }
     Cow::Borrowed(if m.role == "narrator" { super::prose::without_intro(&m.text) } else { &m.text })
 }
 
 /// A line from a different point of view is still personal even if its
 /// writer did not use the word "whisper". This applies to past turns only.
 /// The actual recipients retain their full evidence in the world journal.
+/// What was said aloud stays word for word: everyone here heard it.
 pub(super) fn group_history(history: &[MessageIn], i: usize) -> Cow<'_, str> {
-    static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-        r"(?i)\b(?:tell|tells|told|say to|says to|said to|ask|asks|asked|offscreen|off-screen|across town|elsewhere|out of sight|unbeknownst|secretly|alone sees|sees|saw|witnessed|notices|noticed)\b").unwrap()
-    });
-    let mut text = shared_text(history, i);
-    if history[i].role == "narrator" && i > 0 && history[i - 1].role == "player" && LOCAL.is_match(&history[i - 1].text) && speech::has_speech(&text) {
-        text = Cow::Owned(speech::without(&text));
-    }
-    if !LOCAL.is_match(&text) {
+    static SIGHT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:\b(\p{L}+)\s+)?\b(?:sees|saw|witnessed|notices|noticed)\b").unwrap());
+    // What the player sees is theirs to act on, and the storyteller's to remember.
+    let sighting = |s: &str| SIGHT.captures_iter(s).any(|c| !c.get(1).is_some_and(|w| ["i", "you", "we"].iter().any(|p| w.as_str().eq_ignore_ascii_case(p))));
+    let personal = |s: &str| speech::told_someone(s) || speech::offscreen(s);
+    let text = shared_text(history, i);
+    // The answer to something one person was told can repeat it.
+    let told = i.checked_sub(1).map(|j| &history[j]).filter(|p| history[i].role == "narrator" && p.role == "player" && speech::told_someone(&speech::around(&p.text)));
+    let repeats = |line: &str| told.is_some_and(|p| speech::echoes(&p.text, line));
+    let outside = speech::around(&text);
+    if !personal(&outside) && !sighting(&outside) && !repeats(&text) {
         return text;
     }
-    // Remove quotes as a unit first so punctuation inside a confidence
-    // cannot make its second sentence appear to be public narration.
-    let plain: String = speech::pieces(&text).into_iter().map(|(said, s)| if said { "“…”" } else { s }).collect();
     let mut public = String::new();
-    for line in plain.split_inclusive(['.', '?', '!', ';', '\n']) {
-        if LOCAL.is_match(line) { public.push_str(" (personal account) ") } else { public.push_str(line) }
+    for line in text.split_inclusive('\n') {
+        // One paragraph, one speaker: a confidence can run on over several quotations.
+        let hidden = personal(&speech::around(line)) || repeats(line);
+        let (mut said, mut sentence) = (String::new(), String::new());
+        let mut close = |said: &mut String, sentence: &mut String| {
+            let told = speech::around(sentence);
+            if personal(&told) || sighting(&told) {
+                public.push_str(said);
+                public.push_str(" (personal account) ");
+            } else {
+                public.push_str(sentence);
+            }
+            said.clear();
+            sentence.clear();
+        };
+        let mut ended = false;
+        for (quoted, piece) in speech::pieces(line) {
+            // `Nia says, "At dawn." A bell chimes.` is two sentences.
+            if !quoted && ended && piece.trim_start().starts_with(char::is_uppercase) {
+                close(&mut said, &mut sentence);
+            }
+            ended = quoted && piece.trim_end_matches(['"', '”', '»', ' ']).ends_with(['.', '?', '!', '…']);
+            if quoted {
+                sentence.push_str(if hidden { "“…”" } else { piece });
+                if !hidden {
+                    said.push_str(piece);
+                }
+                continue;
+            }
+            for part in piece.split_inclusive(['.', '?', '!', ';', '\n']) {
+                sentence.push_str(part);
+                if part.ends_with(['.', '?', '!', ';', '\n']) {
+                    close(&mut said, &mut sentence);
+                }
+            }
+        }
+        close(&mut said, &mut sentence);
     }
     Cow::Owned(public)
+}
+
+/// Whether everything in this exchange could be seen and heard by whoever was there, so a memory
+/// of it can be told in company.
+pub(super) fn open(history: &[MessageIn], i: usize) -> bool {
+    let whole = |k: usize| {
+        let m = &history[k];
+        !speech::private_exchange(&m.text) && group_history(history, k) == if m.role == "narrator" { super::prose::without_intro(&m.text) } else { m.text.as_str() }
+    };
+    whole(i) && (i == 0 || history[i - 1].role != "player" || whole(i - 1))
 }
 
 /// Old notes may predate speaker isolation. Keep mechanical outcomes intact
@@ -261,8 +302,14 @@ pub(super) fn group_history(history: &[MessageIn], i: usize) -> Cow<'_, str> {
 pub(super) fn shared_note(note: &str) -> Cow<'_, str> {
     let mut text = Cow::Borrowed(note);
     for (start, end) in [("<people>", "</people>"), ("<view ", "</view>"), ("<memory ", "</memory>")] {
-        while let Some(i) = text.find(start) {
+        let mut from = 0;
+        while let Some(i) = text[from..].find(start).map(|i| from + i) {
             let stop = text[i..].find(end).map_or(text.len(), |len| i + len + end.len());
+            // A moment everyone there shared (`open`) is no secret.
+            if text[i..stop].split('>').next().is_some_and(|tag| tag.ends_with(super::story::SHARED)) {
+                from = stop;
+                continue;
+            }
             text.to_mut().replace_range(i..stop, "");
         }
     }
@@ -287,6 +334,53 @@ pub(super) fn history<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<MessageIn>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn told(lines: &[&str]) -> Vec<MessageIn> {
+        lines.iter().enumerate().map(|(i, t)| serde_json::from_value(serde_json::json!({"id": i.to_string(), "role": if i % 2 == 0 { "player" } else { "narrator" }, "text": t})).unwrap()).collect()
+    }
+
+    #[test]
+    fn open_talk_stays_whole_in_company() {
+        let h = told(&[
+            "I raise my voice and ask the barkeep, \"What was the last ship in?\"",
+            "Brenna sets down the mug. \"The Nautilus, out of Dunwall.\" You notice Mira stiffen.\n\"Bad luck, that one,\" Kaito tells the table.",
+            "I turn to Mira. \"You heard that?\"",
+            "Rain whispers against the glass. \"Every word,\" Mira says, only to find her cup empty.",
+        ]);
+        for i in 0..h.len() {
+            assert_eq!(group_history(&h, i), h[i].text, "{i}");
+            assert_eq!(shared_text(&h, i), h[i].text, "{i}");
+            assert!(open(&h, i), "{i}");
+        }
+    }
+
+    #[test]
+    fn what_one_person_was_told_stays_theirs_in_company() {
+        let h = told(&[
+            "I tell Pell, \"The sign is violet. The date is Tuesday.\"",
+            "\"Violet, then,\" Pell says.\nBrenna wipes the bar. \"Another round?\"",
+            "I whisper to Oda, \"The code is copper.\"",
+            "Oda nods. \"Copper.\"",
+            "I wait.",
+            "Oda sees Wren hide the ring. The fire is low. \"Cold night,\" Brenna says.\nMira tells Kaito, \"The ring is glass.\" She sits. \"All of it.\"",
+            "I drink.",
+            "Across town, Nia says, \"The ruby is at Silvergate.\" A bell chimes.",
+        ]);
+        let seen = |i| group_history(&h, i).into_owned();
+        assert!(!seen(0).contains("violet") && !seen(0).contains("Tuesday"));
+        assert!(!seen(1).contains("Violet") && seen(1).contains("\"Another round?\""), "{}", seen(1));
+        assert!(!seen(2).contains("copper") && !seen(3).contains("Copper"));
+        assert!(!seen(5).contains("ring") && !seen(5).contains("All of it") && seen(5).contains("The fire is low.") && seen(5).contains("\"Cold night,\" Brenna says."), "{}", seen(5));
+        assert!(!seen(7).contains("Silvergate") && seen(7).contains("A bell chimes."));
+        assert!([0, 1, 2, 3, 5, 7].iter().all(|&i| !open(&h, i)));
+    }
+
+    #[test]
+    fn a_shared_memory_outlives_company_and_a_personal_one_does_not() {
+        let note = format!("<outcome>Won.</outcome>\n<memory when=\"earlier\"{}>\nThe Nautilus sank.\n</memory>\n<memory when=\"earlier\">\nOda hid the ring.\n</memory>\n<people>x</people>", super::super::story::SHARED);
+        let left = shared_note(&note);
+        assert!(left.contains("Nautilus") && left.contains("Won.") && !left.contains("ring") && !left.contains("<people>"), "{left}");
+    }
+
     #[test]
     fn marked_private_content_never_crosses_the_boundary() {
         for raw in [

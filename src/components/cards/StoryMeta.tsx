@@ -1,6 +1,6 @@
 import { MapPin, Moon, Skull, Sun, Sunrise, Sunset, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { PlayerCard } from "@/lib/cards";
+import { KIND_BY_ID, type Card, type PlayerCard } from "@/lib/cards";
 import type { Chat } from "@/lib/chats";
 import { glance, type Glance } from "@/lib/narrator";
 import { phaseOf, type SkyPhase } from "@/lib/sky";
@@ -24,6 +24,18 @@ export function useGlances(chatIds: string[]): Record<string, Glance> {
 export function playedAs(chat: Chat, players: PlayerCard[], callName: string): string {
   const pc = chat.playerId ? players.find((p) => p.id === chat.playerId) : undefined;
   return pc?.name.trim() || callName.trim() || "Traveler";
+}
+
+/** The World or Scenario a character, or one of their stories, is set in. Nothing without one. */
+export function SetIn({ setting }: { setting: Card | null | undefined }) {
+  if (!setting) return null;
+  const Icon = KIND_BY_ID[setting.kind].icon;
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground">
+      <Icon className="size-3.5 shrink-0" strokeWidth={2.2} aria-hidden />
+      <span className="truncate">In {setting.name.trim() || "Untitled"}</span>
+    </span>
+  );
 }
 
 const SKY_ICON: Record<SkyPhase, LucideIcon> = { night: Moon, dawn: Sunrise, day: Sun, dusk: Sunset };

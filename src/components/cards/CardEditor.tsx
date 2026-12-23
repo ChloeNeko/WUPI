@@ -1,5 +1,5 @@
-import { Check } from "lucide-react";
-import type { CSSProperties } from "react";
+import { useState, type ReactNode } from "react";
+import { CardChips } from "@/components/cards/CardChips";
 import { CodexPicker } from "@/components/cards/CodexPicker";
 import { EditorShell } from "@/components/cards/EditorShell";
 import { ImagePicker } from "@/components/cards/ImagePicker";
@@ -7,31 +7,51 @@ import { Introductions } from "@/components/cards/Introductions";
 import { Assist } from "@/components/common/Assist";
 import { Field, Input, LongNote, Textarea } from "@/components/common/Field";
 import { Segmented } from "@/components/common/Segmented";
-import { castOf, hasCast, KIND_BY_ID, type Card } from "@/lib/cards";
+import { castOf, hasCast, isSetting, KIND_BY_ID, settingsOf, type Card } from "@/lib/cards";
+import { storiesToBring, useChats, type Chat } from "@/lib/chats";
 import { assistCard, draftOf } from "@/lib/designer";
 import { useEditing, useLibrary } from "@/lib/library";
 import { usePrefs } from "@/lib/prefs";
-import { cn } from "@/lib/utils";
 
 interface CardEditorProps {
   initial: Card;
   isNew: boolean;
   onClose: () => void;
+  /** A character with stories behind them was just put in a World or Scenario: those stories could
+   *  go on there. Called after onClose. */
+  onLinked: (setting: Card, stories: Chat[]) => void;
 }
 
-export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
-  const { cards, saveCard, deleteCard } = useLibrary();
+const nameOf = (c: Card) => c.name.trim() || "Untitled";
+
+/** A quiet line under a field. */
+function Note({ children }: { children: ReactNode }) {
+  return <p className="pl-1 text-sm text-muted-foreground">{children}</p>;
+}
+
+export function CardEditor({ initial, isNew, onClose, onLinked }: CardEditorProps) {
+  const { cards, saveCard, setSetting, deleteCard } = useLibrary();
+  const { chats } = useChats();
   const [editing, patch] = useEditing(initial, isNew, cards, onClose);
   const card = editing ?? initial;
   const meta = KIND_BY_ID[card.kind];
   const color = meta.color;
 
   const isGroup = card.kind === "character" && card.cast === "group";
-  // A Group's members, or the Characters a Scenario or World brings in: solo characters either way.
-  const castLabel = card.kind === "character" ? "Members" : "Characters";
+  const isWorld = card.kind !== "character";
   const title = isNew ? `New ${isGroup ? "Group" : meta.label}` : card.name.trim() || meta.label;
-  const soloCharacters = cards.filter((c) => c.kind === "character" && c.cast !== "group" && c.id !== card.id);
-  const CharacterIcon = KIND_BY_ID.character.icon;
+  const characters = cards.filter((c) => c.kind === "character" && c.id !== card.id);
+
+  /* A character's World or Scenario, and a World's Characters: one link, set from either card. It
+     lives on the World's (settingOf), so from here it's kept beside the card until Save. */
+  const worlds = cards.filter(isSetting);
+  const [home, setHome] = useState<string | null>();
+  const homes = home === undefined ? settingsOf(card, cards).map((c) => c.id) : home ? [home] : [];
+  const leaving = home === undefined ? [] : settingsOf(card, cards).filter((c) => c.id !== home);
+  const had = isNew ? [] : (cards.find((c) => c.id === card.id)?.members ?? []);
+  // Characters just added here, who leave the World they were in.
+  const joined = isWorld ? characters.filter((c) => card.members?.includes(c.id) && !had.includes(c.id)) : [];
+  const moving = joined.map((who) => ({ who, from: settingsOf(who, cards).filter((c) => c.id !== card.id) })).filter((m) => m.from.length > 0);
 
   /* The Designer's wands: each writes one field from the card as it stands, and can be undone. */
   const { prefs } = usePrefs();
@@ -57,8 +77,15 @@ export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
     // A Group switched back to Solo keeps no members.
     const members = hasCast(card) ? (card.members ?? []) : [];
     const goal = card.kind === "scenario" ? (card.goal ?? "").trim() : undefined;
-    saveCard({ ...card, name: card.name.trim(), introductions, members, goal });
+    const saved = { ...card, name: card.name.trim(), introductions, members, goal };
+    saveCard(saved);
+    if (home !== undefined) setSetting(card.id, home);
     onClose();
+    // Someone new in a World: the stories they already have can come along.
+    const setting = isWorld ? saved : (worlds.find((c) => c.id === home && !c.members?.includes(card.id)) ?? null);
+    const arrived = isWorld ? joined.map((c) => c.id) : [card.id];
+    const stories = setting ? arrived.flatMap((id) => storiesToBring(chats, id, setting.id)).sort((a, b) => b.updatedAt - a.updatedAt) : [];
+    if (setting && stories.length) onLinked(setting, stories);
   };
 
   return (
@@ -125,49 +152,31 @@ export function CardEditor({ initial, isNew, onClose }: CardEditorProps) {
 
 
       {hasCast(card) && (
-        <Field label={castLabel}>
-          {soloCharacters.length === 0 ? (
-            <p className="pl-1 font-display text-sm text-faint">No Characters Yet</p>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              {soloCharacters.map((c) => {
-                const on = card.members?.includes(c.id) ?? false;
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    aria-pressed={on}
-                    onClick={() =>
-                      patch({ members: on ? card.members?.filter((m) => m !== c.id) : [...(card.members ?? []), c.id] })
-                    }
-                    className={cn(
-                      "flex h-10 items-center gap-2 rounded-2xl border pr-3.5 pl-1.5 font-display text-sm font-medium outline-none transition-all duration-200",
-                      on ? "text-foreground" : "border-[var(--input)] bg-white/[0.03] text-muted-foreground hover:text-foreground",
-                    )}
-                    style={
-                      on
-                        ? ({
-                            borderColor: `color-mix(in oklch, ${color} 45%, transparent)`,
-                            background: `color-mix(in oklch, ${color} 14%, transparent)`,
-                          } as CSSProperties)
-                        : undefined
-                    }
-                  >
-                    <span className="grid size-7 place-items-center overflow-hidden rounded-lg bg-white/[0.06]">
-                      {c.image ? (
-                        <img src={c.image} alt="" className="size-full object-cover" draggable={false} />
-                      ) : on ? (
-                        <Check className="size-4" style={{ color }} />
-                      ) : (
-                        <CharacterIcon className="size-4" />
-                      )}
-                    </span>
-                    {c.name || "Untitled"}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+        <Field label={isWorld ? "Characters" : "Members"}>
+          <CardChips
+            cards={isWorld ? characters : characters.filter((c) => c.cast !== "group")}
+            picked={card.members ?? []}
+            onToggle={(id) => {
+              const members = card.members ?? [];
+              patch({ members: members.includes(id) ? members.filter((m) => m !== id) : [...members, id] });
+            }}
+            color={color}
+            empty="No Characters Yet"
+          />
+          {moving.map(({ who, from }) => (
+            <Note key={who.id}>
+              {nameOf(who)} moves here from {from.map(nameOf).join(" and ")}.
+            </Note>
+          ))}
+        </Field>
+      )}
+
+      {card.kind === "character" && worlds.length > 0 && (
+        <Field label="World or Scenario">
+          <CardChips cards={worlds} picked={homes} onToggle={(id) => setHome(homes.length === 1 && homes[0] === id ? null : id)} empty="" />
+          {leaving.length > 0 && <Note>Leaves {leaving.map(nameOf).join(" and ")}.</Note>}
+          {homes.length === 1 && <Note>New stories take place here. What this card says always comes first.</Note>}
+          {homes.length > 1 && <Note>In {homes.length} at once. Pick the one new stories take place in.</Note>}
         </Field>
       )}
 

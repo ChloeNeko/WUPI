@@ -17,8 +17,10 @@ use serde_json::{json, Value};
 use super::body;
 use super::growth;
 use super::build::{self, simplify};
+use super::amounts::Said;
 use super::clock;
-use super::fog::SENSED;
+use super::fog::{KNOWN, SENSED};
+use super::items::{some_of, To};
 use super::knowledge::FactIn;
 use super::referee::{condition, Degree, Fighter, Referee};
 use super::{err, Result, World};
@@ -532,6 +534,10 @@ pub struct Intent {
     /// What the player said aloud, filled in by Rust from their dialogue (no AI reads it).
     #[serde(default)]
     pub say: String,
+    /// The player's whole message, filled in by Rust: the interpreter's "how" is a few words, and
+    /// can leave out how many of something they meant.
+    #[serde(skip)]
+    pub words: String,
     #[serde(default)]
     pub travel: Option<Travel>,
     #[serde(default)]
@@ -1049,8 +1055,13 @@ impl World {
         if b.kind == "group" && b.count > 1 {
             let lost = ((amount as f64 / 50.0).round() as i32).max(if amount >= 20 { 1 } else { 0 });
             let left = (b.count - lost).max(0);
-            self.db.execute("UPDATE entities SET count = ?2, alive = ?3 WHERE id = ?1", params![b.id, left.max(1), left > 0]).map_err(err)?;
-            return Ok(if left == 0 { Harm::Dead } else { Harm::Hurt });
+            if left > 0 {
+                self.db.execute("UPDATE entities SET count = ?2 WHERE id = ?1", params![b.id, left]).map_err(err)?;
+                return Ok(Harm::Hurt);
+            }
+            self.db.execute("UPDATE entities SET count = 1, health = 0, alive = 0 WHERE id = ?1", params![b.id]).map_err(err)?;
+            self.drop_belongings(b.id)?;
+            return Ok(Harm::Dead);
         }
         if !lethal && b.health - amount <= 5 {
             self.db.execute("UPDATE entities SET health = 5, hostile = 0, aware = 0 WHERE id = ?1", params![b.id]).map_err(err)?;
@@ -1385,6 +1396,15 @@ impl World {
     /// Resolves the player's turn against the world. Call with the turn set to the player's
     /// message, so every change and roll is journaled under it.
     pub fn resolve_turn(&self, referee: &mut Referee, scene: &Scene, intent: &Intent) -> Result<Resolution> {
+        // All of the turn or none of it: a turn that failed partway would be tried again on top of
+        // what it had already done.
+        let tx = self.tx()?;
+        let out = self.resolve_actions(referee, scene, intent)?;
+        tx.commit().map_err(err)?;
+        Ok(out)
+    }
+
+    fn resolve_actions(&self, referee: &mut Referee, scene: &Scene, intent: &Intent) -> Result<Resolution> {
         let mut out = Resolution::default();
         let Some(pid) = scene.player else { return Ok(out) };
         if intent.ooc {
@@ -1410,6 +1430,7 @@ impl World {
         self.set_meta("resolve_pass", &pass.to_string())?;
         if first {
             self.set_meta("cured_ok", "0")?;
+            self.forget_theft()?;
             // Which turn the narration about to be written answers: the tracker won't add money to
             // the player's purse on top of what this turn already settled (delta::player_paid_this_turn).
             self.set_meta("resolved_turn", &turn)?;
@@ -1430,6 +1451,9 @@ impl World {
         // Whom the player went for, so companions go for them too.
         let mut focus: Option<i64> = None;
         let player_id = pid;
+
+        // An action's own words, then the player's whole message, for how many of a thing they mean.
+        let asked = |a: &Action| format!("{} {} then {}", a.how, a.target_name.clone().unwrap_or_default(), intent.words);
 
         // Haggling comes before the deal it's about, however the player ordered it.
         let trading = intent.actions.iter().any(|a| matches!(a.kind.as_str(), "buy" | "sell"));
@@ -1543,22 +1567,33 @@ impl World {
                             out.lines.push(format!("{pname} takes {}: {}. {} now has {}.", t.name, self.money(value)?, self.body_name(player_id)?, self.money(self.balance(purse)?)?));
                             continue;
                         }
-                        self.db.execute("UPDATE items SET owner_id = ?2, location_id = NULL WHERE id = ?1", params![t.id, pid]).map_err(err)?;
-                        out.lines.push(format!("{pname} takes the {}.", t.name));
+                        let (n, have) = self.asked_for(t.id, &t.name, &asked(a))?;
+                        self.hand_over(t.id, n, To::Person(pid))?;
+                        out.lines.push(format!("{pname} takes {}.", some_of(&t.name, n, have)));
                     }
                 }
                 "drop" => {
                     let item = target.filter(|t| t.kind == Kind::Carried).or_else(|| a.with.and_then(|w| scene.thing(w)).filter(|t| t.kind == Kind::Carried));
                     if let (Some(t), Some(l)) = (item, here) {
-                        self.db.execute("UPDATE items SET owner_id = NULL, location_id = ?2, equipped = 0 WHERE id = ?1", params![t.id, l]).map_err(err)?;
-                        out.lines.push(format!("{pname} drops the {}.", t.name));
+                        let (n, have) = self.asked_for(t.id, &t.name, &asked(a))?;
+                        let lying = self.hand_over(t.id, n, To::Ground(l))?;
+                        if n < have {
+                            self.settle_stack(t.id)?;
+                        }
+                        // They know where they put it.
+                        self.learn("item", lying, KNOWN)?;
+                        out.lines.push(format!("{pname} drops {}.", some_of(&t.name, n, have)));
                     }
                 }
                 "give" => {
                     let item = a.with.and_then(|w| scene.thing(w)).filter(|t| t.kind == Kind::Carried).or_else(|| target.filter(|t| t.kind == Kind::Carried));
                     if let (Some(it), Some(b)) = (item, person) {
-                        self.db.execute("UPDATE items SET owner_id = ?2, equipped = 0 WHERE id = ?1", params![it.id, b.id]).map_err(err)?;
-                        out.lines.push(format!("{pname} gives the {} to {}.", it.name, b.name));
+                        let (n, have) = self.asked_for(it.id, &it.name, &asked(a))?;
+                        self.hand_over(it.id, n, To::Person(b.id))?;
+                        if n < have {
+                            self.settle_stack(it.id)?;
+                        }
+                        out.lines.push(format!("{pname} gives {} to {}.", some_of(&it.name, n, have), b.name));
                     } else if item.is_none() {
                         // Money handed over: as much as they said, if they have it. To someone the
                         // world doesn't track (a beggar in passing), it's simply gone from the purse.
@@ -1613,6 +1648,7 @@ impl World {
                         let (qty, quality): (i64, i32) = self.db.query_row("SELECT quantity, quality FROM items WHERE id = ?1", params![t.id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
                         if qty > 1 {
                             self.db.execute("UPDATE items SET quantity = quantity - 1 WHERE id = ?1", params![t.id]).map_err(err)?;
+                            self.settle_stack(t.id)?;
                         } else {
                             self.db.execute("DELETE FROM items WHERE id = ?1", params![t.id]).map_err(err)?;
                         }
@@ -1754,7 +1790,9 @@ impl World {
                     let words = format!("{} {}", a.how, a.target_name.clone().unwrap_or_default()).to_lowercase();
                     // A turn that only lets the story carry on is a wait too: no time passes
                     // unless the player says how long.
-                    if a.kind == "wait" && !super::words::any(&words, &["hour", "minute", "min", "mins"]) {
+                    let now = self.now()?;
+                    let waited = body::wait_minutes(&words, now);
+                    if a.kind == "wait" && waited.is_none() {
                         continue;
                     }
                     if !foes.is_empty() {
@@ -1763,11 +1801,16 @@ impl World {
                     }
                     let sleep = a.kind == "rest"
                         && super::words::any(&words, &["sleep", "asleep", "nap", "bed", "night", "overnight", "till morning", "until morning", "dawn", "doze", "turn in"]);
-                    let minutes = body::rest_minutes(&words, sleep, self.now()?);
+                    let minutes = waited.filter(|_| !sleep).unwrap_or_else(|| body::rest_minutes(&words, sleep, now));
                     self.set_resting(if sleep { "sleep" } else if a.kind == "rest" { "rest" } else { "" })?;
                     let t = self.advance(minutes)?;
                     self.set_meta("rested", "1")?;
-                    let span = if minutes >= 60 { format!("{} hour{}", minutes / 60, if minutes / 60 == 1 { "" } else { "s" }) } else { format!("{minutes} minutes") };
+                    let span = match (minutes / 60, minutes % 60) {
+                        (0, m) => format!("{m} minutes"),
+                        (h, _) if h >= 48 => clock::span(minutes),
+                        (h, 0) => clock::span(h * 60),
+                        (h, m) => format!("{} and {}", clock::span(h * 60), clock::span(m)),
+                    };
                     out.lines.push(match (sleep, a.kind.as_str()) {
                         (true, _) => format!("{pname} sleeps until {}.", clock::describe(t)),
                         (false, "rest") => format!("{pname} rests for {span}, until {}.", clock::describe(t)),
@@ -2174,17 +2217,31 @@ impl World {
                         out.lines.push(line);
                         continue;
                     }
+                    // Several of something in stock cost that many times as much.
+                    let (count, stock) = match ware {
+                        Some(t) => {
+                            let stock = self.count_of(t.id)?;
+                            match super::amounts::how_many(&asked(a), &t.name, stock) {
+                                Said::Count(n) => (n, stock),
+                                Said::All => (stock, stock),
+                                Said::Nothing => (1, stock),
+                            }
+                        }
+                        None => (1, 1),
+                    };
+                    let price = price.saturating_mul(count);
+                    let what = if stock > 1 { some_of(&name, count, stock) } else { the(&name) };
                     let purse = self.purse(pid)?;
                     let have = self.balance(purse)?;
                     if have < price {
-                        out.lines.push(format!("{pname} wants to buy {} from {} for {}, but only has {}.", the(&name), seller.name, self.money(price)?, self.money(have)?));
+                        out.lines.push(format!("{pname} wants to buy {what} from {} for {}, but only has {}.", seller.name, self.money(price)?, self.money(have)?));
                         continue;
                     }
                     let till = self.purse(seller.id)?;
                     self.transfer(purse, till, price, &format!("bought {name}"))?;
                     match ware {
                         Some(t) => {
-                            self.db.execute("UPDATE items SET owner_id = ?2, for_sale = 0, equipped = 0 WHERE id = ?1", params![t.id, pid]).map_err(err)?;
+                            self.hand_over(t.id, count, To::Person(pid))?;
                         }
                         None if matches!(category.as_str(), "food" | "drink") => {
                             // A meal or a drink bought is had on the spot.
@@ -2200,9 +2257,9 @@ impl World {
                         }
                         None => {}
                     }
-                    let mut line = format!("{pname} buys {} from {} for {}", the(&name), seller.name, self.money(price)?);
+                    let mut line = format!("{pname} buys {what} from {} for {}", seller.name, self.money(price)?);
                     if caught {
-                        line += &format!(" ({} first asked {}, far more than it's worth here, and {pname} caught it)", seller.name, self.money(quote.asked)?);
+                        line += &format!(" ({} first asked {}, far more than it's worth here, and {pname} caught it)", seller.name, self.money(quote.asked.saturating_mul(count))?);
                     }
                     line += &format!(". {pname} has {} left.", self.money(have - price)?);
                     out.lines.push(line);
@@ -2223,19 +2280,25 @@ impl World {
                     };
                     let fair = self.fair_price(l, &category, base, quality)?;
                     let offer = (fair as f64 * (0.65 - self.greed(buyer.id)? / 500.0)).round().max(1.0) as i64;
-                    let offer = self.haggled(buyer.id, offer, false)?;
+                    // Priced by the piece.
+                    let (count, have) = self.asked_for(item.id, &item.name, &asked(a))?;
+                    let what = if have > 1 { some_of(&item.name, count, have) } else { the(&item.name) };
+                    let offer = self.haggled(buyer.id, offer, false)?.saturating_mul(count);
                     let till = self.purse(buyer.id)?;
                     let cash = self.balance(till)?;
                     if cash <= 0 {
-                        out.lines.push(format!("{pname} offers {} to {}, who has no money to pay for it.", the(&item.name), buyer.name));
+                        out.lines.push(format!("{pname} offers {what} to {}, who has no money to pay for it.", buyer.name));
                         continue;
                     }
                     let paid = offer.min(cash);
                     let purse = self.purse(pid)?;
                     self.transfer(till, purse, paid, &format!("sold {}", item.name))?;
                     let stock = self.trades(buyer.id)?.is_some();
-                    self.db.execute("UPDATE items SET owner_id = ?2, for_sale = ?3, equipped = 0 WHERE id = ?1", params![item.id, buyer.id, stock]).map_err(err)?;
-                    let mut line = format!("{pname} sells {} to {} for {}", the(&item.name), buyer.name, self.money(paid)?);
+                    self.hand_over(item.id, count, if stock { To::Stock(buyer.id) } else { To::Person(buyer.id) })?;
+                    if count < have {
+                        self.settle_stack(item.id)?;
+                    }
+                    let mut line = format!("{pname} sells {what} to {} for {}", buyer.name, self.money(paid)?);
                     if paid < offer {
                         line += ", all the money they have";
                     }
@@ -2353,7 +2416,10 @@ impl World {
                         }
                     }
                     if kind == "steal" && c.degree.succeeded() && let Some(t) = target.filter(|t| matches!(t.kind, Kind::Item | Kind::Ware)) {
-                        self.db.execute("UPDATE items SET owner_id = ?2, location_id = NULL, for_sale = 0 WHERE id = ?1", params![t.id, pid]).map_err(err)?;
+                        let (n, _) = self.asked_for(t.id, &t.name, &asked(a))?;
+                        self.hand_over(t.id, n, To::Person(pid))?;
+                    } else if kind == "steal" && c.degree.succeeded() {
+                        out.lines.extend(self.settle_theft(pid, person.map(|b| b.id), &a.how, a.target_name.as_deref())?);
                     }
                     if kind == "pick" && c.degree.succeeded() && let Some(t) = target.filter(|t| t.kind == Kind::Feature) {
                         self.db.execute("UPDATE features SET active = 0 WHERE id = ?1 AND kind = 'trap'", params![t.id]).map_err(err)?;
@@ -3063,6 +3129,33 @@ mod tests {
     }
 
     #[test]
+    fn a_successful_theft_always_leaves_with_something() {
+        let (mut took, mut later, mut caught) = (0, 0, 0);
+        for seed in 0..40 {
+            let (w, p, _, _, oda) = tavern();
+            w.db.execute("INSERT INTO items (id, name, owner_id) VALUES (77, 'brass key', ?1)", params![oda]).unwrap();
+            let s = w.scene().unwrap();
+            let after = if seed % 2 == 0 { "lift the brass key off her belt" } else { "lift the letter from her apron" };
+            let i = Intent { actions: vec![Action { kind: "steal".into(), target: Some(local(&s, "Oda")), how: after.into(), ..Default::default() }], ..Default::default() };
+            let r = w.resolve_turn(&mut Referee::seeded(seed), &s, &i).unwrap();
+            let owner: i64 = w.db.query_row("SELECT owner_id FROM items WHERE id = 77", [], |r| r.get(0)).unwrap();
+            let loot = w.loot("p1", "").unwrap();
+            if r.lines[0].contains("caught in the act") {
+                caught += 1;
+                assert!(owner == oda && loot.is_none());
+            } else if seed % 2 == 0 {
+                took += 1;
+                assert!(owner == p && loot.is_none() && r.lines.iter().any(|l| l == "Wren now has the brass key."), "{:?}", r.lines);
+            } else {
+                later += 1;
+                assert!(owner == oda && loot.unwrap().item == "letter");
+                assert!(w.loot("p2", "").unwrap().is_none(), "only on the turn it happened");
+            }
+        }
+        assert!(took > 0 && later > 0 && caught > 0);
+    }
+
+    #[test]
     fn getting_caught_makes_witnesses_and_getting_away_with_it_leaves_none() {
         let (mut caught, mut clean) = (0, 0);
         for seed in 0..40 {
@@ -3562,5 +3655,124 @@ mod tests {
         assert_eq!(w.haggled_price(oda, 100, true, false).unwrap(), 90, "the price asked feels the haggle");
         assert_eq!(w.haggled(oda, 100, true).unwrap(), 90, "and it's still there for the purchase");
         assert_eq!(w.haggled(oda, 100, true).unwrap(), 100, "once");
+    }
+
+    fn does(kind: &str, with: Option<i64>, target: Option<i64>, how: &str) -> Intent {
+        Intent { actions: vec![Action { kind: kind.into(), with, target, how: how.into(), ..Default::default() }], ..Default::default() }
+    }
+
+    fn held(w: &World, owner: i64, name: &str) -> i64 {
+        w.db.query_row("SELECT COALESCE(SUM(quantity), 0) FROM items WHERE owner_id = ?1 AND name = ?2", params![owner, name], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn part_of_a_stack_changes_hands_and_the_rest_stays() {
+        let (mut w, p, here, _, oda) = tavern();
+        w.db.execute("INSERT INTO items (id, name, owner_id, quantity, category, value) VALUES (60, 'healing potion', ?1, 5, 'medicine', 100)", params![p]).unwrap();
+        let act = |w: &mut World, turn: &str, i: &dyn Fn(&Scene) -> Intent| {
+            w.set_turn(turn, "").unwrap();
+            let s = w.scene().unwrap();
+            w.resolve_turn(&mut Referee::seeded(1), &s, &i(&s)).unwrap()
+        };
+        let r = act(&mut w, "p1", &|s| does("give", Some(local(s, "healing potion")), Some(local(s, "Oda")), "two healing potions"));
+        assert_eq!((held(&w, p, "healing potion"), held(&w, oda, "healing potion")), (3, 2), "{:?}", r.lines);
+        // What the engine gave, the reading of the narration doesn't give again.
+        let again = crate::world::delta::parse(&format!(r#"{{"changes":[{{"op":"give","from":"player","to":{oda},"item_id":60,"quote":"hands Oda two of the potions"}}]}}"#)).unwrap();
+        assert!(w.validate_as(&again, "Wren hands Oda two of the potions.", false).unwrap().len() == 1);
+        // Dropped in plain sight, where it can be picked up again.
+        act(&mut w, "p2", &|s| does("drop", None, Some(local(s, "healing potion")), "one potion on the table"));
+        assert_eq!(held(&w, p, "healing potion"), 2);
+        let s = w.scene().unwrap();
+        let lying = s.things.iter().find(|t| t.kind == Kind::Item && t.name == "healing potion").expect("seen lying there").local;
+        act(&mut w, "p3", &|_| does("take", None, Some(lying), ""));
+        assert_eq!(held(&w, p, "healing potion"), 3);
+        let on_ground: i64 = w.db.query_row("SELECT COUNT(*) FROM items WHERE location_id = ?1 AND name = 'healing potion'", params![here], |r| r.get(0)).unwrap();
+        assert_eq!(on_ground, 0);
+        // With no number said, it's all of them.
+        act(&mut w, "p4", &|s| does("give", Some(local(s, "healing potion")), Some(local(s, "Oda")), "with a smile"));
+        assert_eq!((held(&w, p, "healing potion"), held(&w, oda, "healing potion")), (0, 5));
+    }
+
+    #[test]
+    fn a_stack_sold_or_bought_is_paid_for_by_the_piece() {
+        let price = |how: &str| {
+            let (w, p, here, _, oda) = tavern();
+            w.add_settlement(here, 2, 2).unwrap();
+            w.db.execute("INSERT INTO vendors (entity_id, trades) VALUES (?1, '[\"weapons\"]')", params![oda]).unwrap();
+            w.transfer(0, w.purse(oda).unwrap(), 1_000_000, "till").unwrap();
+            w.db.execute("INSERT INTO items (id, name, owner_id, quantity, category, value) VALUES (60, 'throwing knife', ?1, 6, 'weapons', 1000)", params![p]).unwrap();
+            let before = w.balance(w.purse(p).unwrap()).unwrap();
+            let s = w.scene().unwrap();
+            w.resolve_turn(&mut Referee::seeded(1), &s, &does("sell", Some(local(&s, "throwing knife")), Some(local(&s, "Oda")), how)).unwrap();
+            (w.balance(w.purse(p).unwrap()).unwrap() - before, held(&w, p, "throwing knife"), held(&w, oda, "throwing knife"))
+        };
+        let one = price("one throwing knife");
+        assert_eq!((one.1, one.2), (5, 1));
+        assert_eq!(price("three throwing knives"), (one.0 * 3, 3, 3));
+        assert_eq!(price("all of them"), (one.0 * 6, 0, 6));
+
+        let cost = |how: &str| {
+            let (w, p, here, _, oda) = tavern();
+            w.add_settlement(here, 2, 2).unwrap();
+            w.db.execute("INSERT INTO vendors (entity_id, trades) VALUES (?1, '[\"tools\"]')", params![oda]).unwrap();
+            w.transfer(0, w.purse(p).unwrap(), 1_000_000, "coins").unwrap();
+            w.db.execute("INSERT INTO items (id, name, owner_id, quantity, category, value, for_sale) VALUES (60, 'torch', ?1, 8, 'tools', 100, 1)", params![oda]).unwrap();
+            w.learn("item", 60, "known").unwrap();
+            let before = w.balance(w.purse(p).unwrap()).unwrap();
+            let s = w.scene().unwrap();
+            w.resolve_turn(&mut Referee::seeded(1), &s, &does("buy", None, Some(local(&s, "torch")), how)).unwrap();
+            (before - w.balance(w.purse(p).unwrap()).unwrap(), held(&w, p, "torch"), held(&w, oda, "torch"))
+        };
+        let one = cost("");
+        assert_eq!((one.1, one.2), (1, 7));
+        assert_eq!(cost("three torches"), (one.0 * 3, 3, 5));
+    }
+
+    #[test]
+    fn what_was_left_on_the_dead_stops_being_loose_loot_once_taken() {
+        let (w, p, here, _, _) = tavern();
+        w.db.execute("INSERT INTO items (id, name, location_id, dropped_at) VALUES (70, 'signet ring', ?1, 0)", params![here]).unwrap();
+        w.learn("item", 70, "noticed").unwrap();
+        let s = w.scene().unwrap();
+        w.resolve_turn(&mut Referee::seeded(1), &s, &does("take", None, Some(local(&s, "signet ring")), "")).unwrap();
+        let dropped: Option<i64> = w.db.query_row("SELECT dropped_at FROM items WHERE id = 70 AND owner_id = ?1", params![p], |r| r.get(0)).unwrap();
+        assert_eq!(dropped, None);
+    }
+
+    #[test]
+    fn a_band_wiped_out_leaves_what_it_carried() {
+        let (w, _, here, _, _) = tavern();
+        let gang = w.add_entity("group", "Cutpurses", Some(here), 2).unwrap();
+        w.db.execute("UPDATE entities SET count = 3, hostile = 1 WHERE id = ?1", params![gang]).unwrap();
+        w.db.execute("INSERT INTO items (id, name, owner_id) VALUES (71, 'stolen brooch', ?1)", params![gang]).unwrap();
+        assert!(w.harm(&w.body(gang).unwrap(), 200, true).unwrap() == Harm::Dead);
+        let at: Option<i64> = w.db.query_row("SELECT location_id FROM items WHERE id = 71", [], |r| r.get(0)).unwrap();
+        assert_eq!(at, Some(here));
+        assert_eq!(w.body(gang).unwrap().health, 0);
+    }
+
+    #[test]
+    fn a_wait_until_a_time_of_day_lasts_until_then() {
+        let (mut w, ..) = tavern();
+        w.set_turn("", "").unwrap();
+        w.set_now(12 * 60).unwrap();
+        w.set_turn("p1", "").unwrap();
+        let s = w.scene().unwrap();
+        let r = w.resolve_turn(&mut Referee::seeded(1), &s, &does("wait", None, None, "until nightfall")).unwrap();
+        assert_eq!(w.now().unwrap(), 20 * 60, "{:?}", r.lines);
+        w.set_turn("p2", "").unwrap();
+        w.resolve_turn(&mut Referee::seeded(1), &s, &does("wait", None, None, "for her to speak")).unwrap();
+        assert_eq!(w.now().unwrap(), 20 * 60, "no time named");
+    }
+
+    #[test]
+    fn an_old_theft_opens_no_later_fight_to_new_things() {
+        let (mut w, _, _, _, oda) = tavern();
+        w.settle_theft(w.player().unwrap().unwrap(), Some(oda), "lift the keys off her belt", None).unwrap();
+        assert!(w.just_stolen("ring of keys").unwrap());
+        let s = w.scene().unwrap();
+        w.set_turn("p2", "").unwrap();
+        w.resolve_turn(&mut Referee::seeded(1), &s, &does("look", None, None, "")).unwrap();
+        assert!(!w.just_stolen("ring of keys").unwrap(), "that was last turn's");
     }
 }

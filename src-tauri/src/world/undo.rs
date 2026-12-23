@@ -311,7 +311,7 @@ impl World {
                         Some(_) => false,
                         None => true,
                     };
-                    if free && w.unstash(&last.id, &last.variant)? {
+                    if free && w.unstash_if_it_fits(&last.id, &last.variant)? {
                         report.restored.push((last.id.clone(), last.variant.clone()));
                     }
                 }
@@ -467,12 +467,12 @@ impl World {
                     rows.collect::<std::result::Result<_, _>>().map_err(err)?
                 };
                 for s in &steps {
-                    w.db.execute_batch(s).map_err(|e| format!("undo step failed: {e} ({s})"))?;
+                    w.step(s).map_err(|e| format!("undo step failed: {e} ({s})"))?;
                 }
                 w.db.execute("DELETE FROM undo_log WHERE seq >= ?1", params![first]).map_err(err)?;
             } else {
                 for (seq, s) in &mine {
-                    w.db.execute_batch(s).map_err(|e| format!("undo step failed: {e} ({s})"))?;
+                    w.step(s).map_err(|e| format!("undo step failed: {e} ({s})"))?;
                     w.db.execute("DELETE FROM undo_log WHERE seq = ?1", params![seq]).map_err(err)?;
                 }
             }
@@ -492,6 +492,66 @@ impl World {
             )
             .map_err(err)?;
         Ok(n == 0)
+    }
+
+    /// Runs one step of taking changes back. Work done outside any turn (a place built ahead of
+    /// the player, a note of what was read) gets the numbers of rows the turn deleted, and a row
+    /// coming back then found its place taken: every sync after that failed, for good. The one
+    /// that came later moves over.
+    fn step(&self, sql: &str) -> Result<()> {
+        let Some((table, row)) = Some(sql).filter(|s| s.starts_with("INSERT INTO")).and_then(touched_row).filter(|(t, _)| JOURNALED.contains(&t.as_str())) else {
+            return self.db.execute_batch(sql).map_err(err);
+        };
+        if self.make_room(&table, row)? {
+            return self.db.execute_batch(sql).map_err(err);
+        }
+        // Rows known by what they say (a note by its key) and not by their number: the one coming
+        // back also takes over from a newer one that says the same.
+        self.db.execute_batch(&sql.replacen("INSERT INTO", "INSERT OR REPLACE INTO", 1)).map_err(err)
+    }
+
+    /// Gives whatever sits at this row a number of its own, everywhere it's named. Says whether
+    /// the table's rows are named by number at all.
+    fn make_room(&self, table: &str, row: i64) -> Result<bool> {
+        let key: Vec<(String, String)> = {
+            let mut stmt = self.db.prepare(&format!("SELECT name, type FROM pragma_table_info('{table}') WHERE pk > 0")).map_err(err)?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(err)?
+        };
+        let id = match key.as_slice() {
+            [(name, kind)] if kind.eq_ignore_ascii_case("INTEGER") => Some(name),
+            _ => None,
+        };
+        let taken: bool = self.db.query_row(&format!("SELECT EXISTS (SELECT 1 FROM \"{table}\" WHERE rowid = ?1)"), params![row], |r| r.get(0)).map_err(err)?;
+        // A row numbered by what it belongs to (someone's mind, by who they are) has no other
+        // number to take: the one coming back replaces it.
+        let own = id.is_some_and(|c| c == "id");
+        if !taken {
+            return Ok(own);
+        }
+        if id.is_some() && !own {
+            return Ok(false);
+        }
+        let free: i64 = self.db.query_row(&format!("SELECT MAX(rowid) + 1 FROM \"{table}\""), [], |r| r.get(0)).map_err(err)?;
+        self.db.execute(&format!("UPDATE \"{table}\" SET rowid = ?2 WHERE rowid = ?1"), params![row, free]).map_err(err)?;
+        if own {
+            let refs: Vec<(String, String)> = {
+                let mut stmt = self
+                    .db
+                    .prepare("SELECT m.name, f.\"from\" FROM sqlite_master m, pragma_foreign_key_list(m.name) f WHERE m.type = 'table' AND f.\"table\" = ?1")
+                    .map_err(err)?;
+                let rows = stmt.query_map(params![table], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+                rows.collect::<std::result::Result<_, _>>().map_err(err)?
+            };
+            for (t, column) in refs {
+                self.db.execute(&format!("UPDATE \"{t}\" SET \"{column}\" = ?2 WHERE \"{column}\" = ?1"), params![row, free]).map_err(err)?;
+            }
+            let subject = [("location", "locations"), ("route", "routes"), ("feature", "features"), ("entity", "entities"), ("item", "items")].iter().find(|(_, t)| *t == table);
+            if let Some((subject, _)) = subject {
+                self.db.execute("UPDATE knowledge SET subject_id = ?2 WHERE subject = ?3 AND subject_id = ?1", params![row, free, subject]).map_err(err)?;
+            }
+        }
+        Ok(own)
     }
 
     fn undo_suffix(&self, turns: &[String]) -> Result<Vec<String>> {
@@ -514,7 +574,7 @@ impl World {
             rows.collect::<std::result::Result<_, _>>().map_err(err)?
         };
         for s in &steps {
-            self.db.execute_batch(s).map_err(|e| format!("undo step failed: {e} ({s})"))?;
+            self.step(s).map_err(|e| format!("undo step failed: {e} ({s})"))?;
         }
         self.db.execute("DELETE FROM undo_log WHERE seq >= ?1", params![from]).map_err(err)?;
         Ok(undone)
@@ -528,7 +588,7 @@ impl World {
             rows.collect::<std::result::Result<_, _>>().map_err(err)?
         };
         for (undo, _) in rows.iter().rev() {
-            self.db.execute_batch(undo).map_err(|e| format!("stash step failed: {e} ({undo})"))?;
+            self.step(undo).map_err(|e| format!("stash step failed: {e} ({undo})"))?;
         }
         self.db.execute("DELETE FROM undo_stash WHERE turn = ?1 AND variant = ?2", params![turn, variant]).map_err(err)?;
         for (i, (undo, redo)) in rows.iter().enumerate() {
@@ -541,6 +601,22 @@ impl World {
         }
         self.db.execute("DELETE FROM undo_log WHERE turn = ?1", params![turn]).map_err(err)?;
         Ok(())
+    }
+
+    /// `unstash`, or nothing at all when the world has moved on in a way the version's changes no
+    /// longer fit (a place built since took a number they used). They're let go then, and the
+    /// version is read again like a new one. Failing the sync instead held up every turn after it.
+    fn unstash_if_it_fits(&self, turn: &str, variant: &str) -> Result<bool> {
+        self.db.execute_batch("SAVEPOINT version").map_err(err)?;
+        match self.unstash(turn, variant) {
+            Ok(done) => self.db.execute_batch("RELEASE version").map_err(err).map(|_| done),
+            Err(e) => {
+                eprintln!("[world] a version of the reply no longer fits and will be read again: {e}");
+                self.db.execute_batch("ROLLBACK TO version; RELEASE version").map_err(err)?;
+                self.db.execute("DELETE FROM undo_stash WHERE turn = ?1 AND variant = ?2", params![turn, variant]).map_err(err)?;
+                Ok(false)
+            }
+        }
     }
 
     /// Replays a stashed version's changes. False if there is nothing stashed for it.
@@ -844,5 +920,80 @@ mod tests {
         assert!(w.sync(&[], None).is_err());
         assert_eq!(count(&w, "SELECT COUNT(*) FROM entities"), 1, "rolled back, Mara still here");
         assert_eq!(w.logged_turns().unwrap(), vec!["m1".to_string()]);
+    }
+
+    #[test]
+    fn a_reused_row_never_blocks_taking_a_turn_back() {
+        let mut w = World::in_memory().unwrap();
+        let p = w.ensure_player("Rook", "Ashford").unwrap();
+        let here = w.entity_location(p).unwrap().unwrap();
+        w.db.execute("INSERT INTO items (id, name, owner_id) VALUES (40, 'apple', ?1)", params![p]).unwrap();
+        w.db.execute("INSERT INTO items (id, name, owner_id) VALUES (39, 'lamp', ?1)", params![p]).unwrap();
+        w.set_meta("untended:1", "30").unwrap();
+        // The turn uses up the newest item and the newest note. Then work outside any turn (a
+        // place built ahead of the player) adds rows, which SQLite gives the freed numbers.
+        w.set_turn("p1", "").unwrap();
+        w.db.execute("DELETE FROM items WHERE id = 40", []).unwrap();
+        w.db.execute("DELETE FROM meta WHERE key = 'untended:1'", []).unwrap();
+        w.set_turn("", "").unwrap();
+        w.db.execute("INSERT INTO items (name, location_id) VALUES ('anvil', ?1)", params![here]).unwrap();
+        let anvil = w.db.last_insert_rowid();
+        assert_eq!(anvil, 40, "the freed number is used again");
+        w.learn("item", anvil, "known").unwrap();
+        w.keep_tracked_span("r0", "1,2,v").unwrap();
+
+        w.sync(&[], None).unwrap();
+        let name = |id: i64| w.db.query_row("SELECT name FROM items WHERE id = ?1", params![id], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!(name(40), "apple");
+        assert_eq!(w.meta("untended:1").unwrap().as_deref(), Some("30"));
+        assert_eq!(w.meta("tracked_span:r0").unwrap().as_deref(), Some("1,2,v"));
+        // The anvil is still there, still known, under a number of its own.
+        let known: i64 = w.db.query_row("SELECT k.subject_id FROM knowledge k JOIN items i ON i.id = k.subject_id WHERE k.subject = 'item' AND i.name = 'anvil'", [], |r| r.get(0)).unwrap();
+        assert_ne!(known, 40);
+    }
+
+    #[test]
+    fn a_copied_story_still_takes_back_the_right_rows() {
+        let dir = std::env::temp_dir().join(format!("wupi-fork-undo-{}", std::process::id()));
+        let mut w = World::open(&dir.join("old.db")).unwrap();
+        for i in 0..20 {
+            w.set_meta(&format!("k{i:02}"), "before").unwrap();
+        }
+        // Gaps in the numbering, which a copy that packs the rows together would close.
+        w.db.execute("DELETE FROM meta WHERE key < 'k10' AND key LIKE 'k%'", []).unwrap();
+        w.set_turn("m1", "").unwrap();
+        w.set_meta("k15", "after").unwrap();
+        w.db.execute("DELETE FROM meta WHERE key = 'k17'", []).unwrap();
+        w.set_turn("", "").unwrap();
+        w.fork(&dir.join("new.db")).unwrap();
+        let mut new = World::open(&dir.join("new.db")).unwrap();
+        new.enter_setting(true).unwrap();
+        new.undo(&["m1".into()]).unwrap();
+        for i in 10..20 {
+            assert_eq!(new.meta(&format!("k{i}")).unwrap().as_deref(), Some("before"), "k{i}");
+        }
+        drop((w, new));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_version_that_no_longer_fits_is_read_again_instead_of_blocking_the_story() {
+        let mut w = World::in_memory().unwrap();
+        let p = w.ensure_player("Rook", "Ashford").unwrap();
+        let here = w.entity_location(p).unwrap().unwrap();
+        w.sync(&live(&[("r1", "A")]), None).unwrap();
+        w.set_turn("r1", "A").unwrap();
+        w.db.execute("INSERT INTO items (name, owner_id) VALUES ('key', ?1)", params![p]).unwrap();
+        w.set_turn("", "").unwrap();
+        w.sync(&live(&[("r1", "B")]), None).unwrap();
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM items"), 0);
+        // Built while B is on screen, taking the number A's key had.
+        w.db.execute("INSERT INTO items (name, location_id) VALUES ('anvil', ?1)", params![here]).unwrap();
+        let r = w.sync(&live(&[("r1", "A")]), None).unwrap();
+        assert!(r.restored.is_empty());
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM items WHERE name = 'anvil'"), 1);
+        assert!(w.logged_turns().unwrap().is_empty(), "nothing half restored");
+        // And the story goes on.
+        w.sync(&live(&[("r1", "A"), ("p2", "")]), None).unwrap();
     }
 }

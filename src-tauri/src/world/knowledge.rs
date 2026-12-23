@@ -274,6 +274,8 @@ impl World {
     /// roads to towns further off at the setting's speed of news. Cheap; call every turn with the
     /// turn set.
     pub fn spread_news(&self) -> Result<()> {
+        // One write for all of it, however many towns are talking.
+        let tx = self.tx()?;
         let now = self.now()?;
         let rows: Vec<(i64, i64, f64, i64, i32, bool, Option<i64>, i64)> = {
             let mut stmt = self
@@ -286,6 +288,7 @@ impl World {
         let speed: f64 = self.meta("news_km_per_day")?.and_then(|v| v.parse().ok()).unwrap_or(NEWS_KM_PER_DAY);
         // Talk that travels: (town, fact, how far it has had time to go).
         let mut travels: Vec<(i64, i64, f64)> = Vec::new();
+        let mut grow = self.db.prepare_cached("UPDATE hearsay SET reach = ?3, at = ?4 WHERE location_id = ?1 AND fact_id = ?2").map_err(err)?;
         for (town, fact, reach, at, juice, crime, actor, happened) in rows {
             let days = (now - at) as f64 / DAY as f64;
             if days < 0.04 {
@@ -304,7 +307,7 @@ impl World {
             // Talk the whole town already has can't grow: rewriting it every turn changes nothing
             // and only fills the undo journal.
             if (r - reach).abs() > 1e-9 {
-                self.db.execute("UPDATE hearsay SET reach = ?3, at = ?4 WHERE location_id = ?1 AND fact_id = ?2", params![town, fact, r, now]).map_err(err)?;
+                grow.execute(params![town, fact, r, now]).map_err(err)?;
             }
             if crime && juice >= 3 && r >= 0.6 && let Some(who) = actor {
                 self.make_wanted(town, who, fact)?;
@@ -324,17 +327,19 @@ impl World {
         for (town, km) in far {
             around.insert(town, self.towns_within(town, km)?);
         }
+        let mut heard = self.db.prepare_cached("SELECT EXISTS (SELECT 1 FROM hearsay WHERE location_id = ?1 AND fact_id = ?2)").map_err(err)?;
         for (town, fact, km) in travels {
             for &(other, d) in around.get(&town).into_iter().flatten() {
                 if d > km {
                     continue;
                 }
-                let has: bool = self.db.query_row("SELECT COUNT(*) > 0 FROM hearsay WHERE location_id = ?1 AND fact_id = ?2", params![other, fact], |x| x.get(0)).map_err(err)?;
+                let has: bool = heard.query_row(params![other, fact], |x| x.get(0)).map_err(err)?;
                 if !has {
                     self.seed_hearsay(other, fact, 0.04)?;
                 }
             }
         }
+        tx.commit().map_err(err)?;
         Ok(())
     }
 

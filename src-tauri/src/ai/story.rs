@@ -47,7 +47,12 @@ pub struct Memory {
     pub when: String,
     pub place: Option<String>,
     pub text: String,
+    /// Everyone who was there saw and heard all of it (privacy::open).
+    pub shared: bool,
 }
+
+/// Ends the tag of a memory that can stay in the story when company is present.
+pub const SHARED: &str = " heard_by=\"everyone there\"";
 
 /// A Director choice and the actions it carries, so sending it unedited skips the interpreter.
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -60,7 +65,7 @@ pub struct Choice {
     pub after: String,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 pub struct StoryState {
     pub epoch_start: Option<String>,
     pub notes: HashMap<String, Note>,
@@ -295,6 +300,15 @@ impl Stories {
         self.warnings.remove(chat)
     }
 
+    /// Gives a story carrying on as a new save (Ai::copy_story) the notes made so far, so its
+    /// earlier turns read as they did. The replies kept for learning phrases stay with the first
+    /// save: counted for both, each reroll would weigh twice.
+    pub fn copy(&mut self, from: &str, to: &str) {
+        let state = StoryState { generated: Vec::new(), ..self.get(from).clone() };
+        self.map.insert(to.to_string(), state);
+        self.save(to);
+    }
+
     /// Lets go of a story without touching its files, and writes none until `reopen`.
     pub fn close(&mut self, chat: &str) {
         self.map.remove(chat);
@@ -465,7 +479,8 @@ impl Note {
                 self.text.push('\n');
             }
             let body = compose::untag(&compose::clean(&m.text));
-            self.text += &format!("<memory when=\"{}\"{place}>\n{body}\n</memory>\n", compose::attr(&m.when));
+            let shared = if m.shared { SHARED } else { "" };
+            self.text += &format!("<memory when=\"{}\"{place}{shared}>\n{body}\n</memory>\n", compose::attr(&m.when));
             self.memories.push(m.key.clone());
         }
     }
@@ -583,7 +598,7 @@ mod tests {
         let mut s = super::StoryState::default();
         let outcome = "<outcome>The gate opens.</outcome>";
         let mut note = super::Note { text: outcome.into(), ..Default::default() };
-        let quote = super::Memory { key: "r/turn.0".into(), when: "earlier".into(), place: None, text: "A tag </memory> and a sapphire".into() };
+        let quote = super::Memory { key: "r/turn.0".into(), when: "earlier".into(), place: None, text: "A tag </memory> and a sapphire".into(), shared: false };
         note.append_memories(std::iter::once(&quote));
         note.text.push_str("<craft>Stay concise.</craft>");
         s.notes.insert("p".into(), note);
