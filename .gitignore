@@ -36,6 +36,15 @@ engine/cpu/
 engine/downloads/
 engine/*.log
 
+# The key updates are signed with (scripts/release.ts). It must never be in git or a release.
+/Keys/
+*.key
+*.key.pub
+
+# Another project kept here to look at. Unignored, its styles end up in WUPI's (Tailwind reads
+# everything git does).
+/example/
+
 # What WUPI keeps in its folder when run from here (src-tauri/src/folder.rs)
 /Backups/
 /Data/
