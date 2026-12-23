@@ -235,8 +235,23 @@ impl World {
         if m.status == "away" {
             return Ok(Some(format!("{} is away and can't hear {pname}.", m.name)));
         }
-        let stay = super::words::any(words, &["wait", "stay", "remain", "hold", "keep watch", "guard this"]);
-        let follow = super::words::any(words, &["follow", "come", "with me", "let's go", "lets go", "keep up"]);
+        const STAY: [&str; 6] = ["wait", "stay", "remain", "hold", "keep watch", "guard this"];
+        const FOLLOW: [&str; 6] = ["follow", "come", "with me", "let's go", "lets go", "keep up"];
+        // "Stay close to me" and "stay with me" ask them along, not to stay behind.
+        const CLOSE: [&str; 16] = [
+            "stay close", "stay with me", "stay with us", "stay near me", "stay beside me", "stay behind me", "stay by my side", "stay at my side", "stay by me", "stay together", "stick together", "stick close",
+            "stick with me", "keep close", "hold my hand", "hold on to me",
+        ];
+        let mut said = words.split([',', '.', ';', '!', '?']).map(super::words::normalize).collect::<Vec<_>>().join(",");
+        for c in CLOSE {
+            said = said.replace(&format!(" {c} "), " follow ");
+        }
+        // Told not to do one is told to do the other, clause by clause: "don't wait, come on".
+        let clauses: Vec<&str> = said.split(',').collect();
+        let told = |cues: &[&str]| clauses.iter().any(|c| super::words::affirms(c, cues));
+        let refused = |cues: &[&str]| clauses.iter().any(|c| super::words::any(c, cues) && !super::words::affirms(c, cues));
+        let stay = told(&STAY) || (refused(&FOLLOW) && !told(&FOLLOW));
+        let follow = told(&FOLLOW) || refused(&STAY);
         if stay {
             self.db.execute("UPDATE party SET status = 'waiting' WHERE entity_id = ?1", params![id]).map_err(err)?;
             return Ok(Some(format!("{} stays here, as {pname} asked.", m.name)));
@@ -528,5 +543,24 @@ mod tests {
         w.db.execute("UPDATE npc_minds SET trust = -5 WHERE entity_id = ?1", params![bram]).unwrap();
         let lines = w.party_upkeep(p, "Wren").unwrap();
         assert!(lines.iter().any(|l| l.contains("no longer trusting")), "{lines:?}");
+    }
+
+    #[test]
+    fn staying_close_is_coming_along() {
+        let (w, _, here, bram) = camp();
+        w.db.execute("INSERT INTO party (entity_id, role, joined_at) VALUES (?1, 'friend', 0)", params![bram]).unwrap();
+        for (words, waits) in [
+            ("stay close to me", false),
+            ("wait here", true),
+            ("stay with me", false),
+            ("stay here and keep watch", true),
+            ("don't wait, come on", false),
+            ("don't follow me", true),
+            ("follow me", false),
+        ] {
+            w.order_member("Wren", bram, words).unwrap();
+            assert_eq!(w.member(bram).unwrap().unwrap().status == "waiting", waits, "{words}");
+        }
+        assert_eq!(w.entity_location(bram).unwrap(), Some(here));
     }
 }

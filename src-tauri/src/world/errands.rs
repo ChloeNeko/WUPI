@@ -134,7 +134,7 @@ impl World {
         let minutes = ((there_and_back + task_minutes) as f64 * (0.85 + 0.3 * referee.unit())).round() as i64;
         let due = now + minutes.max(30);
         if let Some(i) = item {
-            self.db.execute("UPDATE items SET owner_id = ?2, equipped = 0, location_id = NULL WHERE id = ?1", params![i, agent]).map_err(err)?;
+            self.db.execute("UPDATE items SET owner_id = ?2, equipped = 0, location_id = NULL, dropped_at = NULL WHERE id = ?1", params![i, agent]).map_err(err)?;
         }
         self.db
             .execute(

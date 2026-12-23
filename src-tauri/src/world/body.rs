@@ -85,6 +85,11 @@ impl World {
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))).map_err(err)?;
             rows.collect::<std::result::Result<_, _>>().map_err(err)?
         };
+        // Prepared once: writing its journal triggers out again for every body took most of the time.
+        let mut write = self
+            .db
+            .prepare_cached("UPDATE entities SET health = ?2, stamina = ?3, heal_carry = ?4, rest_carry = ?5, tended = CASE WHEN ?2 >= 70 THEN 0 ELSE tended END WHERE id = ?1")
+            .map_err(err)?;
         for (id, kind, health, stamina, tended, carry_h, carry_s) in rows {
             if minutes >= FULL_RECOVERY {
                 self.db.execute("UPDATE entities SET health = 100, stamina = 100, tended = 0, heal_carry = 0, rest_carry = 0 WHERE id = ?1", params![id]).map_err(err)?;
@@ -108,12 +113,7 @@ impl World {
             if same {
                 continue;
             }
-            self.db
-                .execute(
-                    "UPDATE entities SET health = ?2, stamina = ?3, heal_carry = ?4, rest_carry = ?5, tended = CASE WHEN ?2 >= 70 THEN 0 ELSE tended END WHERE id = ?1",
-                    params![id, nh.max(health), ns.max(stamina), ch, cs],
-                )
-                .map_err(err)?;
+            write.execute(params![id, nh.max(health), ns.max(stamina), ch, cs]).map_err(err)?;
         }
         Ok(())
     }
@@ -159,23 +159,70 @@ pub fn rest_minutes(words: &str, sleep: bool, now: i64) -> i64 {
         }
         return night_minutes(words, now);
     }
-    let w = words.to_lowercase();
-    const NUMS: [(&str, i64); 13] = [
-        ("a few", 3), ("an", 1), ("a", 1), ("one", 1), ("two", 2), ("three", 3), ("four", 4), ("five", 5), ("six", 6), ("eight", 8), ("ten", 10), ("twenty", 20), ("thirty", 30),
-    ];
-    let tokens: Vec<&str> = w.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).collect();
-    for (i, t) in tokens.iter().enumerate() {
-        let unit = if matches!(*t, "hour" | "hours" | "hr" | "hrs") { HOUR } else if matches!(*t, "minute" | "minutes" | "min" | "mins") { 1 } else { continue };
-        let n = if i == 0 {
-            1
-        } else {
-            let prev = tokens[i - 1];
-            let pair = if i >= 2 { format!("{} {prev}", tokens[i - 2]) } else { String::new() };
-            prev.parse::<i64>().ok().or_else(|| NUMS.iter().find(|(k, _)| *k == pair || *k == prev).map(|(_, n)| *n)).unwrap_or(1)
-        };
-        return (n * unit).clamp(5, 12 * HOUR);
+    let t = super::amounts::tokens(words);
+    if let Some(l) = (0..t.len()).find_map(|i| super::amounts::length(&t, i, &hours_or_minutes)) {
+        return (l.minutes.round() as i64).clamp(5, 12 * HOUR);
     }
-    HOUR
+    until(&t, now).unwrap_or(HOUR)
+}
+
+fn hours_or_minutes(w: &str) -> Option<i64> {
+    match w {
+        "hour" | "hours" | "hr" | "hrs" => Some(HOUR),
+        "minute" | "minutes" | "min" | "mins" => Some(1),
+        _ => None,
+    }
+}
+
+/// Minutes until the part of the day the words wait for: "until nightfall", "till dawn". Only
+/// what's said to be waited for counts, so "until the guard who came at dawn leaves" is no time.
+fn until(t: &[String], now: i64) -> Option<i64> {
+    let at = |i: usize| t.get(i).map_or("", String::as_str);
+    let hour = |i: usize| -> Option<i64> {
+        Some(match at(i) {
+            "dawn" | "daybreak" | "sunrise" | "sunup" => 6,
+            "first" if at(i + 1) == "light" => 6,
+            "morning" | "daylight" | "tomorrow" => 7,
+            "noon" | "midday" => 12,
+            "afternoon" => 14,
+            "evening" | "dusk" | "sunset" | "sundown" => 19,
+            "dark" | "nightfall" | "night" | "darkness" => 20,
+            "midnight" => 24,
+            _ => return None,
+        })
+    };
+    // "Until it gets dark", "until the next morning", "for nightfall".
+    let i = (0..t.len()).find_map(|i| {
+        let far = match at(i) {
+            "until" | "till" | "til" => 3,
+            "for" if !matches!(at(i + 1), "a" | "the") || !matches!(at(i + 2), "night" | "morning" | "evening" | "afternoon") => 1,
+            _ => return None,
+        };
+        (i + 1..=i + far).take_while(|j| matches!(at(*j), "the" | "it" | "is" | "s" | "gets" | "next") || hour(*j).is_some()).find(|j| hour(*j).is_some())
+    })?;
+    // "The morning bell" is a bell. A time of day ends there, or the sentence goes on from it.
+    let after = at(i + if at(i) == "first" { 2 } else { 1 });
+    if !matches!(after, "" | "and" | "to" | "then" | "before" | "with" | "by" | "in" | "at" | "here" | "for" | "so" | "comes" | "falls" | "breaks" | "when" | "on" | "under" | "inside" | "outside" | "beside" | "near") {
+        return None;
+    }
+    let left = (hour(i)? * HOUR - now.rem_euclid(DAY)).rem_euclid(DAY);
+    Some(if left == 0 { DAY } else { left })
+}
+
+/// How long a wait lasts, when the words say: a length of time, up to a week, or until a part of
+/// the day. A wait that names neither lets the story carry on, and passes no time of its own.
+pub fn wait_minutes(words: &str, now: i64) -> Option<i64> {
+    let t = super::amounts::tokens(words);
+    let unit = |w: &str| {
+        hours_or_minutes(w).or(match w {
+            "day" | "days" => Some(DAY),
+            "night" | "nights" => Some(DAY),
+            "week" | "weeks" => Some(7 * DAY),
+            _ => None,
+        })
+    };
+    let said = (0..t.len()).find_map(|i| super::amounts::length(&t, i, &unit).filter(|l| l.counted || hours_or_minutes(&t[i]).is_some()));
+    said.map(|l| (l.minutes.round() as i64).clamp(5, 7 * DAY)).or_else(|| until(&t, now))
 }
 
 /// A night's sleep from now, whatever length was said: until the morning the words ask for.
@@ -198,34 +245,19 @@ pub fn night_minutes(words: &str, now: i64) -> i64 {
 /// "20 minutes of sleep". Only a number said with it counts, so a story's "at this late hour"
 /// or "an hour before dawn" is no length.
 pub fn slept_for(lower: &str) -> Option<i64> {
-    const NUMS: [(&str, i64); 15] = [
-        ("a few", 3), ("a couple", 2), ("an", 1), ("a", 1), ("one", 1), ("two", 2), ("three", 3), ("four", 4), ("five", 5), ("six", 6), ("seven", 7), ("eight", 8), ("ten", 10), ("twenty", 20), ("thirty", 30),
-    ];
-    let t: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).collect();
-    for (i, u) in t.iter().enumerate() {
-        let unit = if matches!(*u, "hour" | "hours" | "hr" | "hrs") { HOUR } else if matches!(*u, "minute" | "minutes" | "min" | "mins") { 1 } else { continue };
-        // The number right before the unit: "two", "20", "a few", "a couple of".
-        let (n, start) = match i.checked_sub(1).map(|j| t[j]) {
-            Some(prev) if prev.parse::<i64>().is_ok() => (prev.parse::<i64>().unwrap(), i - 1),
-            Some("of") if i >= 3 && t[i - 3] == "a" && t[i - 2] == "couple" => (2, i - 3),
-            Some(prev) => {
-                let pair = if i >= 2 { format!("{} {prev}", t[i - 2]) } else { String::new() };
-                match NUMS.iter().find(|(k, _)| *k == pair) {
-                    Some((_, n)) => (*n, i - 2),
-                    None => match NUMS.iter().find(|(k, _)| *k == prev) {
-                        Some((_, n)) => (*n, i - 1),
-                        None => continue,
-                    },
-                }
-            }
-            None => continue,
-        };
+    let t = super::amounts::tokens(lower);
+    for i in 0..t.len() {
+        let Some(l) = super::amounts::length(&t, i, &hours_or_minutes).filter(|l| l.counted) else { continue };
         // Said as how long the sleep is: "for ..." before it, or the sleep named right after it.
-        let lasting = (start >= 1 && t[start - 1] == "for") || (start >= 3 && t[start - 3..start] == ["for", "the", "next"]);
-        let sleepy = |k: usize| t.get(k).is_some_and(|w| matches!(*w, "nap" | "sleep" | "doze" | "kip" | "rest" | "shut"));
-        let named = sleepy(i + 1) || (matches!(t.get(i + 1), Some(&"s") | Some(&"of")) && sleepy(i + 2));
+        let mut start = l.start;
+        while start >= 1 && matches!(t[start - 1].as_str(), "about" | "around" | "roughly" | "nearly" | "almost" | "just" | "only" | "maybe") {
+            start -= 1;
+        }
+        let lasting = (start >= 1 && t[start - 1] == "for") || (start >= 3 && t[start - 3..start] == ["for", "the", "next"]) || t[l.start] == "another";
+        let sleepy = |k: usize| t.get(k).is_some_and(|w| matches!(w.as_str(), "nap" | "sleep" | "doze" | "kip" | "rest" | "shut"));
+        let named = sleepy(l.end) || (matches!(t.get(l.end).map(String::as_str), Some("s" | "of")) && sleepy(l.end + 1));
         if lasting || named {
-            return Some(n * unit);
+            return Some(l.minutes.round() as i64);
         }
     }
     None
@@ -308,6 +340,10 @@ mod tests {
         assert_eq!(rest_minutes("a few minutes", false, 0), 5, "five minutes at least");
         assert_eq!(rest_minutes("30 minutes by the fire", false, 0), 30);
         assert_eq!(rest_minutes("a while", false, 0), HOUR);
+        assert_eq!(rest_minutes("forty-five minutes", false, 0), 45);
+        assert_eq!(rest_minutes("half an hour", false, 0), 30);
+        assert_eq!(rest_minutes("an hour and a half", false, 0), 90);
+        assert_eq!(rest_minutes("until evening", false, 15 * HOUR), 4 * HOUR);
         // Going to sleep at 22:00 wakes at 07:00; at 05:00 it's the next morning.
         assert_eq!(rest_minutes("", true, 22 * HOUR), 9 * HOUR);
         assert_eq!(rest_minutes("", true, 5 * HOUR), 8 * HOUR);
@@ -330,5 +366,31 @@ mod tests {
         assert_eq!(ten + rest_minutes("at this late hour I finally sleep", true, ten), DAY + 7 * HOUR);
         assert_eq!(slept_for("an hour before the bells, you sleep"), None);
         assert_eq!(slept_for("after an hour of talk you sleep"), None);
+        assert_eq!(slept_for("i sleep for an hour and a half"), Some(90));
+        assert_eq!(slept_for("a nap for about forty-five minutes"), Some(45));
+    }
+
+    #[test]
+    fn a_wait_lasts_as_long_as_it_is_said_to() {
+        let noon = 3 * DAY + 12 * HOUR;
+        for (words, minutes) in [
+            ("until nightfall", Some(8 * HOUR)),
+            ("until it gets dark", Some(8 * HOUR)),
+            ("till the next morning", Some(19 * HOUR)),
+            ("for dawn", Some(18 * HOUR)),
+            ("until midnight", Some(12 * HOUR)),
+            ("for two days", Some(2 * DAY)),
+            ("an hour and a half", Some(90)),
+            ("a few minutes", Some(5)),
+            // No time named: the story carries on.
+            ("", None),
+            ("for her answer", None),
+            ("for the night watch to pass", None),
+            ("until the morning bell", None),
+            ("for the day to end", None),
+            ("by the door", None),
+        ] {
+            assert_eq!(wait_minutes(words, noon), minutes, "{words}");
+        }
     }
 }

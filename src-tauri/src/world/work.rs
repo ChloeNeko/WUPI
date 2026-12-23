@@ -77,24 +77,22 @@ pub fn span_minutes(words: &str, now: i64) -> Option<i64> {
     if said(&["rest of the night", "until morning", "till morning"]) {
         return until(7);
     }
-    let tokens: Vec<&str> = w.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).collect();
-    for (i, t) in tokens.iter().enumerate() {
-        let unit = match t.trim_end_matches('s') {
+    let unit = |t: &str| {
+        Some(match t.trim_end_matches('s') {
             "minute" | "min" => 1,
             "hour" | "hr" => clock::HOUR,
             "day" => clock::DAY,
             "night" => 10 * clock::HOUR,
             "week" => clock::WEEK,
+            "fortnight" => 2 * clock::WEEK,
             "month" => 30 * clock::DAY,
             "shift" => 8 * clock::HOUR,
-            _ => continue,
-        };
-        let n = if i > 0 { super::holdings::number_word(tokens[i - 1]) } else { None };
-        // "half a day", "half an hour"
-        if i >= 2 && tokens[i - 2] == "half" {
-            return Some(unit / 2);
-        }
-        return Some(n.unwrap_or(1) * unit);
+            _ => return None,
+        })
+    };
+    let t = super::amounts::tokens(&w);
+    if let Some(l) = (0..t.len()).find_map(|i| super::amounts::length(&t, i, &unit)) {
+        return Some((l.minutes.round() as i64).max(1));
     }
     if w.contains("all day") || w.contains("whole day") {
         return Some(10 * clock::HOUR);
@@ -365,6 +363,9 @@ mod tests {
         assert_eq!(span_minutes("2 days", 0), Some(2 * clock::DAY));
         assert_eq!(span_minutes("half a day", 0), Some(12 * clock::HOUR));
         assert_eq!(span_minutes("a week", 0), Some(clock::WEEK));
+        assert_eq!(span_minutes("an hour and a half", 0), Some(90));
+        assert_eq!(span_minutes("forty-five minutes", 0), Some(45));
+        assert_eq!(span_minutes("two and a half days", 0), Some(60 * clock::HOUR));
         assert_eq!(span_minutes("hard", 0), None);
         assert_eq!(span_minutes("until dawn", 20 * clock::HOUR), Some(11 * clock::HOUR));
         assert_eq!(span_minutes("for the rest of the day", 9 * clock::HOUR), Some(10 * clock::HOUR));
