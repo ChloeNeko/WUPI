@@ -79,6 +79,13 @@ pub struct LegacyIn {
     pub elapsed: String,
 }
 
+impl CardIn {
+    /// Whether this card sets a hidden plot going: a Scenario, or any card with its sections.
+    pub fn has_plot(&self) -> bool {
+        self.kind == "scenario" || crate::world::scenario::split(&self.description).1.is_some()
+    }
+}
+
 /// Only a World or Scenario can be a setting.
 fn setting_in<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<CardIn>, D::Error> {
     Ok(Option::<CardIn>::deserialize(d)?.filter(|c| matches!(c.kind.as_str(), "world" | "scenario")))

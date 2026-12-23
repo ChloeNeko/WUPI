@@ -116,6 +116,10 @@ test("a story brought along is a new save that keeps everything, and the first i
   assert.deepEqual([copy.id, copy.setting, copy.cardId, copy.playerId, copy.kept], ["b", "vale", "mira", "p", ["x"]]);
   assert.deepEqual(copy.messages, chat.messages);
   assert.ok(copy.updatedAt > chat.updatedAt);
+  // An ending played on past is remembered, unless the plot it belonged to was left behind.
+  const past = said("c", { endingSeen: "Victory" });
+  assert.equal(broughtInto(past, "d", "vale", false).endingSeen, "Victory");
+  assert.equal(broughtInto(past, "d", "vale", true).endingSeen, undefined);
 });
 
 test("a new story remembers the World it began in, and one with none says nothing of it", () => {

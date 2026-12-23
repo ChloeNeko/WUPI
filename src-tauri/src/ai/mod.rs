@@ -1032,14 +1032,15 @@ impl Ai {
         Ok(w)
     }
 
-    fn copy_story(&self, from: &str, to: &str, scenario: bool) -> Result<(), String> {
+    /// `replot`: whether its hidden plot changes on the way (World::enter_setting).
+    fn copy_story(&self, from: &str, to: &str, replot: bool) -> Result<(), String> {
         // A story never opened (a chat log from another app) has no world yet. It gets one, in
         // the setting, when it's played.
         if self.paths.world_db(from).exists() {
             let old = self.world(from)?;
             lock(&old).fork(&self.paths.world_db(to))?;
             let new = self.world(to)?;
-            lock(&new).enter_setting(scenario)?;
+            lock(&new).enter_setting(replot)?;
         }
         lock(&self.stories).copy(from, to);
         Ok(())
@@ -3918,18 +3919,20 @@ pub async fn ai_new_life(ai: State<'_, AiState>, story: StoryIn, new_chat_id: St
 
 /// A Character's story brought into a World or Scenario: everything kept for it (its world, its
 /// memories, the storyteller's notes) is copied to a new save, which carries on in the setting.
-/// The first save stays as it was.
+/// The first save stays as it was. `left` is the setting it was in, if any. Returns whether its
+/// hidden plot changed.
 #[tauri::command]
-pub async fn ai_bring_story(ai: State<'_, AiState>, chat_id: String, new_chat_id: String, scenario: bool) -> Result<(), String> {
+pub async fn ai_bring_story(ai: State<'_, AiState>, chat_id: String, new_chat_id: String, left: Option<compose::CardIn>, entered: compose::CardIn) -> Result<bool, String> {
     let ai = ai.get()?;
+    let replot = left.iter().chain([&entered]).any(compose::CardIn::has_plot);
     // Not in the middle of a turn, or of the work after one.
     let _slot = ai.slot0.lock().await;
-    let copied = ai.copy_story(&chat_id, &new_chat_id, scenario);
+    let copied = ai.copy_story(&chat_id, &new_chat_id, replot);
     if copied.is_err() {
         lock(&ai.worlds).remove(&new_chat_id);
         let _ = fs::remove_dir_all(ai.paths.story_dir(&new_chat_id));
     }
-    copied
+    copied.map(|_| replot)
 }
 
 /// The minutes between two lives, a thousand years at most, and the same span in words: what the

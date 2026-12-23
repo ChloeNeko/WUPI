@@ -26,15 +26,38 @@ impl World {
         self.db.execute("VACUUM INTO ?1", params![to.to_string_lossy()]).map(|_| ()).map_err(err)
     }
 
-    /// Readies a forked world for the same story carrying on inside a World or Scenario. Nothing
-    /// in it changes: every place, person and memory made so far stays. A Scenario's days count
-    /// from today, or a story already weeks old would arrive past all its deadlines.
-    pub fn enter_setting(&mut self, scenario: bool) -> Result<()> {
+    /// Readies a forked world for the same story carrying on inside another World or Scenario.
+    /// Every place, person and memory made so far stays. With `replot` the hidden plot changes: a
+    /// Scenario is left or entered. Everything the last one set in motion ends there (its
+    /// milestones, ending, timeline and pressures), and days count from today, or a story already
+    /// weeks old would arrive past all the new one's deadlines.
+    pub fn enter_setting(&mut self, replot: bool) -> Result<()> {
         self.set_turn("", "")?;
-        if scenario {
-            self.set_meta("scenario_day0", &(super::clock::day(self.now()?) - 1).to_string())?;
+        if !replot {
+            return Ok(());
         }
-        Ok(())
+        let tx = self.tx()?;
+        const PLOT: [&str; 11] = [
+            "scenario", "scenario_hash", "scenario_day0", "ending", "ending_untold", "pressures", "pressures_hash", "pressure_next", "pressure_stage", "stall_quiet",
+            // Every milestone and timeline mark (scenario.rs).
+            "scn:*",
+        ];
+        for key in PLOT {
+            self.db.execute("DELETE FROM meta WHERE key GLOB ?1", params![key]).map_err(err)?;
+            // Out of the journal too, and out of the versions put aside: undoing or cycling an
+            // older turn would bring the old plot's marks back, or act on whatever has since
+            // taken their rows. One of an entry's two halves always names the key (undo.rs).
+            let quoted = if key.ends_with('*') { format!("'{key}") } else { format!("'{key}',*") };
+            let insert = format!("INSERT INTO \"meta\" (rowid,\"key\",\"value\") VALUES([0-9]*,{quoted}");
+            let update = format!("UPDATE \"meta\" SET \"key\"={quoted}");
+            for table in ["undo_log", "undo_stash"] {
+                self.db
+                    .execute(&format!("DELETE FROM {table} WHERE sql GLOB ?1 OR redo GLOB ?1 OR sql GLOB ?2 OR redo GLOB ?2"), params![insert, update])
+                    .map_err(err)?;
+            }
+        }
+        self.set_meta("scenario_day0", &(super::clock::day(self.now()?) - 1).to_string())?;
+        tx.commit().map_err(err)
     }
 
     /// Turns a forked world into the start of a new life: the old hero becomes history, time
@@ -216,6 +239,63 @@ mod tests {
         assert_eq!(old.meta("scenario_day0").unwrap(), None);
         drop(old);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_story_brought_out_of_a_scenario_leaves_its_plot_behind() {
+        let flood = serde_json::from_value::<super::super::scenario::Scenario>(json!({
+            "goal": "", "milestones": [{ "name": "Warned", "when": [{ "kind": "day", "value": 1 }] }],
+            "endings": [{ "name": "The valley drowns", "kind": "bad", "when": [{ "kind": "day", "value": 3 }] }],
+            "timeline": [{ "day": 2, "hour": 0, "what": "The dam cracks.", "place": "" }, { "day": 20, "hour": 0, "what": "The dam breaks.", "place": "" }]
+        }))
+        .unwrap();
+        let river: super::super::pressure::Pressure = serde_json::from_value(json!({ "name": "The river", "sign": "Water rises.", "arrives": "It floods." })).unwrap();
+        let plot = |w: &World| -> i64 {
+            w.db.query_row("SELECT COUNT(*) FROM meta WHERE key LIKE 'scn:%' OR key LIKE 'pressure%' OR key IN ('scenario', 'scenario_hash', 'ending', 'ending_untold')", [], |r| r.get(0)).unwrap()
+        };
+        // Brought along before its ending, and after it.
+        for days in [1, 9] {
+            let mut w = World::in_memory().unwrap();
+            let home = w.add_location(None, "settlement", "Fernhollow", 0, "authored").unwrap();
+            w.add_entity("player", "Rook", Some(home), 1).unwrap();
+            w.set_scenario("flood", flood.clone()).unwrap();
+            w.set_pressures("flood", vec![river.clone()]).unwrap();
+            w.set_turn("m1", "").unwrap();
+            w.advance(days * DAY).unwrap();
+            w.set_meta("kept", "before").unwrap();
+            w.advance_scenario().unwrap();
+            w.stall_step(true).unwrap();
+            // Told once: this one leaves the world in a turn, which the journal would put back.
+            w.set_turn("m2", "").unwrap();
+            w.ending_note(None).unwrap();
+            w.set_meta("kept", "after").unwrap();
+            assert_eq!(w.meta("ending").unwrap().is_some(), days == 9);
+            assert!(plot(&w) > 4);
+
+            w.enter_setting(true).unwrap();
+            assert_eq!(plot(&w), 0);
+            w.advance(30 * DAY).unwrap();
+            assert!(w.advance_scenario().unwrap().is_empty());
+            assert_eq!(w.meta("ending").unwrap(), None);
+            // The next Scenario starts from its own Day 1 with nothing reached.
+            let today = super::super::clock::day(w.now().unwrap());
+            w.enter_setting(true).unwrap();
+            assert_eq!(w.meta("scenario_day0").unwrap(), Some((today - 1).to_string()));
+            w.set_scenario("siege", flood.clone()).unwrap();
+            assert!(w.advance_scenario().unwrap().is_empty() && w.meta("ending").unwrap().is_none());
+            // Older turns can still be taken back, and only what they did goes with them.
+            let marks = plot(&w);
+            w.undo(&["m2".into()]).unwrap();
+            assert_eq!(w.meta("kept").unwrap().as_deref(), Some("before"));
+            w.undo(&["m1".into()]).unwrap();
+            assert_eq!(w.meta("kept").unwrap(), None);
+            assert_eq!(plot(&w), marks, "the old plot doesn't come back, and the new one stays");
+        }
+        // From one World to another, a plot of the character's own card carries on.
+        let mut w = World::in_memory().unwrap();
+        w.set_scenario("own", flood).unwrap();
+        w.enter_setting(false).unwrap();
+        assert!(w.scenario().unwrap().is_some() && !w.scenario_stale("own").unwrap());
     }
 
     #[test]

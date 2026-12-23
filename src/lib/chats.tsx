@@ -129,10 +129,11 @@ export function storiesToBring(chats: Chat[], characterId: string, settingId: st
 }
 
 /** The same story as a new save, going on in a World or Scenario. Its messages keep their ids:
- *  the copied world and notes know them by those (ai_bring_story). */
-export function broughtInto(chat: Chat, id: string, settingId: string): Chat {
+ *  the copied world and notes know them by those (ai_bring_story). `replot`: it left or entered
+ *  a Scenario, so an ending played on past before is no longer the one it could reach. */
+export function broughtInto(chat: Chat, id: string, settingId: string, replot = false): Chat {
   const now = Date.now();
-  return { ...chat, id, setting: settingId, createdAt: now, updatedAt: now };
+  return { ...chat, id, setting: settingId, createdAt: now, updatedAt: now, ...(replot ? { endingSeen: undefined } : {}) };
 }
 
 /** Drops empty versions left behind by a reply that never finished. */

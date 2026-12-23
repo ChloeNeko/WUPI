@@ -54,8 +54,9 @@ export function BringStories({ setting, stories, leave = "Start Anew", onClose, 
         const chat = chats.find((c) => c.id === id);
         if (chat) {
           const newId = crypto.randomUUID();
-          await bringStory(chat.id, newId, setting.kind === "scenario");
-          saveChat(broughtInto(chat, newId, setting.id));
+          const left = chat.setting ? allCards.find((c) => c.id === chat.setting) : null;
+          const replot = await bringStory(chat.id, newId, left, setting);
+          saveChat(broughtInto(chat, newId, setting.id, replot));
           setBrought((b) => [...b, newId]);
         }
         // One that made it is never brought twice by a retry.

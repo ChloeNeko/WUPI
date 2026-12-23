@@ -293,9 +293,14 @@ export async function newLife(ctx: NarratorContext, newChatId: string, playerNam
 }
 
 /** Copies everything kept for a story (its world, memories and notes) to a new save that goes on
- *  in a World or Scenario. The first save stays as it was. */
-export async function bringStory(chatId: string, newChatId: string, scenario: boolean): Promise<void> {
-  if (isTauri()) await invoke("ai_bring_story", { chatId, newChatId, scenario });
+ *  in a World or Scenario. The first save stays as it was. `left` is the setting it was in: null
+ *  for none, undefined when that card is gone, and then it may have been a Scenario. Returns
+ *  whether the hidden plot changed: the last one's milestones and ending stay behind. */
+export async function bringStory(chatId: string, newChatId: string, left: Card | null | undefined, entered: Card): Promise<boolean> {
+  const plain = (c: Card) => ({ kind: c.kind, name: c.name, description: withGoal(c) });
+  const from = left === undefined ? { kind: "scenario", name: "", description: "" } : left && plain(left);
+  if (!isTauri()) return entered.kind === "scenario" || from?.kind === "scenario";
+  return invoke<boolean>("ai_bring_story", { chatId, newChatId, left: from, entered: plain(entered) });
 }
 
 /** Tries a job up to three times before giving up with the last error. Aborts aren't retried. */
