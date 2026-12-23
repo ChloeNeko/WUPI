@@ -355,6 +355,7 @@ pub fn run() {
             ai::ai_epilogue,
             ai::ai_opening,
             ai::ai_new_life,
+            ai::ai_bring_story,
             ai::ai_dev_kill,
             ai::ai_cancel,
             ai::ai_director,

@@ -309,6 +309,7 @@ fn story_of(d: &DraftIn, members: &[PersonIn], player: PersonIn, profile: &Profi
     StoryIn {
         chat_id: String::new(),
         card: CardIn { kind: kind.into(), name: d.name.clone(), description, cast: d.cast.clone() },
+        setting: None,
         members: members.to_vec(),
         player,
         codex: Vec::new(),

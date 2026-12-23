@@ -135,7 +135,7 @@ pub fn line(s: &StoryIn, recent: &[MessageIn], given_lately: bool) -> Option<&'s
     }
     // 3. The same images turn after turn, names aside.
     let mut names: HashSet<String> = HashSet::new();
-    for n in std::iter::once(&s.card.name).chain(std::iter::once(&s.player.name)).chain(s.members.iter().map(|m| &m.name)) {
+    for n in s.names() {
         names.extend(phrases::words(n));
     }
     for r in replies {

@@ -81,9 +81,10 @@ pub struct MsgIn {
 pub struct RefsIn {
     #[serde(default)]
     pub cards: Vec<String>,
-    /// Solo Characters: the only cards a Group can take as members.
+    /// Characters: the only cards that can be members. A Group takes just the Solo ones, which
+    /// wupiTools.ts checks.
     #[serde(default)]
-    pub solo: Vec<String>,
+    pub characters: Vec<String>,
     #[serde(default)]
     pub codex: Vec<String>,
     #[serde(default)]
@@ -346,7 +347,7 @@ pub(super) fn tools(r: &RefsIn) -> Vec<Value> {
             ("goal", o(text()), false),
             ("codex", ref_list(&r.codex), false),
             ("cast", o(cast.clone()), false),
-            ("members", ref_list(&r.solo), false),
+            ("members", ref_list(&r.characters), false),
         ]),
         tool("list_codex", vec![]),
         tool("create_codex", vec![
@@ -393,7 +394,7 @@ pub(super) fn tools(r: &RefsIn) -> Vec<Value> {
                 ("attach_codex", ref_list(&r.codex), false),
                 ("detach_codex", ref_list(&r.codex), false),
                 ("cast", o(cast.clone()), false),
-                ("members", ref_list(&r.solo), false),
+                ("members", ref_list(&r.characters), false),
             ]),
             tool("delete_card", vec![("card", o(c.clone()), true)]),
             tool("open_card", vec![("card", o(c.clone()), true)]),

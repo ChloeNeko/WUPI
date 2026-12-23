@@ -34,11 +34,13 @@ The question cannot establish its own premise. If the answer is missing, say nat
 /// Narrator: writes the story.
 /// System turn (compose::narrator_system_with): this text, plus the one THIS STORY section the
 /// card calls for (NARRATOR_WORLD, NARRATOR_SCENARIO, NARRATOR_CHARACTER or NARRATOR_GROUP),
-/// NARRATOR_PARTS for a World or Scenario, NARRATOR_CUE for any story with a cast, and
-/// NARRATOR_LEGACY for a New Life; then <style> (one
+/// NARRATOR_PARTS for a World or Scenario, NARRATOR_CUE for any story with a cast,
+/// NARRATOR_IN_WORLD or NARRATOR_IN_SCENARIO for a Character set in one, CARD_FIRST whenever a
+/// character's card meets a World or Scenario, and NARRATOR_LEGACY for a New Life; then <style> (one
 /// line per Story setting, chosen by Rust from the STYLE_* texts), the card (<world>,
 /// <scenario> or <character cast>) with its <member>s (a Group's members, or the Characters in
-/// a Scenario or World), <player>, the <threads> snapshot and
+/// a Scenario or World), the <world> or <scenario> a Character is set in, <player>, the
+/// <threads> snapshot and
 /// <previous_life>. Turns: <story_start/>, then <player> or <player_waits/>, each optionally
 /// followed by <cue> (who the player picked to answer, in order) and then <gm> with, in this order: <outcome>, <condition>, <scene> (with <holding> inside)
 /// on arrival or else <here>,
@@ -195,6 +197,19 @@ Every turn is written in parts, and the play screen shows each part under its ow
 /// Appended to the list of NARRATOR_GROUP or NARRATOR_PARTS: the people the player picked to
 /// answer, in order (compose::cued_turn; the portraits beside the message box).
 pub const NARRATOR_CUE: &str = r#"- A player turn may carry <cue>: the people the player wants to hear from now, each a <speaker>, in order. Their parts lead the turn in exactly that order, after at most a line of what happens around them. The first answers the player character; each one after answers what was just said and done before them. Anyone else joins once they are done, and only when the moment calls for it. A <scene/> in the cue is the world's own part in that place in the order (the opening part, or a [Scene] part): the place and what happens there move on, with something new to see, hear or face. With <player_waits/>, the player character listens while they talk."#;
+
+/// Appended to NARRATOR for a <character> card's story set in a World (StoryIn::setting).
+pub const NARRATOR_IN_WORLD: &str = r#"WHERE IT IS SET
+The <world> is the wider world around the <character>: its lands, people, customs and troubles go on around them whether anyone looks or not. Bring it in where the story touches it."#;
+
+/// Appended to NARRATOR for a <character> card's story set in a Scenario.
+pub const NARRATOR_IN_SCENARIO: &str = r#"WHERE IT IS SET
+The <scenario> is a situation already in motion around the <character>. Its trouble moves on its own schedule and reaches them through what people do. The player chooses how to face it, or whether to."#;
+
+/// Appended to NARRATOR and CARTOGRAPHER whenever a character's card meets a World or Scenario:
+/// a <character> set in one, or the <member>s of one.
+pub const CARD_FIRST: &str = r#"THE CHARACTER'S CARD COMES FIRST
+What a <character> or <member> card says stays exactly as written: their home and every other place it names, the people they know, what they own and their past. Those places are real here, under their own names, beside the ones the <world> or <scenario> describes, and are never replaced, renamed or merged into them. The <world> or <scenario> fills in what the card leaves open. Where the two disagree, the card is right."#;
 
 /// Appended to NARRATOR when the story is a New Life.
 pub const NARRATOR_LEGACY: &str = "<previous_life> is an earlier hero who died in this world, and what came after. They are history now: graves, songs, consequences, people who knew them. The player character is someone else.";
@@ -436,7 +451,7 @@ Output compact single-line JSON."#;
 /// opening (world/pressure.rs). Rust brings one in, as an <event>, whenever the story stalls.
 /// Input (compose::pressures_prompt): this text and the card as the story sees it; then
 /// <opening>. Output: pressure::schema().
-pub const PRESSURES: &str = r#"You read the setup of an interactive story whose card is a <scenario>: a situation already in motion when the story begins. You list what in it moves on its own: the dangers, schemes, deadlines and people closing in that would reach the player character even if they did nothing. Whenever the story goes quiet, a game engine brings one in, first its sign and later its arrival.
+pub const PRESSURES: &str = r#"You read the setup of an interactive story with a <scenario>: a situation already in motion when the story begins. You list what in it moves on its own: the dangers, schemes, deadlines and people closing in that would reach the player character even if they did nothing. Whenever the story goes quiet, a game engine brings one in, first its sign and later its arrival.
 
 The card above is the story's setup and <opening> is how the story begins.
 
@@ -673,18 +688,18 @@ pub const WUPI_HELP: &[(&str, &str, &str)] = &[
     ),
     (
         "Characters and Groups",
-        "solo, group, member, cast, group chat, several characters, add characters, characters in a world, characters in a scenario, feelings, relationship, lover, partner, enemy, nemesis, rival, friend, how they feel about me",
-        "A Character is someone to talk to. Under the image and its Background, pick Solo (one character) or Group (several together). A Group picks its members from Solo characters, and the storyteller writes each member as their own person, talking to and about the others, agreeing and clashing. In a Group's story each reply comes member by member, every part under that member's own portrait and name (anyone else who speaks gets a part under their name too), so each of them answers in turn. Scenarios and Worlds can bring in Solo characters as well, from their Characters field, and their stories are written the same way: each character, and anyone the story names who speaks, under their own portrait and name (someone with no card gets their initial in a pastel of their own), and the world's own narration under the card's picture with its kind's small badge. A character's own Codex comes along into every Group, Scenario or World it's in. Deleting a Solo character takes it out of every Group, Scenario and World it was in. Where each character stands with the player when a story starts is read from the cards and the opening, with nothing to set: a card that says she's your wife starts her loving you, one that calls him your sworn enemy starts him hating you, and someone the cards don't tie to the player starts as a stranger. It holds in every story the character is in, Groups, Scenarios and Worlds too, and from there their feelings change with what happens. To change it, say it in the character's description.",
+        "solo, group, member, cast, group chat, several characters, add characters, characters in a world, characters in a scenario, add to a world, put in a world, move to another world, feelings, relationship, lover, partner, enemy, nemesis, rival, friend, how they feel about me",
+        "A Character is someone to talk to. Under the image and its Background, pick Solo (one character) or Group (several together). A Group picks its members from Solo characters, and the storyteller writes each member as their own person, talking to and about the others, agreeing and clashing. In a Group's story each reply comes member by member, every part under that member's own portrait and name (anyone else who speaks gets a part under their name too), so each of them answers in turn. Scenarios and Worlds can bring in characters as well, Solo or Group, and their stories are written the same way: each character, and anyone the story names who speaks, under their own portrait and name (someone with no card gets their initial in a pastel of their own), and the world's own narration under the card's picture with its kind's small badge. A character can be in one World or Scenario at a time. Set it from either side: the World or Scenario field on the character's card, or the Characters field on the World's or Scenario's; picking another moves them. From then on the character's own new stories take place there too, and what their card says (their home, their places, the people they know) always comes first: the World only fills in around it. A character who already has stories brings up a choice on save: Bring Along carries a story into the World as a new save, going on from the same moment with everything remembered while the first save stays as it was, and Start Anew leaves them where they are. A story left behind can still be brought in later, with the World's button on its save in Saves. A character's own Codex comes along into every Group, Scenario or World it's in. Deleting a character takes it out of every Group, Scenario and World it was in. Where each character stands with the player when a story starts is read from the cards and the opening, with nothing to set: a card that says she's your wife starts her loving you, one that calls him your sworn enemy starts him hating you, and someone the cards don't tie to the player starts as a stranger. It holds in every story the character is in, Groups, Scenarios and Worlds too, and from there their feelings change with what happens. To change it, say it in the character's description.",
     ),
     (
         "Scenarios",
         "scenario, plot, goal, milestone, ending, timeline, quest, deadline",
-        "A Scenario is a situation already in motion, on its own schedule, that the player finds their own way through. Its Goal field is where the story is meant to end up. Its description can also hold sections headed Goal, Milestones, Endings and Timeline (a line starting with the heading and a colon, or the heading on its own line). Those sections are hidden from every storyteller AI and turned into conditions the game checks against the world itself, so nothing rushes the player toward the goal. Milestones complete only from real facts (holding an item, someone dead, being somewhere, someone's trust) and each is a checkpoint for Try Again; the timeline happens whether the player acts or not. The Characters field brings Solo characters into it, each with a stake in how it goes. An ending card and separate fields for Milestones, Endings and Timeline are still to come.",
+        "A Scenario is a situation already in motion, on its own schedule, that the player finds their own way through. Its Goal field is where the story is meant to end up. Its description can also hold sections headed Goal, Milestones, Endings and Timeline (a line starting with the heading and a colon, or the heading on its own line). Those sections are hidden from every storyteller AI and turned into conditions the game checks against the world itself, so nothing rushes the player toward the goal. Milestones complete only from real facts (holding an item, someone dead, being somewhere, someone's trust) and each is a checkpoint for Try Again; the timeline happens whether the player acts or not. The Characters field brings characters into it, each with a stake in how it goes. A character's own story can take place in the Scenario as well (Characters and Groups): its Goal, Milestones, Endings and Timeline work there just the same, and for a story brought along the Timeline counts from the day it arrives. An ending card and separate fields for Milestones, Endings and Timeline are still to come.",
     ),
     (
         "Worlds",
         "world, sandbox, open world, map, place, location, travel, journey, road, town, city, while i am away, offscreen",
-        "A World is a simulation the player explores freely, with their own aims. Places the card or its Codex describe are used as written; everything else is built as the player approaches, one step ahead. Travel is walked over real roads hour by hour through whatever lies between, with encounters on the way and nights camped; there's no skipping past the woods between two cities unless by ship, flight or a teleport to somewhere already visited. The world keeps its own course while the player is away. The Characters field brings Solo characters into the world, people with lives of their own there.",
+        "A World is a simulation the player explores freely, with their own aims. Places the card or its Codex describe are used as written; everything else is built as the player approaches, one step ahead. Travel is walked over real roads hour by hour through whatever lies between, with encounters on the way and nights camped; there's no skipping past the woods between two cities unless by ship, flight or a teleport to somewhere already visited. The world keeps its own course while the player is away. The Characters field brings characters into the world, people with lives of their own there. A character's own story can take place in the World as well (Characters and Groups), with their card's places kept as written and the World around them.",
     ),
     (
         "Introductions",
@@ -773,8 +788,8 @@ pub const WUPI_HELP: &[(&str, &str, &str)] = &[
     ),
     (
         "Saves",
-        "save, saved, load, continue, delete story, old story, my stories",
-        "Saves lists every story with who it's played as and its own time and place; click one to keep playing. Stories save as they're played, with no save button. Deleting a story removes its whole world for good. A story whose card was deleted can't be played anymore, only deleted.",
+        "save, saved, load, continue, delete story, old story, my stories, bring into a world, move a story to a world",
+        "Saves lists every story with who it's played as and its own time and place; click one to keep playing. Stories save as they're played, with no save button. A story whose character has since been put in a World or Scenario has a small button with that kind's icon beside the trash: it makes a new save that goes on there, and this one stays as it is. Deleting a story removes its whole world for good. A story whose card was deleted can't be played anymore, only deleted.",
     ),
     (
         "Settings",
@@ -827,7 +842,7 @@ Refs: cards are card1, card2 and on; Codex codex1; Codex entries entry1; Player 
 App
 - list_cards {kind?}: every card with its ref, kind, and the start of its description.
 - read_card {card}: the whole card.
-- create_card {kind, name, description, introductions, goal?, codex?, cast?, members?}: a new card. goal is where a Scenario is meant to end up, for Scenarios only. cast is solo or group, for Characters. members are Solo character cards: a Group's members, or the Characters in a Scenario or World. What a character is to the player (a lover, a sworn enemy) is read from the description, so say it there.
+- create_card {kind, name, description, introductions, goal?, codex?, cast?, members?}: a new card. goal is where a Scenario is meant to end up, for Scenarios only. cast is solo or group, for Characters. members are character cards: a Group's members (Solo ones only), or the Characters in a Scenario or World (Solo or Group). A character is in one Scenario or World at a time, so adding them to another moves them, and their own new stories take place there. What a character is to the player (a lover, a sworn enemy) is read from the description, so say it there.
 - update_card {card, name?, description?, introductions?, add_introduction?, goal?, attach_codex?, detach_codex?, cast?, members?}: changes only what's given. introductions and members replace them all.
 - delete_card {card}
 - list_codex {}: every Codex with its entry count and the cards it's attached to.

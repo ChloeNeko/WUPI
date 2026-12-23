@@ -350,7 +350,7 @@ pub fn for_story(s: &StoryIn) -> Vec<Vec<String>> {
 
 fn for_names(learned: &[String], s: &StoryIn) -> Vec<Vec<String>> {
     let mut names: HashSet<String> = HashSet::new();
-    for n in std::iter::once(&s.card.name).chain(std::iter::once(&s.player.name)).chain(s.members.iter().map(|m| &m.name)) {
+    for n in s.names() {
         names.extend(words(n));
     }
     learned.iter().map(|p| words(p)).filter(|ws| ws.len() >= 2 && !ws.iter().any(|w| names.contains(w))).collect()

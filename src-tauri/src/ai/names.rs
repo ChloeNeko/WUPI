@@ -16,7 +16,7 @@ use crate::world::build::OVERUSED;
 /// The overused names this story hasn't used itself, lowercase.
 pub fn banned_for(s: &StoryIn) -> Vec<String> {
     let mut seen = String::new();
-    for t in [&s.card.name, &s.card.description, &s.player.name, &s.player.description] {
+    for t in s.cards().flat_map(|c| [&c.name, &c.description]).chain([&s.player.name, &s.player.description]) {
         seen.push_str(t);
         seen.push(' ');
     }

@@ -543,6 +543,50 @@ async fn the_opening_place_is_built_while_the_introduction_is_read() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A Character's story brought into a World or Scenario: a new save that goes on from where the
+/// first one stands, with the setting around it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_story_goes_on_in_the_setting_it_is_brought_into() {
+    let fake = Fake::new(model);
+    let (ai, dir) = start("setting", &fake);
+    let mut s = opened("alone", SQUARE);
+    s.card = serde_json::from_value(json!({ "kind": "character", "name": "Mira", "description": "Mira keeps the Lantern House in Fernhollow." })).unwrap();
+    s.history.push(message("p1", "player", "I look at the boy."));
+    let turn = ai.resolve_turn(&s).await.unwrap().unwrap();
+    let kept = story::Note { text: format!("{} The boy waves.", turn.note), ..Default::default() };
+    let key = story::note_key(&s.history[1]);
+    lock(&ai.stories).get("alone").notes.insert(key.clone(), kept.clone());
+    lock(&ai.stories).save("alone");
+    s.history.push(message("n1", "narrator", "The boy waves back."));
+    ai.sync_world(&s).unwrap();
+
+    ai.copy_story("alone", "brought", true).unwrap();
+    let mut t = s.clone();
+    t.chat_id = "brought".into();
+    t.setting = Some(serde_json::from_value(json!({ "kind": "scenario", "name": "The Flood", "description": "The dam above Westport is failing.\n\n# Goal\nFind the saboteur." })).unwrap());
+    t.history.push(message("p2", "player", "I ask him about the dam."));
+    assert_eq!(lock(&ai.stories).get("brought").notes[&key].text, kept.text, "the storyteller's notes came along");
+    let starts = fake.wrote(START).len();
+    ai.sync_world(&t).unwrap();
+    ai.compile_scenario(&t).await.unwrap();
+    ai.resolve_turn(&t).await.unwrap().unwrap();
+    assert_eq!(stands_at(&ai, "brought"), stands_at(&ai, "alone"), "where they stood is where they stand");
+    assert_eq!(fake.wrote(START).len(), starts, "nothing already made is made again");
+    assert!(fake.wrote("<scenario>").iter().any(|p| p.contains("Find the saboteur")), "the Scenario's goal was read");
+    let prompt = ai.narrator_prompt(&t, Open::None, None, &Query::default()).await;
+    assert!(prompt.contains("Lantern House") && prompt.contains("The dam above Westport") && prompt.contains("The boy waves back."));
+    assert!(!prompt.contains("saboteur"));
+    // The first save never hears of any of it.
+    assert!(lock(&ai.world("alone").unwrap()).meta("scenario").unwrap().is_none());
+    assert!(!ai.narrator_prompt(&s, Open::None, None, &Query::default()).await.contains("dam"));
+
+    // A chat log never opened has nothing to copy, and starts its world when it's played.
+    ai.copy_story("log", "log-brought", false).unwrap();
+    assert!(!ai.paths.world_db("log").exists() && !ai.paths.world_db("log-brought").exists());
+    drop(ai);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_half_built_opening_is_finished_for_the_turn_or_dropped() {
     let fake = Fake::new(|p| {

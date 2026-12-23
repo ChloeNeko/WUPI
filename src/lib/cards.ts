@@ -41,7 +41,8 @@ export interface Card {
   codex: string[];
   /** Characters only. */
   cast?: CharacterCast;
-  /** Ids of solo characters: a Group's members, or the Characters in a Scenario or World. */
+  /** Ids of characters: a Group's members (Solo ones only), or the Characters in a Scenario or
+   *  World, Solo or Group. This is also what sets a character in a World: see settingOf. */
   members?: string[];
   /** Scenarios only: where the story is meant to end up, in the author's own words. Hidden from
       every storyteller AI; the Scenarist reads it with the Milestones, Endings and Timeline. */
@@ -140,11 +141,81 @@ export function hasCast(card: Card): boolean {
   return card.kind === "character" ? card.cast === "group" : true;
 }
 
-/** The solo characters a card brings into its stories, in the order they were picked. A solo
- *  character brings none: a Group it used to be keeps no members. */
-export function castOf(card: Card, cards: Card[]): Card[] {
+/** The character cards a card brings into its stories, in the order they were picked, each once.
+ *  A Group in a Scenario or World comes with its own members after it. A solo character brings
+ *  none: a Group it used to be keeps no members. */
+export function membersOf(card: Card, cards: Card[]): Card[] {
   if (!hasCast(card)) return [];
-  return (card.members ?? [])
-    .map((id) => cards.find((c) => c.id === id))
-    .filter((c): c is Card => !!c && c.kind === "character" && c.cast !== "group" && c.id !== card.id);
+  const found = (card.members ?? []).flatMap((id) => {
+    const c = cards.find((x) => x.id === id);
+    if (!c || c.kind !== "character" || c.id === card.id) return [];
+    if (c.cast !== "group") return [c];
+    // A Group's members are solo characters, so this never goes deeper than one step.
+    return card.kind === "character" ? [] : [c, ...membersOf(c, cards)];
+  });
+  return [...new Set(found)];
+}
+
+/** The people among them: the solo characters, each with a face and a voice of their own. */
+export function castOf(card: Card, cards: Card[]): Card[] {
+  return membersOf(card, cards).filter((c) => c.cast !== "group");
+}
+
+/* A character's World or Scenario. A World's Characters and a character's World are one link,
+   kept in the World's members, so it reads the same from either card. A character is in one
+   World or Scenario at a time: putting them in another moves them. */
+
+/** Whether characters can be put in this card: a World or Scenario, but not Quick Play's own. */
+export const isSetting = (c: Card) => c.kind !== "character" && !c.quick;
+
+/** Every World and Scenario this character is in. Cards from before a character had only one can
+ *  show several, until one is picked. */
+export function settingsOf(card: Card, cards: Card[]): Card[] {
+  return card.kind === "character" ? cards.filter((c) => isSetting(c) && !!c.members?.includes(card.id)) : [];
+}
+
+/** The World or Scenario this character's new stories are set in. */
+export function settingOf(card: Card, cards: Card[]): Card | null {
+  const all = settingsOf(card, cards);
+  return all.length === 1 ? all[0] : null;
+}
+
+/** The cards with this character in that World or Scenario and no other, or in none (null). */
+export function withSetting(cards: Card[], characterId: string, settingId: string | null): Card[] {
+  return cards.map((c) => {
+    if (!isSetting(c)) return c;
+    const members = c.members ?? [];
+    const has = members.includes(characterId);
+    if (has === (c.id === settingId)) return c;
+    return { ...c, members: has ? members.filter((m) => m !== characterId) : [...members, characterId] };
+  });
+}
+
+/** The cards once `card` is saved. Characters just put in it leave the World or Scenario they
+ *  were in; the ones it already had stay wherever else they are. */
+export function withCard(cards: Card[], card: Card): Card[] {
+  const i = cards.findIndex((c) => c.id === card.id);
+  const had = i < 0 ? [] : (cards[i].members ?? []);
+  const next = i < 0 ? [card, ...cards] : cards.map((c, j) => (j === i ? card : c));
+  if (!isSetting(card)) return next;
+  const added = (card.members ?? []).filter((m) => !had.includes(m));
+  return added.reduce((list, id) => list.map((c) => (c.id !== card.id && isSetting(c) && c.members?.includes(id) ? { ...c, members: c.members.filter((m) => m !== id) } : c)), next);
+}
+
+/**
+ * The Codex entries a story reads. `own` are the Codex on its characters' cards, `player` the
+ * Player Card's, `around` the World's or Scenario's. What a character's own Codex says is never
+ * replaced: a keyword of theirs is theirs, and the World's entry only answers to its other ones.
+ */
+export function storyLore(codex: Codex[], own: string[], player: string[], around: string[]): CodexEntry[] {
+  const entries = (ids: string[], but: string[] = []) => codex.filter((x) => ids.includes(x.id) && !but.includes(x.id)).flatMap((x) => x.entries);
+  const key = (k: string) => k.trim().toLowerCase();
+  const theirs = entries(own);
+  const taken = new Set(theirs.flatMap((e) => e.keywords.map(key)));
+  const wider = entries(around, [...own, ...player]).flatMap((e) => {
+    const keywords = e.keywords.filter((k) => !taken.has(key(k)));
+    if (keywords.length === e.keywords.length) return [e];
+    return keywords.length ? [{ ...e, keywords }] : [];
+  });
+  return [...theirs, ...entries(player, own), ...wider];
 }

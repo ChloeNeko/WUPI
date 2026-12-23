@@ -26,6 +26,17 @@ impl World {
         self.db.execute("VACUUM INTO ?1", params![to.to_string_lossy()]).map(|_| ()).map_err(err)
     }
 
+    /// Readies a forked world for the same story carrying on inside a World or Scenario. Nothing
+    /// in it changes: every place, person and memory made so far stays. A Scenario's days count
+    /// from today, or a story already weeks old would arrive past all its deadlines.
+    pub fn enter_setting(&mut self, scenario: bool) -> Result<()> {
+        self.set_turn("", "")?;
+        if scenario {
+            self.set_meta("scenario_day0", &(super::clock::day(self.now()?) - 1).to_string())?;
+        }
+        Ok(())
+    }
+
     /// Turns a forked world into the start of a new life: the old hero becomes history, time
     /// moves on, and a new player exists. Returns the new player's entity id. Not undoable: it's
     /// the new story's starting point.
@@ -165,6 +176,45 @@ mod tests {
         assert_eq!(new.recall("dragon Grimhold", None, 3, &Default::default()).unwrap().len(), 1);
         drop(old);
         drop(new);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_story_brought_into_a_setting_keeps_everything_it_had() {
+        let dir = std::env::temp_dir().join(format!("wupi-setting-{}", std::process::id()));
+        let mut old = World::open(&dir.join("old.db")).unwrap();
+        let home = old.add_location(None, "settlement", "Fernhollow", 0, "authored").unwrap();
+        let hero = old.add_entity("player", "Rook", Some(home), 1).unwrap();
+        let mira = old.add_entity("npc", "Mira", Some(home), 1).unwrap();
+        old.set_turn("m1", "").unwrap();
+        old.advance(9 * DAY).unwrap();
+        old.db.execute("INSERT INTO items (name, owner_id) VALUES ('silver locket', ?1)", params![mira]).unwrap();
+        old.set_turn("", "").unwrap();
+        old.remember("m1", "turn", "Mira showed Rook the locket.", 1, None, None).unwrap();
+        let day = super::super::clock::day(old.now().unwrap());
+
+        for (file, scenario) in [("world.db", false), ("scenario.db", true)] {
+            old.fork(&dir.join(file)).unwrap();
+            let mut new = World::open(&dir.join(file)).unwrap();
+            new.enter_setting(scenario).unwrap();
+            assert_eq!(new.now().unwrap(), old.now().unwrap());
+            assert_eq!(new.player().unwrap(), Some(hero));
+            assert_eq!(new.entity_location(hero).unwrap(), Some(home));
+            assert_eq!(new.location_name(home).unwrap(), "Fernhollow");
+            assert_eq!(new.recall("locket", None, 3, &Default::default()).unwrap().len(), 1);
+            // Its turns are still this story's turns: deleting one takes it back here too.
+            assert_eq!(new.logged_turns().unwrap(), ["m1"]);
+            let day0: i64 = new.meta("scenario_day0").unwrap().map_or(0, |d| d.parse().unwrap());
+            assert_eq!(day0, if scenario { day - 1 } else { 0 });
+            new.undo(&["m1".into()]).unwrap();
+            let left: i64 = new.db.query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0)).unwrap();
+            assert_eq!(left, 0);
+        }
+        // The first save is untouched by any of it.
+        let kept: i64 = old.db.query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, 1);
+        assert_eq!(old.meta("scenario_day0").unwrap(), None);
+        drop(old);
         let _ = std::fs::remove_dir_all(dir);
     }
 

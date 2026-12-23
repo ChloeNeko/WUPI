@@ -1,15 +1,16 @@
 import { Archive, FileQuestion, Trash2, UserRound } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ArtCard } from "@/components/cards/ArtCard";
-import { playedAs, StoryMeta, useGlances } from "@/components/cards/StoryMeta";
+import { BringStories } from "@/components/cards/BringStories";
+import { playedAs, SetIn, StoryMeta, useGlances } from "@/components/cards/StoryMeta";
 import { usePrefs } from "@/lib/prefs";
 import { Button } from "@/components/common/Button";
 import { EmptyState, Page, PageHeader } from "@/components/common/Page";
 import { Segmented } from "@/components/common/Segmented";
 import { ImportButton } from "@/components/common/ImportButton";
-import { CARD_KINDS, KIND_BY_ID, type Card, type CardKind } from "@/lib/cards";
+import { CARD_KINDS, KIND_BY_ID, settingOf, type Card, type CardKind } from "@/lib/cards";
 import { importChat } from "@/lib/importers";
-import { useChats } from "@/lib/chats";
+import { storiesToBring, useChats, type Chat } from "@/lib/chats";
 import { useLibrary } from "@/lib/library";
 import { NAV_BY_ID } from "@/lib/nav";
 import { chatsWithCards, orphanedChats } from "@/lib/recent";
@@ -49,6 +50,8 @@ export function SavesPage({ onPlay }: { onPlay: (chatId: string) => void }) {
   // Stories whose card was deleted: they can't be played anymore, but they still take up space.
   const orphans = orphanedChats(chats, allCards);
   const [ask, setAsk] = useState<string | null>(null);
+  // A story on its way into the World or Scenario its character is in now.
+  const [bringing, setBringing] = useState<{ setting: Card; stories: Chat[] } | null>(null);
   const { prefs } = usePrefs();
   // Several saves of one card look the same by their art: who each is played as, and when and
   // where it stands in its own world, tells them apart.
@@ -62,6 +65,7 @@ export function SavesPage({ onPlay }: { onPlay: (chatId: string) => void }) {
 
   return (
     <Page>
+      {bringing && <BringStories {...bringing} leave="Not Now" onClose={() => setBringing(null)} onPlay={onPlay} />}
       <PageHeader
         title={nav.label}
         icon={nav.icon}
@@ -104,6 +108,9 @@ export function SavesPage({ onPlay }: { onPlay: (chatId: string) => void }) {
             <div className="grid grid-cols-4 gap-5 2xl:grid-cols-5">
               {saves.map(({ chat, card }) => {
                 const k = KIND_BY_ID[card.kind];
+                const home = settingOf(card, cards);
+                const fits = home && storiesToBring([chat], card.id, home.id).length > 0 ? home : null;
+                const HomeIcon = fits && KIND_BY_ID[fits.kind].icon;
                 return (
                   <ArtCard
                     key={chat.id}
@@ -118,12 +125,21 @@ export function SavesPage({ onPlay }: { onPlay: (chatId: string) => void }) {
                           <UserRound className="size-3.5 shrink-0" strokeWidth={2.2} aria-hidden />
                           <span className="truncate">{playedAs(chat, players, prefs.callName)}</span>
                         </span>
+                        <SetIn setting={allCards.find((c) => c.id === chat.setting)} />
                         <StoryMeta at={at[chat.id]} className="flex-wrap" />
                       </>
                     }
                     onClick={() => onPlay(chat.id)}
                     action={
-                      <DeleteSave asking={ask === chat.id} onAsk={() => setAsk(chat.id)} onDelete={() => deleteChat(chat.id)} />
+                      <div className="flex gap-2">
+                        {/* A story from before its character was put in a World can still go on there. */}
+                        {fits && HomeIcon && (
+                          <Button variant="glass" size="icon" aria-label={`Bring Into ${fits.name.trim() || "Untitled"}`} onClick={() => setBringing({ setting: fits, stories: [chat] })}>
+                            <HomeIcon />
+                          </Button>
+                        )}
+                        <DeleteSave asking={ask === chat.id} onAsk={() => setAsk(chat.id)} onDelete={() => deleteChat(chat.id)} />
+                      </div>
                     }
                   />
                 );

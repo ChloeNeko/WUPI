@@ -1032,6 +1032,19 @@ impl Ai {
         Ok(w)
     }
 
+    fn copy_story(&self, from: &str, to: &str, scenario: bool) -> Result<(), String> {
+        // A story never opened (a chat log from another app) has no world yet. It gets one, in
+        // the setting, when it's played.
+        if self.paths.world_db(from).exists() {
+            let old = self.world(from)?;
+            lock(&old).fork(&self.paths.world_db(to))?;
+            let new = self.world(to)?;
+            lock(&new).enter_setting(scenario)?;
+        }
+        lock(&self.stories).copy(from, to);
+        Ok(())
+    }
+
     fn fate(&self, chat: &str) -> Result<Fate, String> {
         let world = self.world(chat)?;
         let w = lock(&world);
@@ -2514,7 +2527,7 @@ impl Ai {
         } else {
             let mut w = lock(&world);
             w.set_turn(&last.id, "")?;
-            let hidden = crate::world::scenario::split(&s.card.description).1;
+            let hidden = s.scenario_sections();
             let r = w.ending_note(hidden.as_deref());
             w.set_turn("", "")?;
             r?
@@ -2524,7 +2537,7 @@ impl Ai {
         // count either way. Without the Referee no outcome is ever written, so nothing can tell a
         // quiet turn from a busy one. A turn the player decided isn't stalling.
         let mut event_note = event_note;
-        if sys.scenario && sys.referee && s.card.kind == "scenario" && !intent.ooc {
+        if sys.scenario && sys.referee && s.is_scenario() && !intent.ooc {
             let arrived = scene_note.as_deref().is_some_and(|n| n.starts_with("<scene"));
             let quiet = !directed && resolution.lines.is_empty() && !arrived && event_note.is_none() && people_note.is_none() && threads_note.is_none() && ending_note.is_none();
             let mut w = lock(&world);
@@ -2951,7 +2964,7 @@ impl Ai {
     /// them into conditions Rust checks, once per version of the card. Story setup, not
     /// journaled: the scenario belongs to the card, not to a turn.
     async fn compile_scenario(&self, s: &StoryIn) -> Result<(), String> {
-        let Some(sections) = crate::world::scenario::split(&s.card.description).1 else { return Ok(()) };
+        let Some(sections) = s.scenario_sections() else { return Ok(()) };
         let world = self.world(&s.chat_id)?;
         if !lock(&world).scenario_stale(&sections)? {
             return Ok(());
@@ -2983,7 +2996,8 @@ impl Ai {
 
     async fn find_pressures_now(&self, s: &StoryIn) -> Result<(), String> {
         let Some(opening) = s.history.first().filter(|m| m.role == "narrator" && !m.text.trim().is_empty()) else { return Ok(()) };
-        let source = format!("{}\n{}\n{}", s.card.name, crate::world::scenario::split(&s.card.description).0, opening.text);
+        let cards: String = s.cards().map(|c| format!("{}\n{}\n", c.name, crate::world::scenario::split(&c.description).0)).collect();
+        let source = cards + &opening.text;
         let world = self.world(&s.chat_id)?;
         if !lock(&world).pressures_stale(&source)? {
             return Ok(());
@@ -3902,6 +3916,22 @@ pub async fn ai_new_life(ai: State<'_, AiState>, story: StoryIn, new_chat_id: St
     Ok(NewLifeOut { elapsed, minutes })
 }
 
+/// A Character's story brought into a World or Scenario: everything kept for it (its world, its
+/// memories, the storyteller's notes) is copied to a new save, which carries on in the setting.
+/// The first save stays as it was.
+#[tauri::command]
+pub async fn ai_bring_story(ai: State<'_, AiState>, chat_id: String, new_chat_id: String, scenario: bool) -> Result<(), String> {
+    let ai = ai.get()?;
+    // Not in the middle of a turn, or of the work after one.
+    let _slot = ai.slot0.lock().await;
+    let copied = ai.copy_story(&chat_id, &new_chat_id, scenario);
+    if copied.is_err() {
+        lock(&ai.worlds).remove(&new_chat_id);
+        let _ = fs::remove_dir_all(ai.paths.story_dir(&new_chat_id));
+    }
+    copied
+}
+
 /// The minutes between two lives, a thousand years at most, and the same span in words: what the
 /// player reads is what the world's clock moves.
 fn time_passed(amount: i64, unit: &str) -> (i64, String) {
@@ -4137,7 +4167,7 @@ async fn prewarm_story(ai: Arc<Ai>, story: StoryIn) -> Result<Fate, String> {
         tauri::async_runtime::spawn(ai.clone().develop(story.clone(), seq));
     }
     // A Scenario's card is read once for what it sets in motion, pressed in when the story stalls.
-    if world_on && sys.scenario && story.card.kind == "scenario" {
+    if world_on && sys.scenario && story.is_scenario() {
         tauri::async_runtime::spawn(ai.clone().find_pressures(story.clone()));
     }
     // Memory and Codex indexing run on the CPU embedder, off the narrator's path.

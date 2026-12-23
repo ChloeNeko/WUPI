@@ -47,7 +47,7 @@ import { SendIcon } from "@/components/chat/SendIcon";
 import { MenuItem, PopMenu } from "@/components/common/Menu";
 import { PredictBar, SpellLayer } from "@/components/common/Spell";
 import { RETRY_TURN } from "@/components/shell/ApiNotice";
-import { castOf, KIND_BY_ID, PLAYER_META, playerLabel, type Card, type PlayerCard } from "@/lib/cards";
+import { castOf, KIND_BY_ID, membersOf, PLAYER_META, playerLabel, storyLore, type Card, type PlayerCard } from "@/lib/cards";
 import { NARRATION_CUE, partsOf, sameName, tintOf } from "@/lib/speakers";
 import { MAX_KEPT_NUDGES, messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/chats";
 import { fillNames, smartQuotes, snapToWords, toParagraphs, withoutUnwritten, type Mark } from "@/lib/chatText";
@@ -317,14 +317,19 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     [card, castCards],
   );
 
-  // The story's Codex: the card's, its characters' own, and the Player Card's, each once.
+  // Everyone's cards as the storyteller reads them: a Group in a World is there beside its members.
+  const memberCards = useMemo(() => membersOf(card, cards), [card, cards]);
+  // The World or Scenario this character's story is set in.
+  const settingId = initial.setting;
+  const setting = useMemo(() => (card.kind === "character" && settingId ? (cards.find((c) => c.id === settingId && c.kind !== "character") ?? null) : null), [card.kind, cards, settingId]);
+
+  // The story's Codex: its characters' own, the Player Card's, and the World's around them.
   const playerCodex = (player.codex ?? []).join("\n");
-  const codexIds = useMemo(() => {
-    const ids = new Set(card.codex);
-    for (const c of castCards) for (const k of c.codex) ids.add(k);
-    for (const k of playerCodex.split("\n")) if (k) ids.add(k);
-    return ids;
-  }, [card.codex, castCards, playerCodex]);
+  const lore = useMemo(() => {
+    const own = [card, ...memberCards].filter((c) => c.kind === "character").flatMap((c) => c.codex);
+    const around = card.kind === "character" ? (setting?.codex ?? []) : card.codex;
+    return storyLore(codex, own, playerCodex.split("\n"), around);
+  }, [card, memberCards, setting, playerCodex, codex]);
 
   const [chat, setChat] = useState<Chat>(initial);
   const [pending, setPending] = useState<Pending>(null);
@@ -535,9 +540,10 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       legacy,
       chatId,
       card,
-      members: castCards.map((c) => ({ name: c.name, description: c.description })),
+      setting,
+      members: memberCards.map((c) => ({ name: c.name, description: c.description })),
       player: { name: player.name, description: player.description },
-      codex: codex.filter((x) => codexIds.has(x.id)).flatMap((x) => x.entries),
+      codex: lore,
       profile: { pronouns, perspective, length },
       systems,
       history: history
@@ -549,7 +555,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       // Read as the story stands when it's sent, without remaking every job that holds ctxFor.
       kept: latest.current.kept ?? [],
     }),
-    [chatId, legacy, card, castCards, codex, codexIds, player.name, player.description, pronouns, perspective, length, systems],
+    [chatId, legacy, card, setting, memberCards, lore, player.name, player.description, pronouns, perspective, length, systems],
   );
 
   /* Whenever the story changes without the narrator writing, the backend brings the world in line
@@ -1246,6 +1252,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
         id: newId,
         cardId: card.id,
         playerId: p?.id ?? null,
+        setting: chat.setting,
         messages: [],
         legacy: { fromChat: chatId, previousName: player.name, epilogue: epilogueText, elapsed },
         createdAt: now,
@@ -1688,7 +1695,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
 
   return (
     <div className="chat-root" style={{ "--c": kind.color, "--chat-scale": TEXT_SCALE[prefs.textSize] ?? 1 } as CSSProperties}>
-      <SceneMenu value={chat.background} cardImage={card.background ?? null} color={kind.color} onChange={setBackground} />
+      <SceneMenu value={chat.background} cardImage={card.background ?? setting?.background ?? null} color={kind.color} onChange={setBackground} />
       {/* Quick Play, once its card is written: keep the story as a card of its own. */}
       {quick && !designing && (
         <div className="chat-scene chat-keep" style={{ "--c": kind.color } as CSSProperties}>

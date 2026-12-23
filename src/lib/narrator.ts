@@ -14,7 +14,9 @@ import type { Profile, Systems } from "@/lib/prefs";
 export interface NarratorContext {
   chatId: string;
   card: Card;
-  /** Group characters: the solo characters in the group. */
+  /** The World or Scenario a Character's story is set in. The card's own word comes first. */
+  setting?: Card | null;
+  /** The characters the card brings: a Group's members, or a Scenario's or World's Characters. */
   members: { name: string; description: string }[];
   player: { name: string; description: string };
   /** Entries from every Codex attached to the card. */
@@ -174,6 +176,7 @@ function story(ctx: NarratorContext) {
   return {
     chatId: ctx.chatId,
     card: { kind: ctx.card.kind, name: ctx.card.name, description: fill(withGoal(ctx.card)), cast: ctx.card.cast ?? null },
+    setting: ctx.setting ? { kind: ctx.setting.kind, name: ctx.setting.name, description: fill(withGoal(ctx.setting), ctx.setting.name.trim()) } : null,
     members: ctx.members.map((m) => ({ name: m.name, description: fill(m.description, m.name.trim()) })),
     player: { name: ctx.player.name, description: fill(ctx.player.description, ctx.player.name) },
     codex: ctx.codex.map((e) => ({ id: e.id, keywords: e.keywords, description: fill(e.description) })),
@@ -287,6 +290,12 @@ export function opening(ctx: NarratorContext, signal?: AbortSignal): AsyncGenera
  */
 export async function newLife(ctx: NarratorContext, newChatId: string, playerName: string): Promise<{ elapsed: string; minutes: number }> {
   return invoke("ai_new_life", { story: story(ctx), newChatId, playerName });
+}
+
+/** Copies everything kept for a story (its world, memories and notes) to a new save that goes on
+ *  in a World or Scenario. The first save stays as it was. */
+export async function bringStory(chatId: string, newChatId: string, scenario: boolean): Promise<void> {
+  if (isTauri()) await invoke("ai_bring_story", { chatId, newChatId, scenario });
 }
 
 /** Tries a job up to three times before giving up with the last error. Aborts aren't retried. */

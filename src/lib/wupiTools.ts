@@ -1,5 +1,5 @@
 import { appHelp, worldTool, type Call, type Refs, type UndoStep } from "@/lib/assistant";
-import { blankCard, blankCodex, blankEntry, blankPlayer, hasCast, KIND_BY_ID, type Card, type CardKind, type Codex, type CodexEntry, type PlayerCard } from "@/lib/cards";
+import { blankCard, blankCodex, blankEntry, blankPlayer, hasCast, KIND_BY_ID, settingOf, settingsOf, withCard, type Card, type CardKind, type Codex, type CodexEntry, type PlayerCard } from "@/lib/cards";
 import { messageText, newChat, type Chat } from "@/lib/chats";
 import type { CardsIntent } from "@/pages/CardsPage";
 import type { PageId } from "@/lib/nav";
@@ -80,7 +80,7 @@ export function currentRefs(env: ToolEnv, book: RefBook): Refs {
   const cards = byAge(env.cards);
   return {
     cards: cards.map((c) => book.ref("card", c.id)),
-    solo: cards.filter((c) => c.kind === "character" && c.cast !== "group").map((c) => book.ref("card", c.id)),
+    characters: cards.filter((c) => c.kind === "character").map((c) => book.ref("card", c.id)),
     codex: byAge(env.codex).map((x) => book.ref("codex", x.id)),
     entries: byAge(env.codex).flatMap((x) => x.entries.map((e) => book.ref("entry", e.id))),
     players: byAge(env.players).map((p) => book.ref("player", p.id)),
@@ -143,12 +143,26 @@ export class ToolRunner {
     const id = this.book.id(ref);
     return env.chats.find((c) => c.id === id) ?? no(`there's no story ${String(ref)}`);
   }
-  private cardRefs(env: ToolEnv, refs: string[] | undefined, solo = false): string[] {
-    return (refs ?? []).map((r) => {
+  private cardRefs(env: ToolEnv, refs: string[] | undefined): string[] {
+    return (refs ?? []).map((r) => this.card(env, r).id);
+  }
+  /** Who `into` brings: Solo characters in a Group, any character in a Scenario or World. */
+  private memberRefs(env: ToolEnv, into: Card, refs: string[] | undefined): string[] {
+    const ids = (refs ?? []).map((r) => {
       const c = this.card(env, r);
-      if (solo && (c.kind !== "character" || c.cast === "group")) no(`${named(c.name)} isn't a Solo character`);
+      if (c.kind !== "character") no(`${named(c.name)} isn't a character`);
+      if (into.kind === "character" && c.cast === "group") no(`${named(c.name)} isn't a Solo character`);
       return c.id;
     });
+    return [...new Set(ids)].filter((id) => id !== into.id);
+  }
+  /** Saves a card, with how to take it back, its Characters' moves out of other Worlds included. */
+  private keepCard(env: ToolEnv, c: Card, before: Card | null, undo: UndoStep[]): void {
+    const next = withCard(env.cards, c);
+    for (const old of env.cards) if (old.id !== c.id && !next.includes(old)) undo.push({ kind: "card", id: old.id, before: old });
+    undo.push({ kind: "card", id: c.id, before });
+    env.saveCard(c);
+    env.cards = next;
   }
   private codexRefs(env: ToolEnv, refs: string[] | undefined): string[] {
     return (refs ?? []).map((r) => this.codexOf(env, r).id);
@@ -163,6 +177,7 @@ export class ToolRunner {
       ...(hasCast(c)
         ? { members: (c.members ?? []).map((m) => env.cards.find((x) => x.id === m)).filter(Boolean).map((m) => ({ card: this.book.ref("card", m!.id), name: m!.name })) }
         : {}),
+      ...(c.kind === "character" ? { in: settingsOf(c, env.cards).map((s) => ({ card: this.book.ref("card", s.id), kind: s.kind, name: s.name })) } : {}),
 
       description: c.description,
       ...(c.kind === "scenario" ? { goal: c.goal ?? "" } : {}),
@@ -234,17 +249,15 @@ export class ToolRunner {
         }
         if (kind === "character") {
           c.cast = str(a, "cast") === "group" ? "group" : "solo";
-          c.members = c.cast === "group" ? this.cardRefs(env, strs(a, "members"), true) : [];
+          c.members = c.cast === "group" ? this.memberRefs(env, c, strs(a, "members")) : [];
         } else {
           if (a.cast) no("only Characters have a cast");
           // A Scenario's or World's Characters.
-          c.members = this.cardRefs(env, strs(a, "members"), true);
+          c.members = this.memberRefs(env, c, strs(a, "members"));
         }
         if (!c.introductions.length) c.introductions = [""];
-        env.saveCard(c);
-        env.cards = [c, ...env.cards];
+        this.keepCard(env, c, null, undo);
         this.read.add(c.id);
-        undo.push({ kind: "card", id: c.id, before: null });
         say(`Made ${named(c.name)}`);
         return { card: this.book.ref("card", c.id) };
       }
@@ -300,14 +313,12 @@ export class ToolRunner {
         const members = strs(a, "members");
         if (members) {
           if (!hasCast(c)) no("a Solo character has no members: only a Group, a Scenario or a World does");
-          c.members = this.cardRefs(env, members, true).filter((m) => m !== c.id);
+          c.members = this.memberRefs(env, c, members);
           changed.push("members");
         }
 
         if (!changed.length) no("nothing to change: give at least one field");
-        env.saveCard(c);
-        env.cards = env.cards.map((x) => (x.id === c.id ? c : x));
-        undo.push({ kind: "card", id: c.id, before });
+        this.keepCard(env, c, before, undo);
         say(`Edited ${named(c.name)}`);
         return { card: this.book.ref("card", c.id), changed: [...new Set(changed)] };
       }
@@ -335,7 +346,7 @@ export class ToolRunner {
       case "play_card": {
         const c = this.card(env, a.card);
         const pc = a.player ? this.player(env, a.player) : null;
-        const chat = newChat(c, pc, env.prefs.callName);
+        const chat = newChat(c, pc, env.prefs.callName, settingOf(c, env.cards));
         env.saveChat(chat);
         env.chats = [chat, ...env.chats];
         env.play(chat.id);

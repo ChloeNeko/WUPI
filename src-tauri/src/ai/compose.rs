@@ -79,12 +79,21 @@ pub struct LegacyIn {
     pub elapsed: String,
 }
 
+/// Only a World or Scenario can be a setting.
+fn setting_in<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<CardIn>, D::Error> {
+    Ok(Option::<CardIn>::deserialize(d)?.filter(|c| matches!(c.kind.as_str(), "world" | "scenario")))
+}
+
 /// Everything a job needs about the story, sent by the play screen.
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct StoryIn {
     pub chat_id: String,
     pub card: CardIn,
+    /// The World or Scenario a Character card's story is set in, when it has one. The card stays
+    /// the story's own: this only fills in what the card leaves open (prompt::CARD_FIRST).
+    #[serde(default, deserialize_with = "setting_in")]
+    pub setting: Option<CardIn>,
     #[serde(default)]
     pub members: Vec<PersonIn>,
     #[serde(deserialize_with = "super::privacy::player")]
@@ -225,9 +234,41 @@ pub fn style_block(s: &StoryIn) -> String {
     format!("<style>\n{}\n</style>\n", lines.join("\n"))
 }
 
-/// The card, any group members, and the player character, as tagged blocks.
+impl StoryIn {
+    /// The story's own card, then the World or Scenario it's set in: the order every reader takes
+    /// them in, so the card's word comes first.
+    pub fn cards(&self) -> impl Iterator<Item = &CardIn> {
+        std::iter::once(&self.card).chain(&self.setting)
+    }
+
+    /// The name of everyone and everything the cards name: the card, its setting, its members and
+    /// the player.
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        self.cards().map(|c| &c.name).chain(std::iter::once(&self.player.name)).chain(self.members.iter().map(|m| &m.name))
+    }
+
+    /// Whether a Scenario drives this story: its own card, or the one it's set in.
+    pub fn is_scenario(&self) -> bool {
+        self.cards().any(|c| c.kind == "scenario")
+    }
+
+    /// The hidden sections (Goal, Milestones, Endings, Timeline) of the card and its setting, the
+    /// card's first.
+    pub fn scenario_sections(&self) -> Option<String> {
+        let all: Vec<String> = self.cards().filter_map(|c| crate::world::scenario::split(&c.description).1).collect();
+        (!all.is_empty()).then(|| all.join("\n\n"))
+    }
+
+    /// Whether a character's card and a World or Scenario both describe this story, so whichever
+    /// job reads them has to know the character's card comes first.
+    fn card_meets_world(&self) -> bool {
+        self.setting.is_some() || (self.card.kind != "character" && !self.members.is_empty())
+    }
+}
+
+/// The card, any group members, its setting, and the player character, as tagged blocks.
 pub fn world_block(s: &StoryIn, max_desc: usize) -> String {
-    card_block(s,max_desc,false)
+    card_block(s, max_desc, max_desc, false)
 }
 
 /// Characters of description the storyteller's prompt holds in all: four cards at their fullest.
@@ -251,7 +292,8 @@ pub(crate) fn fair_share(lens: &[usize], most: usize, total: usize) -> usize {
     most
 }
 
-fn card_block(s: &StoryIn, max_desc: usize, for_narration:bool) -> String {
+/// `card_max` is the most of the story's own card kept, `max_desc` of everything else.
+fn card_block(s: &StoryIn, card_max: usize, max_desc: usize, for_narration: bool) -> String {
     let cut = |t: &str, max_desc: usize| -> String {
         let mut t = clean(t);
         if for_narration { super::privacy::remove_private_labels(&mut t); }
@@ -266,16 +308,24 @@ fn card_block(s: &StoryIn, max_desc: usize, for_narration:bool) -> String {
     // A scenario's goal, milestones, endings and timeline are never shown to any AI that plays
     // the story; only the Scenarist reads them (world/scenario.rs).
     let story = crate::world::scenario::split(&s.card.description).0;
-    let max_desc = if for_narration {
-        let lens: Vec<usize> = [story.as_str(), s.player.description.as_str()].into_iter().chain(s.members.iter().map(|m| m.description.as_str())).map(|t| t.chars().count()).collect();
-        fair_share(&lens, max_desc, NARRATED_CHARS)
+    let setting = s.setting.as_ref().map(|w| (w, crate::world::scenario::split(&w.description).0));
+    let (card_max, max_desc) = if for_narration {
+        let around = setting.as_ref().map_or("", |w| w.1.as_str());
+        let lens: Vec<usize> = [story.as_str(), around, s.player.description.as_str()].into_iter().chain(s.members.iter().map(|m| m.description.as_str())).map(|t| t.chars().count()).collect();
+        let share = fair_share(&lens, max_desc, NARRATED_CHARS);
+        (share, share)
     } else {
-        max_desc
+        (card_max, max_desc)
     };
+    let story = cut(&story, card_max);
     let cut = |t: &str| cut(t, max_desc);
-    let mut out = format!("<{tag} name=\"{}\"{cast}>\n{}\n</{tag}>\n", attr(&clean(&s.card.name)), cut(&story));
+    let mut out = format!("<{tag} name=\"{}\"{cast}>\n{story}\n</{tag}>\n", attr(&clean(&s.card.name)));
     for m in &s.members {
         out += &format!("<member name=\"{}\">\n{}\n</member>\n", attr(&clean(&m.name)), cut(&m.description));
+    }
+    if let Some((w, open)) = &setting {
+        let tag = if w.kind == "scenario" { "scenario" } else { "world" };
+        out += &format!("<{tag} name=\"{}\">\n{}\n</{tag}>\n", attr(&clean(&w.name)), cut(open));
     }
     out += &format!("<player name=\"{}\">\n{}\n</player>\n", attr(&clean(&s.player.name)), cut(&s.player.description));
     out
@@ -360,7 +410,7 @@ pub fn as_told(s: &StoryIn, text: &str) -> String {
 /// The narrator's system turn with the story's threads, as snapshotted at the last epoch cut
 /// (world/threads.rs). Between cuts it never changes, so the prompt stays append-only.
 pub fn narrator_system_with(s: &StoryIn, threads: &str) -> String {
-    system(&narrator_instructions(s), &(style_block(s) + &card_block(s, 6000, true) + threads + &legacy_block(s)))
+    system(&narrator_instructions(s), &(style_block(s) + &card_block(s, 6000, 6000, true) + threads + &legacy_block(s)))
 }
 
 pub fn personal_answer(s: &StoryIn, speaker: &str, question: &str, view: &str) -> String {
@@ -394,6 +444,14 @@ pub(crate) fn narrator_instructions(s: &StoryIn) -> String {
     if has_cast(s) {
         i += "\n";
         i += prompt::NARRATOR_CUE;
+    }
+    if let Some(w) = &s.setting {
+        i += "\n\n";
+        i += if w.kind == "scenario" { prompt::NARRATOR_IN_SCENARIO } else { prompt::NARRATOR_IN_WORLD };
+    }
+    if s.card_meets_world() {
+        i += "\n\n";
+        i += prompt::CARD_FIRST;
     }
     if s.legacy.is_some() {
         i += "\n\n";
@@ -824,7 +882,7 @@ pub fn exchange(s: &StoryIn, range: std::ops::Range<usize>, clip_chars: usize) -
 /// Whether the story itself says who the player character is or what they carry, for a Player
 /// Card with nothing written on it.
 pub fn player_described(s: &StoryIn) -> bool {
-    if s.card.description.contains("<player_role>") {
+    if s.cards().any(|c| c.description.contains("<player_role>")) {
         return true;
     }
     const HELD: [&str; 40] = [
@@ -838,7 +896,7 @@ pub fn player_described(s: &StoryIn) -> bool {
 }
 
 fn player_role(s: &StoryIn) -> String {
-    s.card.description.split_once("<player_role>").map(|(_, r)| clean(r.split("</player_role>").next().unwrap_or(r))).unwrap_or_default()
+    s.cards().find_map(|c| c.description.split_once("<player_role>")).map(|(_, r)| clean(r.split("</player_role>").next().unwrap_or(r))).unwrap_or_default()
 }
 
 fn sheet_opening(s: &StoryIn) -> String {
@@ -902,10 +960,10 @@ pub fn bonds_prompt(s: &StoryIn, cards: &[(String, String, String)]) -> String {
     for (label, name, description) in cards {
         user += &format!("<card id=\"{}\" name=\"{}\">\n{}\n</card>\n", attr(label), attr(&clean(name)), cut(description, 1500));
     }
-    if s.card.kind != "character" {
+    if let Some(w) = s.cards().find(|c| c.kind != "character") {
         // Only what the story sees: a Scenario's Goal, Milestones, Endings and Timeline stay hidden.
-        let story = crate::world::scenario::split(&s.card.description).0;
-        user += &format!("<setting name=\"{}\">\n{}\n</setting>\n", attr(&clean(&s.card.name)), cut(&story, 800));
+        let story = crate::world::scenario::split(&w.description).0;
+        user += &format!("<setting name=\"{}\">\n{}\n</setting>\n", attr(&clean(&w.name)), cut(&story, 800));
     }
     user += &format!("<player name=\"{}\">\n{}\n</player>", attr(&clean(&s.player.name)), cut(&s.player.description, 800));
     let opening = opening_text(s);
@@ -919,7 +977,13 @@ pub fn bonds_prompt(s: &StoryIn, cards: &[(String, String, String)]) -> String {
 
 /// The Cartographer's system turn is the same for every job in a story, so its slot keeps it.
 pub fn cartographer_prefix(s: &StoryIn) -> String {
-    BOS.to_string() + &turn("system", &system(prompt::CARTOGRAPHER, &world_block(s, 2000)))
+    if !s.card_meets_world() {
+        return BOS.to_string() + &turn("system", &system(prompt::CARTOGRAPHER, &world_block(s, 2000)));
+    }
+    // The card's own places have to be there to be kept: with a setting beside it, more of the
+    // card is read than of anything else.
+    let instructions = format!("{}\n\n{}", prompt::CARTOGRAPHER, prompt::CARD_FIRST);
+    BOS.to_string() + &turn("system", &system(&instructions, &card_block(s, 4000, 2000, false)))
 }
 
 /// The same Cartographer request again, with the overused names its answer used listed as
@@ -995,8 +1059,8 @@ pub fn answer_keeps_start(s: &StoryIn) -> bool {
         return false;
     }
     let mut known = lower(&format!("{} {} {} {} {}", opening_text(s), s.card.name, s.card.description, s.player.name, s.player.description));
-    for m in &s.members {
-        known += &lower(&format!(" {} {}", m.name, m.description));
+    for (name, description) in s.setting.iter().map(|w| (&w.name, &w.description)).chain(s.members.iter().map(|m| (&m.name, &m.description))) {
+        known += &lower(&format!(" {name} {description}"));
     }
     for e in &s.codex {
         known += &lower(&format!(" {}", e.keywords.join(" ")));
@@ -1236,6 +1300,76 @@ mod kind_tests {
             assert_eq!(i.matches("THIS STORY").count(), 1, "{}", s.card.kind);
             assert_eq!(all.iter().filter(|p| i.contains(**p)).count(), 1);
             assert!(!i.contains(prompt::NARRATOR_LEGACY));
+        }
+    }
+
+    /// Mira's card, set in a World or a Scenario.
+    fn set_in(kind: &str, card: &str, setting: &str) -> StoryIn {
+        let mut s = story("character", None);
+        s.card.name = "Mira".into();
+        s.card.description = card.into();
+        s.setting = Some(CardIn { kind: kind.into(), name: "Ashfall".into(), description: setting.into(), cast: None });
+        s
+    }
+
+    #[test]
+    fn a_character_set_in_a_world_keeps_their_card_first() {
+        let s = set_in("world", "Mira lives in the Lantern House in Fernhollow.", "Ash falls on the city of Cinder.");
+        let sys = narrator_system_with(&s, "");
+        let at = |t: &str| sys.find(t).unwrap_or_else(|| panic!("{t} is missing: {sys}"));
+        // Their own story still, told by them, with the world around it.
+        assert!(sys.contains(prompt::NARRATOR_CHARACTER) && sys.contains(prompt::NARRATOR_IN_WORLD) && !sys.contains(prompt::NARRATOR_WORLD));
+        assert_eq!(narrating_character(&s).as_deref(), Some("Mira"));
+        assert!(!has_cast(&s));
+        assert!(at("Lantern House in Fernhollow") < at("<world name=\"Ashfall\">\nAsh falls") && at("Ash falls on") < at("<player name="));
+        // Everything that makes places or prose is told whose word is final.
+        assert!(sys.contains(prompt::CARD_FIRST) && cartographer_prefix(&s).contains(prompt::CARD_FIRST));
+        for p in [cartographer_prefix(&s), crafter_prompt(&s, "P", "A courier."), director_prompt(&s, "{}"), bonds_prompt(&s, &[("card".into(), "Mira".into(), s.card.description.clone())])] {
+            assert!(p.contains("Fernhollow") && p.contains("Ash falls"), "{p}");
+        }
+    }
+
+    #[test]
+    fn the_cartographer_reads_more_of_the_card_than_of_the_world_around_it() {
+        let filler = "She walks the hills. ".repeat(150);
+        let s = set_in("world", &format!("{filler}Her mill is called Greywater."), &format!("{filler}Its capital is Cinder."));
+        let p = cartographer_prefix(&s);
+        assert!(p.contains("Greywater") && !p.contains("Cinder"));
+    }
+
+    #[test]
+    fn a_scenario_around_a_character_keeps_its_secrets() {
+        let mut s = set_in("scenario", "Mira lives in Fernhollow.", "The dam is failing.\n\n# Goal\nFind the saboteur.\n\n# Endings\nThe valley drowns.");
+        s.history = vec![serde_json::from_value(serde_json::json!({ "id": "a", "role": "narrator", "text": "Rain." })).unwrap()];
+        assert!(s.is_scenario());
+        let sections = s.scenario_sections().unwrap();
+        assert!(sections.contains("saboteur") && sections.contains("drowns") && !sections.contains("dam is failing"));
+        let sys = narrator_system_with(&s, "");
+        assert!(sys.contains("<scenario name=\"Ashfall\">\nThe dam is failing.") && sys.contains(prompt::NARRATOR_IN_SCENARIO));
+        for p in [sys, cartographer_prefix(&s), director_prompt(&s, "{}"), pressures_prompt(&s, "Rain."), archivist_prompt(&s, "x"), developer_prompt(&s, "x"), recap_prompt(&s, "x"), prompter_prompt(&s, &[], "x"), crafter_prompt(&s, "P", ""), author_prompt(&s, "a", "b", "c", ""), bonds_prompt(&s, &[])] {
+            assert!(!p.contains("saboteur") && !p.contains("valley drowns"), "{p}");
+        }
+        // Its own sections, when the card has some, come first.
+        s.card.description += "\n\n# Goal\nOpen a bakery.";
+        let both = s.scenario_sections().unwrap();
+        assert!(both.find("bakery").unwrap() < both.find("saboteur").unwrap());
+    }
+
+    #[test]
+    fn a_story_with_no_setting_reads_as_it_always_did() {
+        for (kind, cast) in [("character", None), ("character", Some("group")), ("world", None), ("scenario", None)] {
+            let s = story(kind, cast);
+            let p = narrator_system_with(&s, "") + &cartographer_prefix(&s);
+            assert!(!p.contains(prompt::CARD_FIRST) && !p.contains("WHERE IT IS SET"), "{kind}");
+        }
+        // A World with people of its own is told the same rule about their cards.
+        let mut w = story("world", None);
+        w.members.push(PersonIn { name: "Mira".into(), description: "Lives in Fernhollow.".into() });
+        assert!(narrator_instructions(&w).contains(prompt::CARD_FIRST) && cartographer_prefix(&w).contains(prompt::CARD_FIRST));
+        // Only a World or Scenario is ever a setting.
+        for (setting, kept) in [(serde_json::json!(null), false), (serde_json::json!({ "kind": "character", "name": "X", "description": "" }), false), (serde_json::json!({ "kind": "world", "name": "X", "description": "" }), true)] {
+            let s: StoryIn = serde_json::from_value(serde_json::json!({ "chatId": "t", "card": { "kind": "character", "name": "M", "description": "" }, "setting": setting, "player": { "name": "P" }, "profile": {}, "history": [] })).unwrap();
+            assert_eq!(s.setting.is_some(), kept);
         }
     }
 

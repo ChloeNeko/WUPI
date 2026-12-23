@@ -133,7 +133,8 @@ function Shell() {
   }, [page, playing]);
   // Background None: the plain matte everywhere, and the sky stops running.
   const noSky = prefs.background === "none";
-  // The story's own picture behind it: the story's, else its card's, unless the story has none.
+  // The story's own picture behind it: the story's, else its card's, else the World's it's set
+  // in, unless the story has none.
   const { chats, ready: chatsReady } = useChats();
   const { allCards: cards, ready: libraryReady, deleteCard } = useLibrary();
   // A Quick Play card lives only as long as its story: one whose story was deleted (or never
@@ -145,7 +146,8 @@ function Shell() {
   }, [chats, cards, chatsReady, libraryReady, deleteCard]);
   const story = playing ? chats.find((c) => c.id === playing) : undefined;
   const storyCard = story ? cards.find((c) => c.id === story.cardId) : undefined;
-  const scene = story ? (story.background === undefined ? (storyCard?.background ?? null) : story.background) : null;
+  const storySetting = story?.setting ? cards.find((c) => c.id === story.setting) : undefined;
+  const scene = story ? (story.background === undefined ? (storyCard?.background ?? storySetting?.background ?? null) : story.background) : null;
 
   // The setup has the sky to itself: none of the app shows until it's done.
   if (phase === "loading" || phase === "setup") {

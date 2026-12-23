@@ -60,7 +60,7 @@ pub struct Choice {
     pub after: String,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 pub struct StoryState {
     pub epoch_start: Option<String>,
     pub notes: HashMap<String, Note>,
@@ -293,6 +293,15 @@ impl Stories {
     pub fn warning(&mut self, chat: &str) -> Option<String> {
         self.get(chat);
         self.warnings.remove(chat)
+    }
+
+    /// Gives a story carrying on as a new save (Ai::copy_story) the notes made so far, so its
+    /// earlier turns read as they did. The replies kept for learning phrases stay with the first
+    /// save: counted for both, each reroll would weigh twice.
+    pub fn copy(&mut self, from: &str, to: &str) {
+        let state = StoryState { generated: Vec::new(), ..self.get(from).clone() };
+        self.map.insert(to.to_string(), state);
+        self.save(to);
     }
 
     /// Lets go of a story without touching its files, and writes none until `reopen`.
