@@ -10,7 +10,8 @@
  * It sets the version everywhere, builds the signed 64 bit installer, publishes WupiSetup.exe and
  * latest.json as a GitHub release on ChloeNeko/WUPI, commits and tags the version, and pushes main
  * and the tag, so the source on GitHub always matches the release. Every installed WUPI finds the
- * update the next time it starts.
+ * update the next time it starts. Once it's published, the installer files are deleted from this
+ * PC: GitHub has them.
  *
  * Needs the GitHub CLI signed in once (winget install GitHub.cli, then gh auth login) and the
  * signing key at %USERPROFILE%\.tauri\wupi.key.
@@ -146,9 +147,28 @@ run("git", ["tag", "-f", tag], { quiet: true });
 // GitHub at whatever main was there, so it's moved to this commit.
 if (publish) {
   step("Pushing the source to GitHub");
-  const pushed = run("git", ["push", "origin", "main"], { quiet: true });
-  const tagged = run("git", ["push", "--force", "origin", tag], { quiet: true });
-  if (!pushed.ok || !tagged.ok) console.error(`\n  ${red("The release is out, but the source didn't push:")}\n${pushed.out}${tagged.out}`);
+  // A push can be turned down only because the same commit is already on its way (the repo's
+  // post-commit hook pushes too), so what counts is what GitHub has, not what the push said.
+  const arrived = () => {
+    const head = run("git", ["rev-parse", "HEAD"], { quiet: true }).out.trim();
+    const live = run("git", ["ls-remote", "origin", "refs/heads/main", `refs/tags/${tag}`], { quiet: true });
+    return live.ok && live.out.includes(`${head}\trefs/heads/main`) && live.out.includes(`${head}\trefs/tags/${tag}`);
+  };
+  let there = false;
+  let said = "";
+  for (let attempt = 1; attempt <= 2 && !there; attempt++) {
+    said = run("git", ["push", "origin", "main"], { quiet: true }).out + run("git", ["push", "--force", "origin", tag], { quiet: true }).out;
+    there = arrived();
+  }
+  if (!there) console.error(`\n  ${red("The release is out, but the source didn't reach GitHub:")}\n${said}`);
+
+  // The release is on GitHub, so its installer files don't pile up here. One that's in use stays,
+  // and the next release takes it.
+  try {
+    rmSync(BUNDLE, { recursive: true, force: true });
+  } catch (e) {
+    console.error(`\n  The installer files couldn't be deleted from ${BUNDLE}: ${e}`);
+  }
 }
 
 console.log(
