@@ -360,10 +360,18 @@ impl World {
             }
             let (fed, drank) = (self.since("fed_at")?, self.since("drank_at")?);
             let hours = minutes as f64 / HOUR as f64;
-            let starving = if fed > 72.0 { (0.5 * hours.min(fed - 72.0)).floor() as i32 } else { 0 };
-            let dying = if drank > 48.0 { (2.0 * hours.min(drank - 48.0)).floor() as i32 } else { 0 };
-            if starving + dying > 0 {
-                self.hurt_over_time(p, starving + dying, player)?;
+            let starving = if fed > 72.0 { 0.5 * hours.min(fed - 72.0) } else { 0.0 };
+            let dying = if drank > 48.0 { 2.0 * hours.min(drank - 48.0) } else { 0.0 };
+            let kept = self.meta("hunger_carry")?;
+            if starving + dying > 0.0 {
+                // The part of a point left over is kept, or short turns would never add up to one.
+                let harm = starving + dying + kept.and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                self.set_meta("hunger_carry", &format!("{:.4}", harm.fract()))?;
+                if harm >= 1.0 {
+                    self.hurt_over_time(p, harm.floor() as i32, player)?;
+                }
+            } else if kept.is_some() {
+                self.db.execute("DELETE FROM meta WHERE key = 'hunger_carry'", []).map_err(err)?;
             }
         }
         Ok(())
@@ -474,5 +482,25 @@ mod tests {
             }
         }
         assert!(got.is_some());
+    }
+
+    #[test]
+    fn going_without_water_hurts_the_same_however_the_hours_are_cut() {
+        let after = |step: i64| {
+            let w = World::in_memory().unwrap();
+            let p = w.ensure_player("Wren", "Ashford").unwrap();
+            let cave = w.add_location(None, "cave", "Dry Hollow", 3, "test").unwrap();
+            w.move_entity(p, cave).unwrap();
+            w.db.execute("UPDATE entities SET health = 60, tended = 1 WHERE id = ?1", params![p]).unwrap();
+            w.set_meta("drank_at", &(w.now().unwrap() - 49 * HOUR).to_string()).unwrap();
+            w.set_meta("fed_at", &w.now().unwrap().to_string()).unwrap();
+            for _ in 0..(12 * HOUR / step) {
+                w.advance(step).unwrap();
+            }
+            w.db.query_row("SELECT health FROM entities WHERE id = ?1", params![p], |r| r.get::<_, i32>(0)).unwrap()
+        };
+        let whole = after(12 * HOUR);
+        let cut = after(10);
+        assert!(whole < 60 && (whole - cut).abs() <= 2, "{whole} in one go, {cut} in ten minute turns");
     }
 }

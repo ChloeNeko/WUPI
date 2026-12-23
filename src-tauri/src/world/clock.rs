@@ -65,37 +65,31 @@ pub fn skip_ahead(text: &str, now: i64) -> Option<i64> {
     // Where a skip can be read from: anywhere after an explicit mark, else the first few words.
     let from = if marked { words.len() } else { words.len().min(8) };
     let head = &words[..from];
-    const NUMS: [(&str, i64); 16] = [
-        ("a", 1), ("an", 1), ("one", 1), ("two", 2), ("three", 3), ("four", 4), ("five", 5), ("six", 6), ("seven", 7), ("eight", 8), ("nine", 9), ("ten", 10), ("eleven", 11),
-        ("twelve", 12), ("few", 3), ("several", 4),
-    ];
-    let number = |w: &str| -> Option<i64> { w.parse::<i64>().ok().filter(|n| *n > 0).or_else(|| NUMS.iter().find(|(k, _)| *k == w).map(|(_, n)| *n)) };
     let unit = |w: &str| -> Option<i64> {
         match w.trim_end_matches('s') {
             "minute" | "min" => Some(1),
             "hour" | "hr" => Some(HOUR),
             "day" => Some(DAY),
             "week" => Some(WEEK),
+            "fortnight" => Some(2 * WEEK),
             "month" => Some(30 * DAY),
             "year" => Some(365 * DAY),
             _ => None,
         }
     };
     // "8 hours later", "two days later", "a couple of weeks later", "half an hour later";
-    // after an explicit mark, the amount alone ("time skip, 3 hours").
-    for i in 0..head.len() {
-        let Some(u) = unit(head[i]) else { continue };
-        let later = head.get(i + 1).is_some_and(|w| matches!(*w, "later" | "pass" | "passed" | "go" | "goes" | "went" | "after" | "afterward" | "afterwards"));
+    // after an explicit mark, the amount alone ("time skip, 3 hours"). Hours or days with no
+    // number are a few of them.
+    let said = super::amounts::tokens(&super::speech::without(text));
+    let near = if marked { said.len() } else { said.len().min(8) };
+    for i in 0..near {
+        let Some(l) = super::amounts::length(&said, i, &unit) else { continue };
+        let later = said.get(l.end).is_some_and(|w| matches!(w.as_str(), "later" | "pass" | "passed" | "go" | "goes" | "went" | "after" | "afterward" | "afterwards"));
         if !later && !marked {
             continue;
         }
-        let n = match (i.checked_sub(1).map(|j| head[j]), i.checked_sub(2).map(|j| head[j]), i.checked_sub(3).map(|j| head[j])) {
-            (Some("an" | "a"), Some("half"), _) => return Some((u / 2).max(1)),
-            (Some("of"), Some("couple"), _) => 2,
-            (Some(w), _, _) if number(w).is_some() => number(w).unwrap_or(1),
-            _ => 1,
-        };
-        return Some(n.saturating_mul(u).clamp(1, 365 * DAY));
+        let n = if !l.counted && later && said[i].ends_with('s') { 3.0 } else { 1.0 };
+        return Some(((l.minutes * n).round() as i64).clamp(1, 365 * DAY));
     }
     // Parts of the day and the next one: to the next time it is that.
     let next = |at: i64| -> i64 {
@@ -208,6 +202,19 @@ mod tests {
             assert_eq!(skip_ahead(text, 480), Some(DAY));
         }
         assert_eq!(skip_ahead("Two days later, I leave.", 480), Some(2 * DAY));
+        // The whole number and every part of the length.
+        for (text, minutes) in [
+            ("Thirty minutes later, I leave.", 30),
+            ("Forty-five minutes later, I leave.", 45),
+            ("An hour and a half later, I leave.", 90),
+            ("Two hours and ten minutes later, I leave.", 130),
+            ("Time skip 2.5 hours.", 150),
+            ("Half an hour later, I leave.", 30),
+            ("Hours later, I wake.", 3 * HOUR),
+            ("Several weeks later, I return.", 4 * WEEK),
+        ] {
+            assert_eq!(skip_ahead(text, 480), Some(minutes), "{text}");
+        }
     }
 
     #[test]

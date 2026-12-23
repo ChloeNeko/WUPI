@@ -86,7 +86,7 @@ impl World {
             let held: Vec<(i64, String)> = q.query_map([victim], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)?;
             let mut hits = held.iter().filter(|(_, n)| same(n, &item));
             if let (Some((id, name)), None) = (hits.next(), hits.next()) {
-                self.db.execute("UPDATE items SET owner_id = ?2, location_id = NULL, equipped = 0, for_sale = 0 WHERE id = ?1", params![id, by]).map_err(err)?;
+                self.db.execute("UPDATE items SET owner_id = ?2, location_id = NULL, equipped = 0, for_sale = 0, dropped_at = NULL WHERE id = ?1", params![id, by]).map_err(err)?;
                 return Ok(Some(format!("{} now has the {name}.", self.body_name(by)?)));
             }
         }
@@ -103,6 +103,16 @@ impl World {
             loot.item = wanted(wrote).unwrap_or_default();
         }
         Ok((!loot.item.is_empty()).then_some(loot))
+    }
+
+    /// A new turn: whatever was stolen on an earlier one has been told by now. Kept any longer, it
+    /// let something like it turn up in the middle of a later fight.
+    pub(super) fn forget_theft(&self) -> Result<()> {
+        let old = self.meta(META)?.is_some_and(|j| serde_json::from_str::<Loot>(&j).map_or(true, |l| l.turn != self.turn));
+        if old {
+            self.db.execute("DELETE FROM meta WHERE key = ?1", params![META]).map_err(err)?;
+        }
+        Ok(())
     }
 
     /// Whether this is what the thief just got away with, so it may turn up even mid-fight.

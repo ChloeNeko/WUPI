@@ -1970,6 +1970,11 @@ impl Ai {
         let out = {
             let mut w = lock(&world);
             w.set_turn(turn, "")?;
+            // The time that passed where they're headed while nobody was looking, as for a place
+            // a step away. Before they set out: once there, they're in the way of it.
+            if s.systems.offscreen && let Err(e) = w.catch_up_destination(&mut if calm { Referee::untroubled() } else { Referee::new() }, dest) {
+                eprintln!("[ai] couldn't catch up {to_name}: {e}");
+            }
             let r = w.journey(&mut if calm { Referee::untroubled() } else { Referee::new() }, player, dest, method);
             w.set_turn("", "")?;
             r?
@@ -2248,6 +2253,7 @@ impl Ai {
             (intent, "interpreter")
         };
         intent.say = said.join(" ");
+        intent.words = last.text.clone();
         intent.normalize(&scene);
         intent.hold_price_questions(&last.text);
         // The turn jumps the story ahead itself ("Time skip 8 hours later"): the clock goes with
@@ -2341,7 +2347,7 @@ impl Ai {
                         let mut w = lock(&world);
                         let mut there_scene = w.scene()?;
                         there_scene.addressed = there_scene.find_addressee(&last.text);
-                        let mut then = Intent { actions: there.clone(), mood: intent.mood.clone(), ..Default::default() };
+                        let mut then = Intent { actions: there.clone(), mood: intent.mood.clone(), words: intent.words.clone(), ..Default::default() };
                         then.normalize(&there_scene);
                         w.set_turn(&last.id, "")?;
                         let r = w.resolve_turn(&mut Referee::new(), &there_scene, &then);

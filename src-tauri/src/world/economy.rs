@@ -288,15 +288,14 @@ impl World {
                 continue;
             }
             for sentence in lower.split(['.', ';', '!', '?', '\n']) {
-                let tokens: Vec<&str> = sentence.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).collect();
+                let tokens = super::amounts::tokens(sentence);
                 let Some(at) = tokens.iter().position(|t| stem(t) == head) else { continue };
                 let mut best: Option<(usize, i64)> = None;
                 for i in 1..tokens.len() {
-                    let Some((_, v)) = coins.iter().find(|(n, _)| stem(&n.to_lowercase()) == stem(tokens[i])) else { continue };
-                    let Some(n) = super::holdings::number_word(tokens[i - 1]) else { continue };
+                    let Some(amount) = super::holdings::coins_at(&tokens, i, &coins) else { continue };
                     let far = at.abs_diff(i);
                     if best.is_none_or(|(d, _)| far < d) {
-                        best = Some((far, n * v));
+                        best = Some((far, amount));
                     }
                 }
                 if let Some((_, amount)) = best.filter(|(far, _)| *far <= 8) {

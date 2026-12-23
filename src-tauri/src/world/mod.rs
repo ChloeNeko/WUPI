@@ -4,6 +4,7 @@
 //! The rule: AI jobs only ever propose. Rust checks every proposal against this state, decides
 //! outcomes with the referee, and hands the narrator nothing but the facts.
 
+pub mod amounts;
 pub mod assist;
 pub mod body;
 pub mod build;
@@ -19,6 +20,7 @@ pub mod events;
 pub mod fog;
 pub mod growth;
 pub mod holdings;
+pub(crate) mod items;
 pub mod knowledge;
 pub mod legacy;
 pub mod map;

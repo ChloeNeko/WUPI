@@ -87,28 +87,27 @@ fn has_any(words: &str, list: &[&str]) -> bool {
     super::words::any(words, list)
 }
 
-/// A number as people say it ("a", "three", "a dozen", "a hundred") or written as digits.
-pub(crate) fn number_word(w: &str) -> Option<i64> {
-    const WORDS: [(&str, i64); 25] = [
-        ("a", 1), ("an", 1), ("one", 1), ("two", 2), ("three", 3), ("four", 4), ("five", 5), ("six", 6), ("seven", 7), ("eight", 8),
-        ("nine", 9), ("ten", 10), ("eleven", 11), ("twelve", 12), ("dozen", 12), ("fourteen", 14), ("fifteen", 15), ("twenty", 20), ("thirty", 30),
-        ("forty", 40), ("fifty", 50), ("hundred", 100), ("thousand", 1000), ("couple", 2), ("few", 3),
+/// The money named at word `i`, in base units, when that word is one of the story's coins with a
+/// number before it: "two hundred gold". Something made of it ("a gold ring") is no money.
+pub(crate) fn coins_at(t: &[String], i: usize, coins: &[(String, i64)]) -> Option<i64> {
+    const MADE: [&str; 34] = [
+        "amulet", "band", "bangle", "bar", "bell", "bowl", "bracelet", "brooch", "button", "candlestick", "chain", "chalice", "charm", "circlet", "cup", "dagger", "earring", "goblet", "ingot", "key", "locket", "medal",
+        "medallion", "necklace", "ore", "pendant", "pin", "plate", "ring", "spoon", "statue", "thread", "tooth", "watch",
     ];
-    WORDS.iter().find(|(k, _)| *k == w).map(|(_, v)| *v).or_else(|| w.parse().ok())
+    let name = t[i].trim_end_matches('s');
+    let (_, value) = coins.iter().find(|(n, _)| n.to_lowercase().trim_end_matches('s') == name)?;
+    if t.get(i + 1).is_some_and(|w| MADE.contains(&w.as_str()) || w.strip_suffix('s').is_some_and(|w| MADE.contains(&w))) {
+        return None;
+    }
+    let (n, _) = super::amounts::before(t, i)?;
+    Some((n * *value as f64).round() as i64)
 }
 
 /// An amount of money in words ("50 gold", "3 silver and 20 copper"), in base units, using the
 /// story's coins. None when the words name no amount.
 pub fn parse_money(words: &str, coins: &[(String, i64)]) -> Option<i64> {
-    let w = words.to_lowercase();
-    let tokens: Vec<&str> = w.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).collect();
-    let mut total = 0;
-    for i in 1..tokens.len() {
-        let name = tokens[i].trim_end_matches('s');
-        if let Some((_, v)) = coins.iter().find(|(n, _)| n.to_lowercase().trim_end_matches('s') == name) && let Some(n) = number_word(tokens[i - 1]) {
-            total += n * v;
-        }
-    }
+    let t = super::amounts::tokens(words);
+    let total = (0..t.len()).filter_map(|i| coins_at(&t, i, coins)).fold(0i64, i64::saturating_add);
     (total > 0).then_some(total)
 }
 
@@ -1014,6 +1013,14 @@ mod tests {
         assert_eq!(parse_money("put 50 gold in the till", &coins), Some(500_000));
         assert_eq!(parse_money("3 silver and 20 copper", &coins), Some(320));
         assert_eq!(parse_money("some money", &coins), None);
+        // The whole number, not its last word.
+        for (said, gold) in [("two hundred gold", 200), ("twenty-five gold", 25), ("sixty gold", 60), ("a hundred and fifty gold", 150), ("1,500 gold", 1500), ("a couple of gold pieces", 2)] {
+            assert_eq!(parse_money(said, &coins), Some(gold * 10_000), "{said}");
+        }
+        assert_eq!(parse_money("two gold and fifty silver", &coins), Some(25_000));
+        // A thing made of it is no payment.
+        assert_eq!(parse_money("a gold ring", &coins), None);
+        assert_eq!(parse_money("two silver spoons and three copper", &coins), Some(3));
         assert_eq!(kind_from("the Drowned Lantern tavern"), Some("tavern"));
         assert_eq!(kind_from("a little cottage"), Some("house"));
     }

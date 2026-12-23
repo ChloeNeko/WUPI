@@ -195,10 +195,12 @@ impl World {
         if living_hostiles > 0 || player_here > 0 {
             return Ok(Vec::new());
         }
-        let weeks = (elapsed / WEEK).min(52);
+        // Whole weeks, then what's left of one: the clock starts over at every visit, so a place
+        // looked in on every few days would otherwise stay empty forever.
+        let weeks = (elapsed as f64 / WEEK as f64).min(52.0);
         let p = 0.03 + 0.015 * danger.clamp(0, 10) as f64;
-        for _ in 0..weeks {
-            if !referee.happens(p) {
+        for week in 0..weeks.ceil() as i64 {
+            if !referee.happens(p * (weeks - week as f64).min(1.0)) {
                 continue;
             }
             // Prefer hostile factions that already roam here, weighted by strength.
@@ -237,10 +239,9 @@ impl World {
 
     /// Supply and demand wander a little and drift back toward normal.
     fn drift_market(&self, referee: &mut Referee, location: i64, elapsed: i64) -> Result<()> {
-        let weeks = (elapsed / WEEK).min(12) as f64;
-        if weeks < 1.0 {
-            return Ok(());
-        }
+        let weeks = (elapsed as f64 / WEEK as f64).min(12.0);
+        // Part of a week moves prices part of the way.
+        let swing = 0.15 * weeks.min(1.0).sqrt();
         let rows: Vec<(String, f64, f64)> = {
             let mut stmt = self.db.prepare("SELECT category, supply, demand FROM market WHERE location_id = ?1").map_err(err)?;
             let rows = stmt.query_map(params![location], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?;
@@ -248,8 +249,8 @@ impl World {
         };
         let pull = 1.0 - 0.85f64.powf(weeks);
         for (cat, s, d) in rows {
-            let s2 = (s + (1.0 - s) * pull) * referee.variance(0.15);
-            let d2 = (d + (1.0 - d) * pull) * referee.variance(0.15);
+            let s2 = (s + (1.0 - s) * pull) * referee.variance(swing);
+            let d2 = (d + (1.0 - d) * pull) * referee.variance(swing);
             self.set_market(location, &cat, s2.clamp(0.2, 4.0), d2.clamp(0.2, 4.0))?;
         }
         Ok(())
@@ -260,13 +261,33 @@ impl World {
         Ok(self.db.query_row("SELECT parent_id FROM locations WHERE id = ?1", params![loc], |r| r.get(0)).optional().map_err(err)?.flatten())
     }
 
+    /// The town the player is in goes on around them: what's being built gets done, business is
+    /// done and prices move, a day at a time. Nobody moves in and nothing is carried off under
+    /// their nose.
+    fn catch_up_town(&self, referee: &mut Referee, town: i64) -> Result<Vec<i64>> {
+        let now = self.now()?;
+        let elapsed = now - self.db.query_row("SELECT updated_at FROM locations WHERE id = ?1", params![town], |r| r.get::<_, i64>(0)).map_err(err)?;
+        if elapsed < DAY {
+            return Ok(Vec::new());
+        }
+        let tx = self.tx()?;
+        let mut events = self.progress_projects(referee, town, now)?;
+        events.extend(self.run_holdings_at(referee, town)?);
+        self.drift_market(referee, town, elapsed)?;
+        self.db.execute("UPDATE locations SET updated_at = ?2 WHERE id = ?1", params![town, now]).map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(events)
+    }
+
     /// Catches up a place the player is about to walk into, and what it's part of (the town
-    /// around a shop, the dungeon around a room), skipping anywhere the player is inside right
-    /// now: the room you're standing in is never touched by offscreen simulation.
+    /// around a shop, the dungeon around a room). Where the player is right now is never touched
+    /// by offscreen simulation, but for the business of the town they're in.
     pub fn catch_up_around(&self, referee: &mut Referee, loc: i64) -> Result<Vec<i64>> {
         let mut inside = std::collections::HashSet::new();
+        let mut standing = None;
         if let Some(p) = self.player()? {
             let mut at = self.entity_location(p)?;
+            standing = at;
             while let Some(l) = at {
                 if !inside.insert(l) {
                     break;
@@ -283,10 +304,19 @@ impl World {
             }
             if !inside.contains(&l) {
                 events.extend(self.catch_up(referee, l)?);
+            } else if standing != Some(l) && self.location_kind(l)? == "settlement" {
+                events.extend(self.catch_up_town(referee, l)?);
             }
             at = self.parent_of(l)?;
         }
         Ok(events)
+    }
+
+    /// `catch_up_around` for the end of a journey: the spot the way in reaches, when that's inside
+    /// the place they're headed for. A place not built yet has nothing in it to move on.
+    pub fn catch_up_destination(&self, referee: &mut Referee, dest: i64) -> Result<Vec<i64>> {
+        let spot = self.entry_spot(dest)?.unwrap_or(dest);
+        if !self.is_built(spot)? { Ok(Vec::new()) } else { self.catch_up_around(referee, spot) }
     }
 
     /// What changed at a place while the player was away that anyone arriving would notice, as a
@@ -390,7 +420,7 @@ mod tests {
         let rat = w.add_entity("creature", "Ghoul", Some(den), 3).unwrap();
         w.db.execute("UPDATE entities SET hostile = 1, aware = 1 WHERE id = ?1", params![rat]).unwrap();
         w.learn("entity", rat, "known").unwrap();
-        let mut r = Referee::seeded(3);
+        let mut r = Referee::seeded(4);
         w.advance(10 * DAY).unwrap();
         let mut moved = false;
         for _ in 0..8 {
@@ -443,12 +473,15 @@ mod tests {
             .unwrap();
         w.advance(30 * WEEK).unwrap();
         let mut r = Referee::seeded(3);
-        // The player is in the inn, inside town: the town itself isn't touched, the crypt is.
+        // The player is in the inn, inside town: the town's own business goes on around them, the
+        // inn isn't touched.
         w.catch_up_around(&mut r, crypt).unwrap();
         let (town_at, crypt_at, now): (i64, i64, i64) =
             w.db.query_row("SELECT (SELECT updated_at FROM locations WHERE id = ?1), (SELECT updated_at FROM locations WHERE id = ?2), ?3", params![town, crypt, w.now().unwrap()], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?))).unwrap();
         assert_eq!(crypt_at, now);
-        assert!(town_at < now, "the town around the player stays as it is");
+        assert_eq!(town_at, now);
+        let inn_at: i64 = w.db.query_row("SELECT updated_at FROM locations WHERE id = ?1", params![inn], |r| r.get(0)).unwrap();
+        assert!(inn_at < now, "the room they're in stays as it is");
         // Leaving town for the road and coming back: now the town catches up, and the news says so.
         let road = w.add_location(None, "wilds", "North Road", 2, "generated").unwrap();
         w.db.execute("UPDATE entities SET location_id = ?1 WHERE kind = 'player'", params![road]).unwrap();
@@ -466,5 +499,51 @@ mod tests {
         let mut r = Referee::seeded(1);
         w.advance(52 * WEEK).unwrap();
         assert!(w.catch_up(&mut r, d).unwrap().is_empty());
+    }
+
+    #[test]
+    fn short_visits_add_up_to_the_same_weeks() {
+        // A year of looking in every other day used to leave prices where they were, and an
+        // empty ruin empty, because each look started the week over.
+        let w = World::in_memory().unwrap();
+        let town = w.add_location(None, "settlement", "Ashford", 0, "authored").unwrap();
+        w.add_settlement(town, 2, 2).unwrap();
+        w.set_market(town, "food", 3.5, 1.0).unwrap();
+        let mut r = Referee::seeded(3);
+        for _ in 0..45 {
+            w.advance(2 * DAY).unwrap();
+            w.catch_up(&mut r, town).unwrap();
+        }
+        let supply: f64 = w.db.query_row("SELECT supply FROM market WHERE location_id = ?1 AND category = 'food'", params![town], |r| r.get(0)).unwrap();
+        assert!(supply < 2.0, "{supply}");
+        let mut taken = 0;
+        for seed in 0..40 {
+            let w = World::in_memory().unwrap();
+            let ruin = w.add_location(None, "ruin", "Old Keep", 8, "authored").unwrap();
+            let mut r = Referee::seeded(seed);
+            for _ in 0..60 {
+                w.advance(2 * DAY).unwrap();
+                if w.catch_up(&mut r, ruin).unwrap().iter().any(|_| true) {
+                    taken += 1;
+                    break;
+                }
+            }
+        }
+        assert!(taken > 20, "{taken} of 40");
+    }
+
+    #[test]
+    fn a_town_the_player_lives_in_still_gets_things_built() {
+        let w = World::in_memory().unwrap();
+        let p = w.ensure_player("Wren", "The Drowned Lantern").unwrap();
+        let inn = w.entity_location(p).unwrap().unwrap();
+        let town = w.add_location(None, "settlement", "Ashford", 0, "authored").unwrap();
+        w.add_settlement(town, 2, 2).unwrap();
+        let shop = w.add_location(Some(town), "building", "Mill", 0, "authored").unwrap();
+        w.db.execute("UPDATE locations SET parent_id = ?2 WHERE id = ?1", params![inn, town]).unwrap();
+        w.add_project("build", "The Bridge", town, None, 10.0, 5, json!({})).unwrap();
+        w.advance(3 * WEEK).unwrap();
+        w.catch_up_around(&mut Referee::seeded(1), shop).unwrap();
+        assert_eq!(w.unseen_events(town).unwrap().iter().filter(|e| e.1 == "project_done").count(), 1);
     }
 }
