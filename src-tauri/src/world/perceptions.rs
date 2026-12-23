@@ -5,6 +5,14 @@ use rusqlite::params;
 
 type Roster = [(i64, String)];
 
+/// Talk everyone present overheard is kept beside personal evidence, but never counts as knowing
+/// someone, never crowds out what a person remembers, and asks for no reaction of its own.
+pub(super) fn personal(col: &str) -> String {
+    format!("({col} NOT LIKE 'Aloud, % said: “%' AND {col} NOT LIKE 'Of %, who died: Aloud, % said: “%')")
+}
+/// Lines of one message worth keeping for the people who overheard it.
+const ALOUD: usize = 12;
+
 /// A separate input for a single voice. Never pass a sibling's lines or
 /// generated answer to another voice just because both are on screen.
 pub(crate) struct DialoguePart {
@@ -164,7 +172,7 @@ fn address(room: &Roster, line: &str, player: Option<&str>, spoken: &str) -> Opt
         .unwrap_or(target);
     let audience = |name: &str| {
         let name = words(name);
-        if matches!(name.as_str(), "everyone" | "everybody" | "you all" | "all of you" | "both" | "both of you" | "you both") {
+        if matches!(name.as_str(), "everyone" | "everybody" | "you all" | "all of you" | "both" | "both of you" | "you both" | "the table" | "the whole table" | "the room" | "the whole room" | "the group") {
             if parts.iter().any(|w| w.starts_with("whisper") || matches!(*w, "privately" | "only" | "quietly")) {
                 return None;
             }
@@ -374,6 +382,108 @@ fn deliver_part(room: &Roster, text: &str, player: Option<&str>, speaker: Option
     out
 }
 
+/// Lines said to nobody in particular, as (who said it, the words). Everyone in the room heard
+/// them. A question carries no news, and a line meant for one person stays theirs. `before` is
+/// the player's message a reply answers.
+fn aloud(room: &Roster, text: &str, player: Option<&str>, before: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    if speech::private_exchange(text) || speech::private_exchange(before) || speech::is_ooc(text) {
+        return out;
+    }
+    let told = speech::told_someone(&speech::around(before));
+    let mut header = None;
+    for line in text.lines().map(str::trim) {
+        if player.is_none() && let Some(name) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            header = Some(named(room, name));
+            continue;
+        }
+        let outside = speech::around(line);
+        if !speech::has_speech(line) || speech::told_someone(&outside) || speech::offscreen(&outside) || (told && speech::echoes(before, line)) {
+            continue;
+        }
+        let pieces = speech::pieces(line);
+        let speaker = header.flatten();
+        let mut said: Vec<(String, String)> = Vec::new();
+        for (i, (quoted, raw)) in pieces.iter().enumerate() {
+            if !quoted || quote_delivery(room, &pieces, i, player, speaker).is_some() {
+                continue;
+            }
+            let near = i.checked_sub(1).map(|j| pieces[j].1).unwrap_or("").trim().trim_end_matches([':', ',']);
+            let near = words(near.rsplit(['.', '!', '?', ';']).next().unwrap_or(""));
+            let after = words(pieces.get(i + 1).map(|p| p.1).unwrap_or("").split(['.', '!', '?', ';']).next().unwrap_or(""));
+            if unspoken(&near) || unspoken(&after) {
+                continue;
+            }
+            let spoken = speech::spoken(raw).join(" ");
+            // "Pell, the bead is blue" is Pell's, whoever said it.
+            let calls = |name: Option<&str>| name.is_some_and(|n| named(room, n).is_some());
+            if calls(spoken.split_once([',', ':', '!']).map(|p| p.0)) || calls(spoken.trim_end_matches(['.', '?', '!']).rsplit_once(',').map(|p| p.1)) {
+                continue;
+            }
+            let news = spoken.split_inclusive(['.', '!', '?']).filter(|s| !s.trim_end().ends_with('?')).collect::<String>().trim().to_string();
+            if !news.contains(char::is_alphanumeric) {
+                continue;
+            }
+            let who = match (player, speaker) {
+                (Some(p), _) => match voice(&near).or_else(|| voice(&after)) {
+                    Some(by) if by != "i" && !by.starts_with("i ") => continue,
+                    _ => p.to_string(),
+                },
+                (None, Some(id)) => room.iter().find(|x| x.0 == id).map(|x| x.1.clone()).unwrap_or_default(),
+                (None, None) => {
+                    let by = voice(&after).or_else(|| voice(&near));
+                    if by.as_deref().is_some_and(|b| b.split(' ').any(|w| w == "you")) {
+                        continue;
+                    }
+                    let one = |s: &str| {
+                        let mut hits = room.iter().filter(|(_, n)| minds::mentioned(s, n));
+                        hits.next().filter(|_| hits.next().is_none()).map(|x| x.1.clone())
+                    };
+                    by.as_deref().and_then(one).or_else(|| one(&near)).or_else(|| subject(room, &pieces[..i])).or_else(|| one(&outside)).unwrap_or_else(|| "someone here".into())
+                }
+            };
+            match said.iter_mut().find(|(name, _)| *name == who) {
+                Some((_, all)) => {
+                    all.push(' ');
+                    all.push_str(&news);
+                }
+                None => said.push((who, news)),
+            }
+        }
+        out.extend(said);
+    }
+    out.truncate(ALOUD);
+    out
+}
+
+/// Whoever the sentence before a line opens with: "Brenna leans toward Mira. “At dawn.”"
+fn subject(room: &Roster, before: &[(bool, &str)]) -> Option<String> {
+    let (_, prose) = before.iter().rev().find(|(quoted, p)| !quoted && p.contains(char::is_alphanumeric))?;
+    let sentence = words(prose.split(['.', '!', '?', ';']).rfind(|s| s.contains(char::is_alphanumeric))?);
+    let opening = sentence.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+    let mut hits = room.iter().filter(|(_, n)| minds::mentioned(&opening, n));
+    hits.next().filter(|_| hits.next().is_none()).map(|x| x.1.clone())
+}
+
+/// Thought, written, or only imagined: nobody heard it.
+fn unspoken(s: &str) -> bool {
+    s.split_whitespace().any(|w| {
+        matches!(w, "think" | "thinks" | "thought" | "thinking" | "would" | "might" | "mentally" | "internally" | "silently" | "writes" | "wrote" | "written" | "reads" | "read" | "sign" | "letter" | "note")
+            || ["imagin", "dream", "remember", "recall"].iter().any(|p| w.starts_with(p))
+    })
+}
+
+/// Who the words around a line say is speaking: "brenna" in "Brenna says to you", "you" in "you say".
+fn voice(s: &str) -> Option<String> {
+    const SAY: [&str; 22] = [
+        "say", "says", "said", "ask", "asks", "asked", "reply", "replies", "replied", "answers", "answered", "calls", "called", "shouts", "shouted", "adds", "added", "mutters", "murmurs", "announces", "announce", "tells",
+    ];
+    let parts: Vec<_> = s.split_whitespace().collect();
+    let i = parts.iter().position(|w| SAY.contains(w))?;
+    // "Says Brenna" puts the name after.
+    Some(if i == 0 { parts[1..].iter().take(3).copied().collect::<Vec<_>>().join(" ") } else { parts[..i].join(" ") })
+}
+
 pub(super) fn listener(room: &Roster, text: &str) -> Option<i64> {
     if speech::is_ooc(text) {
         return None;
@@ -462,9 +572,15 @@ impl World {
             if !questions.is_empty() {
                 line = questions.join("\n");
             }
-            let view = self.speaker_view((id, name), player, &line, turn, line.contains('?'), false)?;
+            let mut view = self.speaker_view((id, name), player, &line, turn, line.contains('?'), false)?;
             if view.is_empty() {
                 continue;
+            }
+            if !line.contains('?') {
+                let talk = self.aloud_evidence(id, name, &line, turn)?;
+                if let Some(end) = view.rfind("</view>").filter(|_| !talk.is_empty()) {
+                    view.insert_str(end, &format!("Talk {name} was there for, oldest first:\n{}\n", talk.join("\n")));
+                }
             }
             parts.push(DialoguePart { name: name.clone(), heard: line, view, needs_scene });
         }
@@ -630,8 +746,71 @@ impl World {
         tx.commit().map_err(err)
     }
 
+    /// What was said out loud in front of everyone, kept for each person who was there, the
+    /// speaker included, so anyone can be asked about it later.
+    pub(crate) fn record_aloud(&self, text: &str, player: Option<&str>, before: &str) -> Result<()> {
+        if self.turn.is_empty() || !speech::has_speech(text) {
+            return Ok(());
+        }
+        let Some(pid) = self.player()? else { return Ok(()) };
+        let Some(loc) = self.entity_location(pid)? else { return Ok(()) };
+        let room = self.audience(loc)?;
+        let player = if player.is_some() && self.disguise()?.is_some() { Some("a disguised stranger") } else { player };
+        let lines = if room.is_empty() { Vec::new() } else { aloud(&room, text, player, before) };
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let tx = self.tx()?;
+        let now = self.now()?;
+        for (who, line) in lines {
+            let body = format!("Aloud, {who} said: “{line}”");
+            for (id, _) in &room {
+                self.db
+                    .execute(
+                        "INSERT INTO npc_memories(entity_id,at,source_turn,text)
+                    SELECT ?1,?2,?3,?4 WHERE NOT EXISTS(SELECT 1 FROM npc_memories WHERE source_turn=?3 AND entity_id=?1 AND text=?4)",
+                        params![id, now, self.turn, body],
+                    )
+                    .map_err(err)?;
+            }
+        }
+        tx.commit().map_err(err)
+    }
+
+    /// Talk this person was there for: the newest of it, whatever it was about, and older lines
+    /// that match the question. "What ship?" shares no word with "The Nautilus, at dawn".
+    pub(super) fn aloud_evidence(&self, id: i64, name: &str, query: &str, player_turn: &str) -> Result<Vec<String>> {
+        let row = |r: &rusqlite::Row| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?));
+        let mut rows: Vec<(i64, i64, String)> = Vec::new();
+        {
+            let mut q = self
+                .db
+                .prepare_cached(&format!("SELECT id,at,text FROM npc_memories WHERE entity_id=?1 AND source_turn IS NOT ?2 AND NOT {} ORDER BY id DESC LIMIT 8", personal("text")))
+                .map_err(err)?;
+            for hit in q.query_map(params![id, player_turn], row).map_err(err)? {
+                rows.push(hit.map_err(err)?);
+            }
+        }
+        if let Some(search) = memory::fts_query(&asked(query, name)) {
+            let mut q = self
+                .db
+                .prepare_cached(&format!(
+                    "SELECT m.id,m.at,m.text FROM npc_memory_fts JOIN npc_memories m ON m.id=npc_memory_fts.rowid
+                    WHERE npc_memory_fts MATCH ?1 AND m.entity_id=?2 AND m.source_turn IS NOT ?3 AND NOT {personal} ORDER BY rank LIMIT 4",
+                    personal = personal("m.text")
+                ))
+                .map_err(err)?;
+            for hit in q.query_map(params![search, id, player_turn], row).map_err(err)? {
+                rows.push(hit.map_err(err)?);
+            }
+        }
+        rows.sort();
+        rows.dedup();
+        Ok(rows.into_iter().map(|(_, at, s)| format!("{} — {}", clock::describe(at), excerpt(&s))).collect())
+    }
+
     pub(crate) fn perceived_turn(&self, id: i64, player_turn: &str, reply: &str) -> Result<Vec<String>> {
-        let mut q = self.db.prepare_cached("SELECT text FROM npc_memories WHERE entity_id=?1 AND source_turn IN (?2,?3) ORDER BY id").map_err(err)?;
+        let mut q = self.db.prepare_cached(&format!("SELECT text FROM npc_memories WHERE entity_id=?1 AND source_turn IN (?2,?3) AND {} ORDER BY id", personal("text"))).map_err(err)?;
         q.query_map(params![id, player_turn, reply], |r| r.get(0)).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)
     }
 
@@ -643,23 +822,16 @@ impl World {
     }
 
     pub(super) fn earlier_evidence(&self, id: i64, name: &str, query: &str, player_turn: &str, reply: &str) -> Result<Vec<String>> {
-        let query = words(query)
-            .split_whitespace()
-            .filter(|word| {
-                !matches!(*word, "ask" | "tell" | "remember" | "recall" | "know" | "heard" | "told" | "claim" | "question" | "witnessed" | "whisper" | "please")
-                    && !minds::mentioned(word, name)
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let Some(search) = memory::fts_query(&query) else { return Ok(Vec::new()) };
+        let Some(search) = memory::fts_query(&asked(query, name)) else { return Ok(Vec::new()) };
         let mut rows = Vec::new();
-        for (sql, kind) in [
-            (
-                "SELECT m.at,m.id,m.text,rank FROM npc_memory_fts JOIN npc_memories m ON m.id=npc_memory_fts.rowid
+        let mine = format!(
+            "SELECT m.at,m.id,m.text,rank FROM npc_memory_fts JOIN npc_memories m ON m.id=npc_memory_fts.rowid
                 WHERE npc_memory_fts MATCH ?1 AND m.entity_id=?2 AND m.source_turn IS NOT ?3 AND m.source_turn IS NOT ?4
-                AND m.text NOT LIKE 'Heard % say (question):%'",
-                0,
-            ),
+                AND m.text NOT LIKE 'Heard % say (question):%' AND {}",
+            personal("m.text")
+        );
+        for (sql, kind) in [
+            (mine.as_str(), 0),
             (
                 "SELECT b.at,b.fact_id,CASE WHEN b.how='saw' THEN 'Witnessed: ' ELSE 'Told (claim): ' END || f.summary,rank
                 FROM fact_fts JOIN facts f ON f.id=fact_fts.rowid JOIN beliefs b ON b.fact_id=f.id
@@ -687,6 +859,18 @@ impl World {
         rows.sort_by_key(|r| (r.0, r.1, r.2));
         Ok(rows.into_iter().map(|(at, _, _, s, _)| format!("{} — {}", clock::describe(at), excerpt(&s))).collect())
     }
+}
+
+/// The words of a question worth searching a person's memory for.
+fn asked(query: &str, name: &str) -> String {
+    words(query)
+        .split_whitespace()
+        .filter(|word| {
+            !matches!(*word, "ask" | "tell" | "remember" | "recall" | "know" | "heard" | "told" | "claim" | "question" | "witnessed" | "whisper" | "please" | "aloud" | "said")
+                && !minds::mentioned(word, name)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub(super) fn excerpt(s: &str) -> String {
@@ -817,6 +1001,62 @@ mod tests {
             assert_eq!(seen.contains("coin"), id == nia);
             assert_eq!(seen.contains("rose"), id == pell);
         }
+    }
+
+    #[test]
+    fn everyone_there_remembers_what_was_said_aloud() {
+        let (mut w, p, oda, pell) = room();
+        let nia = w.add_entity("npc", "Nia", None, 2).unwrap();
+        w.db.execute("INSERT INTO npc_minds(entity_id) VALUES(?1)", [nia]).unwrap();
+        w.seed_mind(nia, "Careful.", &[], "neutral").unwrap();
+        w.learn("entity", nia, "known").unwrap();
+        let ask = "I raise my voice. “What was the last ship in?”";
+        w.set_turn("p", "").unwrap();
+        w.record_aloud(ask, Some("Wren"), "").unwrap();
+        w.set_turn("n", "v").unwrap();
+        w.record_aloud("Oda sets down a mug. “The Nautilus, out of Dunwall. Know it?” Pell grunts.", None, ask).unwrap();
+        w.set_turn("", "").unwrap();
+        for (id, name) in [(oda, "Oda"), (pell, "Pell")] {
+            assert_eq!(w.aloud_evidence(id, name, "What did she say?", "next").unwrap().len(), 1);
+            // It never reads as a personal memory, and asks for no reaction.
+            assert!(w.memories_shown(id).is_empty() && w.perceived_turn(id, "p", "n").unwrap().is_empty());
+            let view = w.viewpoints("Wren", &format!("I ask {name}, “What ship was it?”"), &[], "next").unwrap();
+            assert!(view.contains("Aloud, Oda said: “The Nautilus, out of Dunwall.”") && !view.contains("no recorded answer"), "{view}");
+        }
+        assert!(w.reaction_jobs("p", "n", "Wren").unwrap().is_empty());
+        // Someone who wasn't there can't tell you.
+        w.move_entity(nia, w.entity_location(p).unwrap().unwrap()).unwrap();
+        let view = w.viewpoints("Wren", "I ask Nia, “What ship was it?”", &[], "next").unwrap();
+        assert!(view.contains("no recorded answer") && !view.contains("Nautilus"), "{view}");
+        // Undone with the reply that told it.
+        w.sync(&[super::super::undo::Live { id: "n".into(), variant: "other".into() }], None).unwrap();
+        assert!(w.aloud_evidence(pell, "Pell", "ship", "next").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_secret_is_never_kept_as_open_talk() {
+        let room = vec![(1, "Oda".to_string()), (2, "Pell".to_string())];
+        for (text, player, before) in [
+            ("I whisper to Oda, “Copper.” “Nice night,” I say.", Some("Wren"), ""),
+            ("I tell Oda, “Copper.”", Some("Wren"), ""),
+            ("I tell a stranger, “Copper.”", Some("Wren"), ""),
+            ("I think, “Copper.”", Some("Wren"), ""),
+            ("OOC: “Copper.”", Some("Wren"), ""),
+            ("“Pell, it's copper.”", Some("Wren"), ""),
+            ("“Copper,” Oda says.", None, "I whisper to Oda, “Copper.”"),
+            ("“Copper, got it,” Oda says.", None, "I tell Oda, “It's copper.”"),
+            ("Across town, Nia says, “Copper.”", None, ""),
+            ("Oda tells Pell, “Copper.” She nods. “All of it.”", None, ""),
+            ("“Copper?” Oda asks.", None, ""),
+        ] {
+            assert!(aloud(&room, text, player, before).is_empty(), "{text}: {:?}", aloud(&room, text, player, before));
+        }
+        let said = |text: &str| aloud(&room, text, None, "");
+        assert_eq!(said("“Storm's coming,” Pell says to you."), [("Pell".to_string(), "Storm's coming,".to_string())]);
+        assert_eq!(said("[Oda]\n“Storm's coming.”")[0].0, "Oda");
+        assert_eq!(said("Oda leans toward Pell. “Storm's coming.”")[0].0, "Oda");
+        assert_eq!(said("“Storm's coming,” a sailor says.")[0].0, "someone here");
+        assert!(said("“Storm's coming,” you say.").is_empty());
     }
 
     #[test]

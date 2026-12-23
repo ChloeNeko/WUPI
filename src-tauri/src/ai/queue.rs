@@ -198,7 +198,9 @@ impl Pause {
 
     /// A local answer finished: `slot` it was written in, how many tokens and how fast.
     pub fn note(&self, slot: u64, tokens: u64, speed: f64) {
-        if tokens < MIN_TOKENS || !speed.is_finite() || speed <= 0.0 {
+        // The Performer's answers are written side by side, as many as there are people: slow
+        // because they share, not because something else has the GPU.
+        if tokens < MIN_TOKENS || !speed.is_finite() || speed <= 0.0 || super::engine::PERFORMERS.iter().any(|s| *s as u64 == slot) {
             return;
         }
         let kind = if slot == super::engine::SLOT_NARRATOR as u64 {

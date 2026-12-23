@@ -95,8 +95,49 @@ pub fn has_speech(text: &str) -> bool {
 /// A character saying "never whisper" is not an instruction to the game.
 pub fn private_exchange(text: &str) -> bool {
     static PRIVATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
-        regex::Regex::new(r"(?i)\b(?:whisper(?:s|ed|ing)?|confid(?:e|es|ed|ing)|privately|in private|in confidence|only to|out of earshot|into [^.!?\n]{1,60}['’]s ear)\b").unwrap());
-    PRIVATE.is_match(text) && pieces(text).iter().any(|(quoted, part)| !quoted && PRIVATE.is_match(part))
+        // "Only to find the door locked" is no confidence, "only to Oda" is.
+        regex::Regex::new(r"(?i)\b(?:whisper(?:s|ed|ing)?|confid(?:e|es|ed|ing)|privately|in private|in confidence|only to (?:you|me|him|her|them|us|the|(?-i:\p{Lu})\p{L}*)|out of earshot|into [^.!?\n]{1,60}['’]s ear)\b").unwrap());
+    // Rain and silk whisper all the time in prose, and nobody is keeping a secret.
+    static SCENERY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+        regex::Regex::new(r"(?i)\b(?:wind|breeze|rain|snow|sleet|leaves|branches|trees|pines|grass|reeds|waves|water|tide|surf|sea|river|sand|silk|fabric|cloth|curtains?|pages|paper|embers|flames|fire|skirts?|robes?|cloaks?)\s+(?:\p{L}+ly\s+)?whisper(?:s|ed|ing)?\b").unwrap());
+    PRIVATE.is_match(text) && pieces(text).iter().any(|(quoted, part)| !quoted && PRIVATE.is_match(&SCENERY.replace_all(part, "")))
+}
+
+/// Said to someone in particular ("I tell Oda", "she says to Pell") rather than to the player or
+/// to the whole company. Call with the words around a line, never with the line itself.
+pub fn told_someone(around: &str) -> bool {
+    static TOLD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+        regex::Regex::new(r"(?i)\b(?:tell|tells|told|telling|(?:say|says|said|saying|mutters?|muttered|murmurs?|murmured|speaks?|spoke) to)\s+((?:the|an?)\s+)?([\p{L}'’-]+)").unwrap());
+    const ALL: [&str; 22] = ["you", "me", "us", "myself", "everyone", "everybody", "anyone", "all", "if", "whether", "that", "by", "from", "how", "what", "which", "who", "where", "when", "no", "more", "it"];
+    const COMPANY: [&str; 25] = ["table", "room", "group", "crowd", "company", "party", "others", "house", "hall", "tavern", "bar", "crew", "whole", "entire", "assembled", "truth", "story", "tale", "time", "rest", "difference", "news", "lie", "joke", "different"];
+    TOLD.captures_iter(around).any(|c| {
+        let word = c[2].to_lowercase();
+        !(if c.get(1).is_some() { &COMPANY[..] } else { &ALL[..] }).contains(&word.as_str())
+    })
+}
+
+/// Happening where the people here can't see or hear it.
+pub fn offscreen(around: &str) -> bool {
+    static AWAY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+        regex::Regex::new(r"(?i)\b(?:offscreen|off-screen|across town|elsewhere|out of sight|unbeknownst|secretly)\b").unwrap());
+    AWAY.is_match(around)
+}
+
+/// True when `line` repeats something from `told`: "Violet, got it" gives away what one person
+/// was just told as surely as the telling did.
+pub fn echoes(told: &str, line: &str) -> bool {
+    const PLAIN: [&str; 43] = [
+        "that", "this", "with", "have", "what", "your", "will", "know", "there", "here", "from", "they", "them", "then", "than", "when", "where", "about", "just", "like", "want", "need", "think",
+        "tell", "come", "going", "good", "well", "been", "were", "some", "would", "could", "should", "right", "time", "back", "look", "make", "take", "into", "over", "never",
+    ];
+    let known: std::collections::HashSet<String> =
+        spoken(told).iter().flat_map(|s| words(s)).filter(|w| w.chars().count() >= 4 && !PLAIN.contains(&w.as_str())).collect();
+    !known.is_empty() && spoken(line).iter().flat_map(|s| words(s)).any(|w| known.contains(&w))
+}
+
+/// Only what is outside the quotation marks.
+pub fn around(text: &str) -> String {
+    pieces(text).into_iter().map(|(said, p)| if said { "“…”" } else { p }).collect()
 }
 
 /// A spoken question can mention a bystander without addressing them. When
@@ -167,6 +208,28 @@ mod tests {
         assert!(!only_speech("I punch Pell. \"Die!\"", &names));
         assert!(!only_speech("\"Fine,\" I say, and walk out the door.", &names));
         assert!(!only_speech("I head for the door.", &names), "no speech at all");
+    }
+
+    #[test]
+    fn only_real_confidences_are_private() {
+        for text in ["I whisper to Oda, “Copper.”", "“Copper,” Oda says, only to Pell.", "Oda leans in and whispers. “Copper.”", "“Copper,” she breathes into Pell's ear."] {
+            assert!(private_exchange(text), "{text}");
+        }
+        for text in ["Rain whispers against the glass. “Another round?”", "You hurry back, only to find the door locked.", "“Never whisper in my tavern,” Oda says.", "Her silk robes softly whisper as she turns."] {
+            assert!(!private_exchange(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_line_to_one_person_is_told_from_a_line_to_all() {
+        for text in ["I tell Oda, ", " she says to Pell.", "Oda tells the smith ", "Pell told him ", "I tell them "] {
+            assert!(told_someone(text), "{text}");
+        }
+        for text in ["Brenna tells the whole table ", "I tell everyone, ", " she tells you.", " he says to the room.", "I ask Oda, ", "You can't tell if she heard.", "He tells the truth."] {
+            assert!(!told_someone(text), "{text}");
+        }
+        assert!(echoes("I tell Pell, “The sign is violet.”", "“Violet it is,” Pell says."));
+        assert!(!echoes("I tell Pell, “The sign is violet.”", "“Another ale?” Oda asks."));
     }
 
     #[test]
