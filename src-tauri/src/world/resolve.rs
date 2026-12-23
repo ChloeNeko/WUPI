@@ -1396,6 +1396,15 @@ impl World {
     /// Resolves the player's turn against the world. Call with the turn set to the player's
     /// message, so every change and roll is journaled under it.
     pub fn resolve_turn(&self, referee: &mut Referee, scene: &Scene, intent: &Intent) -> Result<Resolution> {
+        // All of the turn or none of it: a turn that failed partway would be tried again on top of
+        // what it had already done.
+        let tx = self.tx()?;
+        let out = self.resolve_actions(referee, scene, intent)?;
+        tx.commit().map_err(err)?;
+        Ok(out)
+    }
+
+    fn resolve_actions(&self, referee: &mut Referee, scene: &Scene, intent: &Intent) -> Result<Resolution> {
         let mut out = Resolution::default();
         let Some(pid) = scene.player else { return Ok(out) };
         if intent.ooc {

@@ -85,6 +85,11 @@ impl World {
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))).map_err(err)?;
             rows.collect::<std::result::Result<_, _>>().map_err(err)?
         };
+        // Prepared once: writing its journal triggers out again for every body took most of the time.
+        let mut write = self
+            .db
+            .prepare_cached("UPDATE entities SET health = ?2, stamina = ?3, heal_carry = ?4, rest_carry = ?5, tended = CASE WHEN ?2 >= 70 THEN 0 ELSE tended END WHERE id = ?1")
+            .map_err(err)?;
         for (id, kind, health, stamina, tended, carry_h, carry_s) in rows {
             if minutes >= FULL_RECOVERY {
                 self.db.execute("UPDATE entities SET health = 100, stamina = 100, tended = 0, heal_carry = 0, rest_carry = 0 WHERE id = ?1", params![id]).map_err(err)?;
@@ -108,12 +113,7 @@ impl World {
             if same {
                 continue;
             }
-            self.db
-                .execute(
-                    "UPDATE entities SET health = ?2, stamina = ?3, heal_carry = ?4, rest_carry = ?5, tended = CASE WHEN ?2 >= 70 THEN 0 ELSE tended END WHERE id = ?1",
-                    params![id, nh.max(health), ns.max(stamina), ch, cs],
-                )
-                .map_err(err)?;
+            write.execute(params![id, nh.max(health), ns.max(stamina), ch, cs]).map_err(err)?;
         }
         Ok(())
     }

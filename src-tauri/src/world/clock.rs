@@ -182,9 +182,11 @@ impl World {
     /// Moves time forward and returns the new time. Time never runs backwards. Every living body
     /// heals and gets its breath back for the time that passed (body.rs).
     pub fn advance(&self, minutes: i64) -> Result<i64> {
+        let tx = self.tx()?;
         let t = self.now()? + minutes.max(0);
         self.set_now(t)?;
         self.recover(minutes)?;
+        tx.commit().map_err(super::err)?;
         Ok(t)
     }
 }

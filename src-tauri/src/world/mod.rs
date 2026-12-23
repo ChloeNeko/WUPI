@@ -98,10 +98,37 @@ pub fn check_save(path: &Path) -> Result<()> {
     }
 }
 
+/// See `World::tx`. Dropped without a commit, everything since it began is taken back.
+pub(crate) struct Tx<'a> {
+    db: &'a Connection,
+    part: bool,
+    done: bool,
+}
+
+impl Tx<'_> {
+    pub(crate) fn commit(mut self) -> rusqlite::Result<()> {
+        self.db.execute_batch(if self.part { "RELEASE part" } else { "COMMIT" })?;
+        self.done = true;
+        Ok(())
+    }
+}
+
+impl Drop for Tx<'_> {
+    fn drop(&mut self) {
+        // An error can have ended the transaction already; there's nothing left to take back then.
+        if !self.done && !self.db.is_autocommit() {
+            let _ = self.db.execute_batch(if self.part { "ROLLBACK TO part; RELEASE part" } else { "ROLLBACK" });
+        }
+    }
+}
+
 impl World {
-    /// A write transaction holding the write lock from its first statement (BEGIN IMMEDIATE).
-    pub(crate) fn tx(&self) -> Result<rusqlite::Transaction<'_>> {
-        rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate).map_err(err)
+    /// A write transaction holding the write lock from its first statement (BEGIN IMMEDIATE), or
+    /// a part of the one already open. All of it happens or none does.
+    pub(crate) fn tx(&self) -> Result<Tx<'_>> {
+        let part = !self.db.is_autocommit();
+        self.db.execute_batch(if part { "SAVEPOINT part" } else { "BEGIN IMMEDIATE" }).map_err(err)?;
+        Ok(Tx { db: &self.db, part, done: false })
     }
 
     pub fn open(path: &Path) -> Result<World> {
@@ -128,6 +155,8 @@ impl World {
         // outright, with no wait at all, when the file changed in between.
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON; PRAGMA busy_timeout=10000;")
             .map_err(err)?;
+        // Room for the statements every turn runs over and over.
+        db.set_prepared_statement_cache_capacity(64);
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(err)?;
         if version < VERSION {
             // A failed schema installation must leave the previous version usable.
@@ -246,15 +275,13 @@ impl World {
     }
 
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
-        self.db
-            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0))
-            .optional()
-            .map_err(err)
+        self.db.prepare_cached("SELECT value FROM meta WHERE key = ?1").map_err(err)?.query_row(params![key], |r| r.get(0)).optional().map_err(err)
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         self.db
-            .execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, value])
+            .prepare_cached("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+            .and_then(|mut q| q.execute(params![key, value]))
             .map(|_| ())
             .map_err(err)
     }
