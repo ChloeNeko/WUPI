@@ -14,7 +14,8 @@
  * PC: GitHub has them.
  *
  * Needs the GitHub CLI signed in once (winget install GitHub.cli, then gh auth login) and the
- * signing key at %USERPROFILE%\.tauri\wupi.key.
+ * signing key at Keys\wupi.key in this folder, which git ignores: it never goes to GitHub or into a
+ * release, and nothing is released while git could see it.
  *
  * Keep a copy of that key somewhere safe. Installed copies only take updates signed with it, and
  * WUPI holds just its public half, so a lost key means everyone downloads the next version by hand
@@ -22,12 +23,11 @@
  */
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 
 const REPO = "ChloeNeko/WUPI";
 const ROOT = join(import.meta.dir, "..");
-const KEY = join(homedir(), ".tauri", "wupi.key");
+const KEY = join(ROOT, "Keys", "wupi.key");
 const BUNDLE = join(ROOT, "src-tauri", "target", "release", "bundle", "nsis");
 
 const pink = (s: string) => `\x1b[95m${s}\x1b[0m`;
@@ -83,6 +83,7 @@ const notes = notesAt >= 0 && args[notesAt + 1] ? args[notesAt + 1] : "";
 
 // Checks, before anything changes.
 if (!existsSync(KEY)) fail(`The signing key isn't at ${KEY}`);
+for (const f of [KEY, `${KEY}.pub`]) if (!run("git", ["check-ignore", "-q", f], { quiet: true }).ok) fail(`Git doesn't ignore ${f}, so it could end up on GitHub. Put /Keys/ back in .gitignore.`);
 if (publish) {
   if (!run("gh", ["--version"], { quiet: true }).ok) fail("The GitHub CLI isn't installed. Run: winget install GitHub.cli (then open a new terminal)");
   if (!run("gh", ["auth", "status"], { quiet: true }).ok) fail("Sign the GitHub CLI in first: gh auth login");

@@ -44,6 +44,8 @@ export default defineConfig(() => ({
           port: 1421,
         }
       : undefined,
+    // Vite's own list, and the signing key: the dev server hands out any other file in the folder.
+    fs: { deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/Keys/**", "*.key", "*.key.pub"] },
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
       // Session logs are written all the time while WUPI runs; the engine, models and the
