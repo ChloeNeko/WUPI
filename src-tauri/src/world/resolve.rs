@@ -2354,6 +2354,8 @@ impl World {
                     }
                     if kind == "steal" && c.degree.succeeded() && let Some(t) = target.filter(|t| matches!(t.kind, Kind::Item | Kind::Ware)) {
                         self.db.execute("UPDATE items SET owner_id = ?2, location_id = NULL, for_sale = 0 WHERE id = ?1", params![t.id, pid]).map_err(err)?;
+                    } else if kind == "steal" && c.degree.succeeded() {
+                        out.lines.extend(self.settle_theft(pid, person.map(|b| b.id), &a.how, a.target_name.as_deref())?);
                     }
                     if kind == "pick" && c.degree.succeeded() && let Some(t) = target.filter(|t| t.kind == Kind::Feature) {
                         self.db.execute("UPDATE features SET active = 0 WHERE id = ?1 AND kind = 'trap'", params![t.id]).map_err(err)?;
@@ -3060,6 +3062,33 @@ mod tests {
         let i = Intent { actions: vec![Action { kind: "steal".into(), target_name: Some("tallow stub".into()), ..Default::default() }], ..Default::default() };
         let r = w.resolve_turn(&mut Referee::seeded(5), &s, &i).unwrap();
         assert!(r.lines[0].starts_with("Wren tries to steal the tallow stub: "), "{:?}", r.lines);
+    }
+
+    #[test]
+    fn a_successful_theft_always_leaves_with_something() {
+        let (mut took, mut later, mut caught) = (0, 0, 0);
+        for seed in 0..40 {
+            let (w, p, _, _, oda) = tavern();
+            w.db.execute("INSERT INTO items (id, name, owner_id) VALUES (77, 'brass key', ?1)", params![oda]).unwrap();
+            let s = w.scene().unwrap();
+            let after = if seed % 2 == 0 { "lift the brass key off her belt" } else { "lift the letter from her apron" };
+            let i = Intent { actions: vec![Action { kind: "steal".into(), target: Some(local(&s, "Oda")), how: after.into(), ..Default::default() }], ..Default::default() };
+            let r = w.resolve_turn(&mut Referee::seeded(seed), &s, &i).unwrap();
+            let owner: i64 = w.db.query_row("SELECT owner_id FROM items WHERE id = 77", [], |r| r.get(0)).unwrap();
+            let loot = w.loot("p1", "").unwrap();
+            if r.lines[0].contains("caught in the act") {
+                caught += 1;
+                assert!(owner == oda && loot.is_none());
+            } else if seed % 2 == 0 {
+                took += 1;
+                assert!(owner == p && loot.is_none() && r.lines.iter().any(|l| l == "Wren now has the brass key."), "{:?}", r.lines);
+            } else {
+                later += 1;
+                assert!(owner == oda && loot.unwrap().item == "letter");
+                assert!(w.loot("p2", "").unwrap().is_none(), "only on the turn it happened");
+            }
+        }
+        assert!(took > 0 && later > 0 && caught > 0);
     }
 
     #[test]

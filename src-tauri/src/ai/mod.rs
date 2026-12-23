@@ -1135,8 +1135,7 @@ impl Ai {
             let player = player.filter(|m| !m.text.trim().is_empty());
             // Re-index only sensitive legacy passages. The original text still
             // determines edit identity, even when two whispers look alike in public.
-            let private = speech::private_exchange(&reply.text) || player.is_some_and(|m|
-                speech::private_exchange(&m.text) || (speech::dialogue_question(&m.text) && speech::has_speech(&reply.text)));
+            let private = speech::private_exchange(&reply.text) || player.is_some_and(|m| speech::private_exchange(&m.text));
             let revision = format!("{}:{}:{}", if private {2} else {1}, player.map(|m| story::variant(&m.text)).unwrap_or_default(), story::variant(&reply.text));
             // The newest reply is stamped with the story's time as it stands, and so is one the
             // player answered before it was ever indexed: nothing has moved the clock since.
@@ -1324,12 +1323,17 @@ impl Ai {
             }
         }
         // In a directed exchange use only that listener's personal retrieval, even
-        // if a global passage is a much closer semantic match.
-        if s.systems.world && s.systems.performer
-            && (speech::dialogue_question(&s.history[last].text) || w.shared_scene().unwrap_or(true)
-                || w.focus_listener(&s.history[last].text, &s.history[last].cue).is_ok_and(|id| id.is_some())) {
-            return found;
+        // if a global passage is a much closer semantic match. In company, only what
+        // happened in the open can come back: whoever was there knows it too.
+        let company = s.systems.world && s.systems.performer && w.shared_scene().unwrap_or(true);
+        if s.systems.world && s.systems.performer {
+            let text = &s.history[last].text;
+            let focused = w.focus_listener(text, &s.history[last].cue).is_ok_and(|id| id.is_some());
+            if speech::private_exchange(text) || (speech::dialogue_question(text) && focused) || (!company && (focused || speech::dialogue_question(text))) {
+                return found;
+            }
         }
+        let shared = |turn: &str| s.history.iter().position(|m| m.id == turn).is_some_and(|i| privacy::open(&s.history, i));
         let visible: std::collections::HashSet<String> = s.history[start.min(last)..].iter().map(|m| m.id.clone()).collect();
         let words = format!("{}\n{}", terms.join(" "), s.history[last].text);
         let limit = if q.vec.is_some() { MAX_MEMORIES } else { 2 };
@@ -1344,7 +1348,7 @@ impl Ai {
                     if (!ok && answer != Some(h.id)) || memories_seen.contains(&key) || chars + h.text.len() > MEMORY_NOTE_CHARS {
                         continue;
                     }
-                    if picked.iter().any(|(_, previous): &(String, memory::Hit)| previous.text == h.text) {
+                    if picked.iter().any(|(_, previous): &(String, memory::Hit)| previous.text == h.text) || (company && !shared(&h.turn)) {
                         continue;
                     }
                     chars += h.text.len();
@@ -1356,7 +1360,7 @@ impl Ai {
                 picked.sort_by_cached_key(|(_, h)| (h.at, s.history.iter().position(|m| m.id == h.turn).unwrap_or(usize::MAX), h.id));
                 found.memories = picked
                     .into_iter()
-                    .map(|(key, h)| story::Memory { key, when: h.when(), place: h.place, text: h.text })
+                    .map(|(key, h)| story::Memory { key, when: h.when(), shared: shared(&h.turn), place: h.place, text: h.text })
                     .collect();
             }
             Err(e) => eprintln!("[ai] memory search failed: {e}"),
@@ -2314,7 +2318,7 @@ impl Ai {
         if sys.performer && !leaving && (!said.is_empty() || last.text.to_ascii_lowercase().contains(" that ")) {
             let mut w = lock(&world);
             w.set_turn(&last.id, "")?;
-            let result = w.record_perceptions(&last.text, Some(&player_name));
+            let result = w.record_perceptions(&last.text, Some(&player_name)).and_then(|_| w.record_aloud(&last.text, Some(&player_name), ""));
             w.set_turn("", "")?;
             result?;
         }
@@ -2608,6 +2612,12 @@ impl Ai {
         // What the tracker's quotes are checked against: the narration as it reads it, without
         // its dialogue and with the teller's "I" as their name (compose::as_told).
         let plain = compose::as_told(s, &crate::world::speech::without(&reply.text));
+        // A theft the referee ruled a success on the turn this answers.
+        let (loot, player_id) = {
+            let w = lock(&world);
+            let answers = s.history.len().checked_sub(2).and_then(|i| s.history.get(i)).filter(|m| m.role == "player" && !m.afterword);
+            (answers.map(|m| w.loot(&m.id, &m.text)).transpose()?.flatten(), w.player()?)
+        };
         // What an applied batch did, for the change notice, and where it sits in the journal, so
         // the notice's Undo can take back exactly that batch (World::untrack). The span is kept
         // outside the journal, like the notice itself.
@@ -2651,8 +2661,10 @@ impl Ai {
                     let proposed = deltas.len();
                     let deltas = ids.back(deltas);
                     let (deltas, moved) = crate::world::delta::own_changes(deltas, &voice, &plain);
+                    let raw = deltas.clone();
                     let (deltas, tidied) = crate::world::delta::tidy(deltas, &seen, &plain);
-                    for n in moved.iter().chain(&tidied) {
+                    let (deltas, stolen) = crate::world::theft::secure(deltas, &raw, loot.as_ref(), player_id, &plain);
+                    for n in moved.iter().chain(&tidied).chain(&stolen) {
                         eprintln!("[ai] tracker: {n}");
                     }
                     // Applied even when the player has already sent their next message: that turn
@@ -2665,7 +2677,7 @@ impl Ai {
                     let deltas = w.without_noops(deltas)?;
                     // The refusals count the changes that are left, so a retry is shown those,
                     // in the ids the tracker was shown.
-                    if deltas.len() != proposed || !moved.is_empty() || !tidied.is_empty() {
+                    if deltas.len() != proposed || !moved.is_empty() || !tidied.is_empty() || stolen.is_some() {
                         shown = json!({ "changes": ids.shown_again(&deltas) }).to_string();
                     }
                     let rested = w.meta("rested")?.as_deref() == Some("1");
@@ -2916,16 +2928,17 @@ impl Ai {
             w.set_turn(&reply.id, &variant)?;
             let visible = if isolated { reply.text.split('[').next().unwrap_or_default() } else { &reply.text };
             let result = if visible.trim().is_empty() { Ok(()) } else { w.record_perceptions(visible, None) };
+            // An answer given in front of others is heard by them too, whichever way it was written.
+            let result = result.and_then(|_| w.record_aloud(&reply.text, None, player_msg.map(|m| m.text.as_str()).unwrap_or("")));
             w.set_turn("", "")?;
             result?;
             w.reaction_jobs(player_turn, &reply.id, &player_name)?
         };
         let started = std::time::Instant::now();
         let mut reactions = Vec::new();
-        for job in jobs {
-            let prompt = compose::performer_prompt(s, &job.body);
-            let schema = minds::personal_schema(job.id, &job.peers);
-            let out: CastOut<minds::Reaction> = self.ask(queue::PREP, "performer", || profiles::data(engine::SLOT_PERFORMER, &prompt, 340, 0.4, schema.clone())).await?;
+        let asked = jobs.iter().map(|job| (compose::performer_prompt(s, &job.body), minds::personal_schema(job.id, &job.peers))).collect();
+        let answers: Vec<CastOut<minds::Reaction>> = self.perform_all("performer", 340, asked).await?;
+        for (job, out) in jobs.into_iter().zip(answers) {
             if let Some(mut reaction) = out.cast.into_iter().find(|r| r.id == job.id) {
                 job.restrict(&mut reaction);
                 reactions.push((reaction, job.peers));
@@ -2945,6 +2958,25 @@ impl Ai {
             reactions.iter().map(|(c, _)| format!("{} trust {:+} affection {:+} fear {:+}", c.id, c.trust, c.affection, c.fear)).collect::<Vec<_>>().join("; ")
         );
         Ok(())
+    }
+
+    /// One request a person, each with only their own evidence, spread over the Performer's slots
+    /// so the next turn waits about as long for three people as for one. Answers come back in the
+    /// order they were asked for; one that fails for good fails them all, to be retried together.
+    async fn perform_all<T: serde::de::DeserializeOwned>(&self, label: &str, tokens: u32, asked: Vec<(String, Value)>) -> Result<Vec<T>, String> {
+        let lanes = engine::PERFORMERS.iter().enumerate().map(|(lane, &slot)| {
+            let mine: Vec<_> = asked.iter().enumerate().skip(lane).step_by(engine::PERFORMERS.len()).collect();
+            async move {
+                let mut out = Vec::with_capacity(mine.len());
+                for (i, (prompt, schema)) in mine {
+                    out.push((i, self.ask::<T>(queue::PREP, label, || profiles::data(slot, prompt, tokens, 0.4, schema.clone())).await?));
+                }
+                Ok::<_, String>(out)
+            }
+        });
+        let mut done: Vec<(usize, T)> = futures_util::future::try_join_all(lanes).await?.into_iter().flatten().collect();
+        done.sort_by_key(|(i, _)| *i);
+        Ok(done.into_iter().map(|(_, v)| v).collect())
     }
 
     /// A card with scenario sections (Goal, Milestones, Endings, Timeline): the Scenarist turns
@@ -3102,16 +3134,18 @@ impl Ai {
             if !w.danger_lock(here)? { return Ok(()) }
             w.need_plans(here)?
         };
+        let mut asked = Vec::with_capacity(ids.len());
+        let mut facing = Vec::with_capacity(ids.len());
         for id in ids {
-            let (job, targets, abilities) = {
-                let w = lock(&world);
-                let cast = w.cast_block(&[id], &player_name, false)?;
-                let (fight, targets, abilities) = w.fight_block(&[id], &player_name)?;
-                (format!("<fight/>\n<time>{}</time>\n{cast}\n{fight}", crate::world::clock::describe(w.now()?)), targets, abilities)
-            };
-            let prompt = compose::performer_prompt(s, &job);
-            let schema = crate::world::tactics::fight_schema(&[id], &targets, &abilities);
-            let out: CastOut<crate::world::tactics::Plan> = self.ask(queue::PREP, "performer fight", || profiles::data(engine::SLOT_PERFORMER, &prompt, 170, 0.4, schema.clone())).await?;
+            let w = lock(&world);
+            let cast = w.cast_block(&[id], &player_name, false)?;
+            let (fight, targets, abilities) = w.fight_block(&[id], &player_name)?;
+            let job = format!("<fight/>\n<time>{}</time>\n{cast}\n{fight}", crate::world::clock::describe(w.now()?));
+            asked.push((compose::performer_prompt(s, &job), crate::world::tactics::fight_schema(&[id], &targets, &abilities)));
+            facing.push((id, targets));
+        }
+        let answers: Vec<CastOut<crate::world::tactics::Plan>> = self.perform_all("performer fight", 170, asked).await?;
+        for ((id, targets), out) in facing.into_iter().zip(answers) {
             retry_busy(|| {
                 let mut w = lock(&world);
                 w.set_turn(&reply.id, &variant)?;
@@ -3961,8 +3995,10 @@ async fn prewarm_story(ai: Arc<Ai>, story: StoryIn) -> Result<Fate, String> {
     // Preserve the history window and thread snapshot at the same point as
     // before. Only submit the expensive cache fill after tracking commits.
     // Rendering also checkpoints the GM notebook when the narrator is remote.
+    let company = || ai.world(&chat).and_then(|w| lock(&w).shared_scene()).ok();
+    let alone_or_not = company();
     let prompt = ai.narrator_prompt(&story, Open::None, None, &Query::default()).await;
-    let warm_prompt = (!ai.engine.narrator.is_offline() && !api::narrating()).then_some(prompt);
+    let mut warm_prompt = (!ai.engine.narrator.is_offline() && !api::narrating()).then_some(prompt);
     // Each switch is read once here, so a turn's background work agrees with itself.
     let sys = story.systems.clone();
     // Nothing of the world is built or read until the player has answered the introduction:
@@ -4071,6 +4107,11 @@ async fn prewarm_story(ai: Arc<Ai>, story: StoryIn) -> Result<Fate, String> {
     if story.history.last().is_none_or(|m| m.role != "player") {
         ai.sync_memory(&story)?;
     }
+    // Someone joined or left: the next turn's prompt shows the past the other way (privacy.rs),
+    // so read that one while the player reads, not while they wait.
+    if warm_prompt.is_some() && world_on && company() != alone_or_not {
+        warm_prompt = Some(ai.narrator_prompt(&story, Open::None, None, &Query::default()).await);
+    }
     // Subscribe before releasing the lock, including when a turn is already
     // waiting. That turn's acquisition invalidates this work immediately.
     let warm = warm_prompt.map(|prompt| (prompt, ai.slot0.interrupt.subscribe()));
@@ -4093,7 +4134,10 @@ async fn prewarm_story(ai: Arc<Ai>, story: StoryIn) -> Result<Fate, String> {
     if world_on && !ai.engine.narrator.is_offline() {
         let warm: Vec<(u32, &str, String)> = [
             (sys.tracker, engine::SLOT_TRACKER, "tracker warmup", compose::tracker_prefix(&story)),
-            (sys.performer, engine::SLOT_PERFORMER, "performer warmup", compose::performer_prefix(&story)),
+            (sys.performer, engine::PERFORMERS[0], "performer warmup", compose::performer_prefix(&story)),
+            // With company, several people may react to the next reply.
+            (sys.performer && company() == Some(true), engine::PERFORMERS[1], "performer warmup", compose::performer_prefix(&story)),
+            (sys.performer && company() == Some(true), engine::PERFORMERS[2], "performer warmup", compose::performer_prefix(&story)),
         ]
         .into_iter()
         .filter(|w| w.0)

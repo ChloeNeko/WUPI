@@ -151,7 +151,8 @@ impl World {
             "all" => "1".to_string(),
             _ => format!(
                 "(EXISTS (SELECT 1 FROM knowledge k WHERE k.subject = 'entity' AND k.subject_id = e.id AND k.state IN ('{NOTICED}', '{KNOWN}'))
-                  OR EXISTS (SELECT 1 FROM npc_memories m WHERE m.entity_id = e.id))"
+                  OR EXISTS (SELECT 1 FROM npc_memories m WHERE m.entity_id = e.id AND {}))",
+                super::perceptions::personal("m.text")
             ),
         };
         let like = format!("%{}%", search.trim().to_lowercase());
@@ -231,7 +232,7 @@ impl World {
             .optional()
             .map_err(err)?;
         let memories: Vec<String> = {
-            let mut stmt = self.db.prepare("SELECT text FROM npc_memories WHERE entity_id = ?1 ORDER BY id DESC LIMIT 8").map_err(err)?;
+            let mut stmt = self.db.prepare(&format!("SELECT text FROM npc_memories WHERE entity_id = ?1 AND {} ORDER BY id DESC LIMIT 8", super::perceptions::personal("text"))).map_err(err)?;
             let rows = stmt.query_map(params![id], |r| r.get::<_, String>(0)).map_err(err)?;
             let mut v: Vec<String> = rows.collect::<std::result::Result<_, _>>().map_err(err)?;
             v.reverse();

@@ -962,7 +962,7 @@ impl World {
                                 _ => {}
                             }
                         }
-                        None if locked && Some(id) == player => no(i, "nothing new can appear while enemies have the player cornered".into()),
+                        None if locked && Some(id) == player && !self.just_stolen(item)? => no(i, "nothing new can appear while enemies have the player cornered".into()),
                         None if Some(id) == player && self.bought_this_turn(item)? => {
                             no(i, "the engine already handed over what the player character bought or made this turn; leave it out".into())
                         }

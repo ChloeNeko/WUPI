@@ -33,6 +33,7 @@ pub mod scenario;
 pub mod sim;
 pub mod speech;
 pub mod tactics;
+pub mod theft;
 pub mod threads;
 pub mod undo;
 pub mod words;
