@@ -51,7 +51,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdEMDdENzcyM0Y3MTkyNzgKUldSNGtuRS9jdGNIZlJzd0ljZnk0U1hNQ3hyeEltazNHQkozZUFpQlBzL2tUVWpNY3B2Z2dsZjAK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFDRDhFRjVEQTI5QzlGM0IKUldRN241eWlYZS9ZSE5tNGpRaXB4QmZocWxQQkVWbzVrZHl3NjhPWG1wQnN1UkpNbmNjVGdnUjEK",
       "endpoints": ["https://github.com/ChloeNeko/WUPI/releases/latest/download/latest.json"],
       "windows": {
         "installMode": "passive"

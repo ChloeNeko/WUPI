@@ -15,6 +15,10 @@
  *
  * Needs the GitHub CLI signed in once (winget install GitHub.cli, then gh auth login) and the
  * signing key at %USERPROFILE%\.tauri\wupi.key.
+ *
+ * Keep a copy of that key somewhere safe. Installed copies only take updates signed with it, and
+ * WUPI holds just its public half, so a lost key means everyone downloads the next version by hand
+ * once (the first key was lost after 0.4.0).
  */
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
