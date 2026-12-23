@@ -101,7 +101,7 @@ export function BringStories({ setting, stories, leave = "Start Anew", onClose, 
         <p className="mt-2 max-w-sm text-[14px] leading-relaxed text-muted-foreground">
           {done
             ? `${brought.length === 1 ? "The story goes" : "The stories go"} on from the same moment. The first ${brought.length === 1 ? "save is" : "saves are"} still in Saves, unchanged.`
-            : "Everything so far comes along, as a new save. What the character's card says about places and people still comes first."}
+            : "Everything so far comes along, as a new save. What the character's card says still comes first."}
         </p>
 
         {!done && (
