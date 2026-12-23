@@ -262,8 +262,8 @@ impl World {
     }
 
     /// The town the player is in goes on around them: what's being built gets done, business is
-    /// done and prices move, a day at a time. Nobody moves in and nothing is carried off under
-    /// their nose.
+    /// done and prices move, a day at a time. What lies in its streets is picked over, unless
+    /// that's where they stand.
     fn catch_up_town(&self, referee: &mut Referee, town: i64) -> Result<Vec<i64>> {
         let now = self.now()?;
         let elapsed = now - self.db.query_row("SELECT updated_at FROM locations WHERE id = ?1", params![town], |r| r.get::<_, i64>(0)).map_err(err)?;
@@ -273,10 +273,40 @@ impl World {
         let tx = self.tx()?;
         let mut events = self.progress_projects(referee, town, now)?;
         events.extend(self.run_holdings_at(referee, town)?);
+        if self.player()?.map(|p| self.entity_location(p)).transpose()?.flatten() != Some(town) {
+            events.extend(self.scavenge(referee, town, 0, elapsed)?);
+        }
         self.drift_market(referee, town, elapsed)?;
         self.db.execute("UPDATE locations SET updated_at = ?2 WHERE id = ?1", params![town, now]).map_err(err)?;
         tx.commit().map_err(err)?;
         Ok(events)
+    }
+
+    /// The town the player is in, brought up to the present however they passed the time: a stay
+    /// at the inn, days on the road there, a jump ahead. Cheap; call every turn with the turn set.
+    pub fn town_goes_on(&self, referee: &mut Referee) -> Result<Vec<i64>> {
+        let Some(here) = self.player()?.map(|p| self.entity_location(p)).transpose()?.flatten() else { return Ok(Vec::new()) };
+        self.town_of(here)?.map_or(Ok(Vec::new()), |town| self.catch_up_town(referee, town))
+    }
+
+    /// The player walks out: everything up to now happened, or didn't, in front of them. Counted
+    /// from before their stay, a week at their own camp let someone move in and strip it in the
+    /// ten minutes they were gone. A town has days of its own (`town_goes_on`).
+    pub(super) fn leave(&self, from: i64, to: i64) -> Result<()> {
+        if from == to {
+            return Ok(());
+        }
+        let now = self.now()?;
+        self.db
+            .prepare_cached(
+                "WITH RECURSIVE
+                     out(id, depth) AS (SELECT ?1, 0 UNION ALL SELECT l.parent_id, depth + 1 FROM locations l JOIN out ON l.id = out.id WHERE l.parent_id IS NOT NULL AND depth < 11),
+                     into_(id, depth) AS (SELECT ?2, 0 UNION ALL SELECT l.parent_id, depth + 1 FROM locations l JOIN into_ ON l.id = into_.id WHERE l.parent_id IS NOT NULL AND depth < 11)
+                 UPDATE locations SET updated_at = ?3 WHERE id IN (SELECT id FROM out) AND id NOT IN (SELECT id FROM into_) AND kind <> 'settlement' AND updated_at < ?3",
+            )
+            .and_then(|mut q| q.execute(params![from, to, now]))
+            .map(|_| ())
+            .map_err(err)
     }
 
     /// Catches up a place the player is about to walk into, and what it's part of (the town
@@ -530,6 +560,68 @@ mod tests {
             }
         }
         assert!(taken > 20, "{taken} of 40");
+    }
+
+    #[test]
+    fn the_town_keeps_the_same_time_wherever_the_player_spends_it() {
+        // Three weeks at the inn, on the road, or in the square itself: the bridge gets built.
+        for stay in ["inn", "road", "square"] {
+            let w = World::in_memory().unwrap();
+            let p = w.ensure_player("Wren", "The Drowned Lantern").unwrap();
+            let inn = w.entity_location(p).unwrap().unwrap();
+            let town = w.add_location(None, "settlement", "Ashford", 0, "authored").unwrap();
+            w.add_settlement(town, 2, 2).unwrap();
+            w.db.execute("UPDATE locations SET parent_id = ?2 WHERE id = ?1", params![inn, town]).unwrap();
+            let road = w.add_location(None, "wilds", "North Road", 0, "authored").unwrap();
+            w.add_project("build", "The Bridge", town, None, 10.0, 5, json!({})).unwrap();
+            w.move_entity(p, if stay == "road" { road } else if stay == "square" { town } else { inn }).unwrap();
+            w.advance(DAY / 2).unwrap();
+            let mut r = Referee::seeded(1);
+            assert!(w.town_goes_on(&mut r).unwrap().is_empty(), "half a day changes nothing");
+            w.advance(3 * WEEK).unwrap();
+            w.move_entity(p, if stay == "road" { inn } else { w.entity_location(p).unwrap().unwrap() }).unwrap();
+            assert_eq!(w.town_goes_on(&mut r).unwrap().len(), 1, "{stay}");
+            assert!(w.town_goes_on(&mut r).unwrap().is_empty(), "once");
+        }
+    }
+
+    #[test]
+    fn nothing_happened_behind_the_players_back_while_they_were_there() {
+        let (mut changed, mut later) = (0, 0);
+        for seed in 0..30 {
+            let w = World::in_memory().unwrap();
+            let cave = w.add_location(None, "cave", "Dry Hollow", 8, "authored").unwrap();
+            let hill = w.add_location(None, "wilds", "The Hill", 0, "authored").unwrap();
+            let p = w.add_entity("player", "Rook", Some(cave), 1).unwrap();
+            w.db.execute("INSERT INTO items (name, location_id, dropped_at) VALUES ('coat', ?1, 0)", params![cave]).unwrap();
+            // Three weeks camped there, then ten minutes outside.
+            w.advance(3 * WEEK).unwrap();
+            w.move_entity(p, hill).unwrap();
+            w.advance(10).unwrap();
+            let mut r = Referee::seeded(seed);
+            changed += w.catch_up_around(&mut r, cave).unwrap().len();
+            // Three weeks gone is another matter.
+            w.advance(3 * WEEK).unwrap();
+            later += w.catch_up_around(&mut r, cave).unwrap().len();
+        }
+        assert!(changed <= 1, "{changed} changes in ten minutes");
+        assert!(later >= 30, "{later}");
+    }
+
+    #[test]
+    fn a_long_road_counts_as_time_away_from_where_it_began() {
+        let w = World::in_memory().unwrap();
+        let camp = w.add_location(None, "camp", "Old Camp", 0, "authored").unwrap();
+        let far = w.add_location(None, "wilds", "The Far Shore", 0, "authored").unwrap();
+        let route = w.add_route(camp, far, "road", 200.0, 0).unwrap();
+        w.learn("route", route, "known").unwrap();
+        let p = w.add_entity("player", "Rook", Some(camp), 1).unwrap();
+        w.advance(5 * DAY).unwrap();
+        let left = w.now().unwrap();
+        w.journey(&mut Referee::seeded(1), p, far, "walk").unwrap();
+        assert!(w.now().unwrap() > left + DAY);
+        let seen: i64 = w.db.query_row("SELECT updated_at FROM locations WHERE id = ?1", params![camp], |r| r.get(0)).unwrap();
+        assert_eq!(seen, left);
     }
 
     #[test]

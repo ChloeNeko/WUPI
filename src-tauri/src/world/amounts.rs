@@ -221,6 +221,25 @@ pub enum Said {
     Nothing,
 }
 
+/// A number that is all a taking or handing over says: "buy one", "give her two", "grab a few and
+/// go". One with a thing after it ("buy two ales") is about that thing.
+fn bare(t: &[String]) -> Option<f64> {
+    const DEALS: [&str; 24] = [
+        "buy", "buys", "purchase", "purchases", "take", "takes", "grab", "grabs", "get", "gets", "steal", "steals", "sell", "sells", "give", "gives", "hand", "hands", "drop", "drops", "leave", "leaves", "pocket", "pockets",
+    ];
+    const AFTER: [&str; 18] = ["and", "then", "for", "from", "with", "to", "before", "off", "please", "more", "at", "as", "so", "but", "on", "in", "while", "back"];
+    (1..t.len()).find_map(|i| {
+        let verb = i - usize::from(i >= 2 && matches!(t[i - 1].as_str(), "him" | "her" | "them" | "me" | "back"));
+        if !DEALS.contains(&t[verb - 1].as_str()) {
+            return None;
+        }
+        (i + 1..=t.len().min(i + 5)).rev().find_map(|e| {
+            let ends = t.get(e).is_none_or(|w| AFTER.contains(&w.as_str()));
+            (ends && !(e == i + 1 && is_a(&t[i]))).then(|| number(&t[i..e])).flatten()
+        })
+    })
+}
+
 /// How many of `name` the words say, out of `have`: "two of the healing potions", "half my
 /// arrows", "a torch".
 pub fn how_many(text: &str, name: &str, have: i64) -> Said {
@@ -290,6 +309,10 @@ pub fn how_many(text: &str, name: &str, have: i64) -> Said {
         if at(i) == "of" && matches!(at(i + 1), "them" | "these" | "those") && let Some(n) = count(i).filter(|n| *n >= 1) {
             return Said::Count(n.min(have.max(1)));
         }
+    }
+    // "I look over her torches and buy one": the number stands for what was just named.
+    if (one || all) && let Some(n) = bare(&t).filter(|n| *n >= 1.0) {
+        return Said::Count((n.round() as i64).min(have.max(1)));
     }
     all |= (0..t.len()).any(|i| match at(i) {
         "everything" => true,
@@ -400,6 +423,10 @@ mod tests {
             ("two loaves of bread", "loaf of bread", Said::Count(2)),
             ("three of them", "arrows", Said::Count(3)),
             ("I look over the arrows, then hand Mara four arrows", "arrows", Said::Count(4)),
+            ("torches I look over her torches and buy one", "torch", Said::Count(1)),
+            ("I count my arrows and give her two for the road", "arrows", Said::Count(2)),
+            ("I eye the torches and grab a few", "torch", Said::Count(3)),
+            ("I hand her the arrows and buy two ales", "arrows", Said::All),
             // All of it, or nothing said.
             ("my arrows", "arrows", Said::All),
             ("the bread", "bread", Said::All),

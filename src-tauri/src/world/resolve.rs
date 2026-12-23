@@ -2416,7 +2416,8 @@ impl World {
                         }
                     }
                     if kind == "steal" && c.degree.succeeded() && let Some(t) = target.filter(|t| matches!(t.kind, Kind::Item | Kind::Ware)) {
-                        self.db.execute("UPDATE items SET owner_id = ?2, location_id = NULL, for_sale = 0 WHERE id = ?1", params![t.id, pid]).map_err(err)?;
+                        let (n, _) = self.asked_for(t.id, &t.name, &asked(a))?;
+                        self.hand_over(t.id, n, To::Person(pid))?;
                     } else if kind == "steal" && c.degree.succeeded() {
                         out.lines.extend(self.settle_theft(pid, person.map(|b| b.id), &a.how, a.target_name.as_deref())?);
                     }

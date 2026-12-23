@@ -4,6 +4,7 @@
 //! player with nothing (playtest, Dec 2026). A theft ruled a success now always leaves with
 //! something: the victim's own listed item at once, or else what the narration shows being taken.
 use super::delta::{Delta, Who};
+use super::items::{some_of, To};
 use super::{Result, World, err, speech, words};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -86,8 +87,9 @@ impl World {
             let held: Vec<(i64, String)> = q.query_map([victim], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)?;
             let mut hits = held.iter().filter(|(_, n)| same(n, &item));
             if let (Some((id, name)), None) = (hits.next(), hits.next()) {
-                self.db.execute("UPDATE items SET owner_id = ?2, location_id = NULL, equipped = 0, for_sale = 0, dropped_at = NULL WHERE id = ?1", params![id, by]).map_err(err)?;
-                return Ok(Some(format!("{} now has the {name}.", self.body_name(by)?)));
+                let (n, have) = self.asked_for(*id, name, how)?;
+                self.hand_over(*id, n, To::Person(by))?;
+                return Ok(Some(format!("{} now has {}.", self.body_name(by)?, some_of(name, n, have))));
             }
         }
         let loot = Loot { turn: self.turn.clone(), by, how: how.to_string(), item };

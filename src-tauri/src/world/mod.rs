@@ -322,6 +322,15 @@ impl World {
     }
 
     pub fn move_entity(&self, id: i64, location: i64) -> Result<()> {
+        if self.player()? == Some(id) && let Some(from) = self.entity_location(id)? {
+            self.leave(from, location)?;
+        }
+        self.put(id, location)
+    }
+
+    /// `move_entity` for someone already on their way: the road, and not the place they left when
+    /// they set out, is where the time since went.
+    pub(super) fn put(&self, id: i64, location: i64) -> Result<()> {
         self.db
             .execute("UPDATE entities SET location_id = ?2 WHERE id = ?1", params![id, location])
             .map(|_| ())

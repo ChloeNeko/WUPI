@@ -1990,6 +1990,10 @@ impl Ai {
                 eprintln!("[ai] couldn't catch up {to_name}: {e}");
             }
             let r = w.journey(&mut if calm { Referee::untroubled() } else { Referee::new() }, player, dest, method);
+            // The days on the road passed there too, before they walk in and look around.
+            if s.systems.offscreen && let Err(e) = w.town_goes_on(&mut if calm { Referee::untroubled() } else { Referee::new() }) {
+                eprintln!("[ai] couldn't bring the town up to today: {e}");
+            }
             w.set_turn("", "")?;
             r?
         };
@@ -2487,6 +2491,19 @@ impl Ai {
             let span = crate::world::clock::span(m);
             eprintln!("[ai] time skip: {span}, to {}", crate::world::clock::describe(t));
             resolution.lines.push(format!("Time moves on {span}, to {}.", crate::world::clock::describe(t)));
+        }
+        // However the turn passed its time (a night's sleep, a week's wait, a jump ahead), the town
+        // around the player lived it too.
+        if sys.offscreen && !resolution.player_died {
+            let mut w = lock(&world);
+            w.set_turn(&last.id, "")?;
+            let r = w.town_goes_on(&mut if directed { Referee::untroubled() } else { Referee::new() });
+            w.set_turn("", "")?;
+            match r {
+                Ok(ev) if !ev.is_empty() => eprintln!("[ai] the town around them moved on: {} event(s)", ev.len()),
+                Ok(_) => {}
+                Err(e) => eprintln!("[ai] couldn't bring the town up to today: {e}"),
+            }
         }
         // The scenario moves on: milestones reached (each a checkpoint), an ending reached (told
         // by ending_note below), timeline entries come due. Its own switch, Events or not.

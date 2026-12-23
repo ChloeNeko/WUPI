@@ -479,6 +479,8 @@ impl World {
         let mut nights = 0;
         for (i, leg) in plan.legs.iter().enumerate() {
             let mut left = leg.hours;
+            let from = self.entity_location(traveler)?.unwrap_or(leg.from);
+            self.leave(from, leg.to)?;
             while left > 1e-6 {
                 if today >= per_day {
                     // Make camp for the night, out where the traveler is. A night's sleep, unless
@@ -515,7 +517,7 @@ impl World {
                     return self.stop(traveler, leg, i, start, nights, enc);
                 }
             }
-            self.move_entity(traveler, leg.to)?;
+            self.put(traveler, leg.to)?;
         }
         let end = plan.legs.last().map(|l| l.to).unwrap_or(origin);
         Ok(TravelOutcome { arrived: true, location: end, minutes: self.now()? - start, legs_done: plan.legs.len(), nights, encounter: None })
@@ -524,7 +526,7 @@ impl World {
     fn stop(&self, traveler: i64, leg: &Leg, index: usize, start: i64, nights: u32, enc: Encounter) -> Result<TravelOutcome> {
         // Inside a building you're just in the room you left; outdoors you're stuck out there.
         let here = if matches!(leg.terrain.as_str(), "door" | "passage") { leg.from } else { self.waypoint(leg.route)? };
-        self.move_entity(traveler, here)?;
+        self.put(traveler, here)?;
         Ok(TravelOutcome { arrived: false, location: here, minutes: self.now()? - start, legs_done: index, nights, encounter: Some(enc) })
     }
 }

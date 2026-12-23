@@ -953,6 +953,30 @@ mod tests {
     }
 
     #[test]
+    fn a_copied_story_still_takes_back_the_right_rows() {
+        let dir = std::env::temp_dir().join(format!("wupi-fork-undo-{}", std::process::id()));
+        let mut w = World::open(&dir.join("old.db")).unwrap();
+        for i in 0..20 {
+            w.set_meta(&format!("k{i:02}"), "before").unwrap();
+        }
+        // Gaps in the numbering, which a copy that packs the rows together would close.
+        w.db.execute("DELETE FROM meta WHERE key < 'k10' AND key LIKE 'k%'", []).unwrap();
+        w.set_turn("m1", "").unwrap();
+        w.set_meta("k15", "after").unwrap();
+        w.db.execute("DELETE FROM meta WHERE key = 'k17'", []).unwrap();
+        w.set_turn("", "").unwrap();
+        w.fork(&dir.join("new.db")).unwrap();
+        let mut new = World::open(&dir.join("new.db")).unwrap();
+        new.enter_setting(true).unwrap();
+        new.undo(&["m1".into()]).unwrap();
+        for i in 10..20 {
+            assert_eq!(new.meta(&format!("k{i}")).unwrap().as_deref(), Some("before"), "k{i}");
+        }
+        drop((w, new));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_version_that_no_longer_fits_is_read_again_instead_of_blocking_the_story() {
         let mut w = World::in_memory().unwrap();
         let p = w.ensure_player("Rook", "Ashford").unwrap();
