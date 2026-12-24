@@ -27,26 +27,105 @@ pub(super) fn without_intro(text: &str) -> &str {
 }
 
 fn possible_plan(text: &str) -> bool {
-    let t = text.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '_' | '#'));
+    let t = text.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '_' | '#' | '-'));
     let head = t[..t.floor_char_boundary(24)].to_ascii_lowercase();
-    ["the player", "player", "the user", "the narrative", "the gm", "current state:", "analysis:", "plan:", "i will write", "i need to write"]
+    ["the player", "player", "the user", "the narrative", "the scene is set", "the memory recall", "self-correction", "original passage:", "the gm", "current state:", "analysis:", "plan:", "i will write", "i need to", "i should", "current thread objective", "the key instruction", "the previous response"]
         .iter()
         .any(|p| head.starts_with(p) || p.starts_with(&head))
 }
 
-fn answer(text: &str) -> &str {
-    let rest = without_intro(text);
+/// Check each paragraph, including instructions pasted inside a rewrite.
+pub(super) fn planning(text: &str) -> bool {
     // A cutoff before the closing marker can leave only a plan. Never
     // promote a clearly labelled plan into a turn when the stream ends.
     static PLAN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"(?i)^\s*[*_# ]*(?:(?:current state|analysis|plan):|the narrative is flowing|the user (?:is|has|ask)",
+            r"(?im)^[\t *_#-]*(?:(?:current state|analysis|plan|original passage|self-correction(?:/refinement)?):",
+            r"|current thread objective|the narrative (?:is flowing|has shifted)|the user (?:is |has |ask|wants|requested)",
+            r"|the key instruction|the previous response|the memory recall is clean|the scene is set:",
+            r"|i (?:need to|should) (?:describe|narrate|rewrite|continue the scene|write the response)\b",
             r"|i (?:will|need to) write (?:the scene|a response|the next|a reply)\b|the gm has presented",
-            r"|the player(?: character)?(?:, [^,\n]+,| \([^)\n]+\))? (?:ask(?:s|ed)? a direct\b|has chosen to engage\b))"
+            r"|the player(?: character)?(?:, [^,\n]+,| \([^)\n]+\))? (?:ask(?:s|ed)? a direct\b|has (?:chosen to engage|acknowledged|validated|reinforced|requested)\b|responded with a|is (?:offering|asking|reacting)|wants me to))"
         ))
         .unwrap()
     });
-    if PLAN.is_match(rest) { "" } else { rest }
+    PLAN.is_match(text) || text.contains("current thread objective") || text.contains("<|channel>")
+        || text.contains("<channel|>") || text.contains("<think>") || text.contains("</think>")
+}
+
+fn answer(text: &str) -> &str {
+    let rest = without_intro(text);
+    if planning(rest) { "" } else { rest }
+}
+
+/// Validate the final text after removing any wrapper. Never force a
+/// shorter edit by cutting the last sentences (which can carry facts).
+pub(super) fn replacement(original: &str, raw: &str, limited: bool) -> Option<String> {
+    if limited { return None; }
+    let original = original.trim();
+    let clean = super::sanitize::clean_text(raw);
+    let quoted = |s: &str| (s.starts_with('"') && s.ends_with('"')) || (s.starts_with('“') && s.ends_with('”'));
+    let out = if quoted(&clean) && !quoted(original) {
+        let mut chars = clean.chars();
+        chars.next();
+        chars.next_back();
+        chars.as_str().trim()
+    } else {
+        clean.trim()
+    };
+    let ends = |s: &str| s.trim_end_matches(['”', '"', '’', ')', ']']).ends_with(['.', '?', '!', '…']);
+    if out.is_empty() || out == original || planning(out) || without_intro(out) != out || (ends(original) && !ends(out)) {
+        return None;
+    }
+    Some(out.to_string())
+}
+
+/// Ignore punctuation and a changed opening word. Never reject a short
+/// refrain or quoted dialogue just because someone said it before.
+pub(super) fn copied<'a>(reply: &str, recent: impl Iterator<Item = &'a str>) -> bool {
+    if reply.len() < 160 { return false; }
+    let words = |s: &str| crate::world::speech::without(s)
+        .split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty())
+        .map(str::to_lowercase).collect::<Vec<_>>();
+    let body = words(reply);
+    if body.len() < 48 { return false; }
+    let size = (body.len() * 3 / 4).max(40);
+    let mut recent = recent.take(4);
+    recent.any(|s| {
+        let old = words(s);
+        [0, (body.len() - size) / 2, body.len() - size].into_iter()
+            .any(|i| old.windows(size).any(|w| w == &body[i..i + size]))
+    })
+}
+
+// A late unmatched close can strand only an unrelated cutaway after
+// several paragraphs of dialogue. Never promote the private draft. Hold
+// this uncommon suffix until it has a voice or point of view of its own.
+fn dialogue_draft(text: &str) -> bool {
+    text.len() >= 800 && text.lines().filter(|l| !l.trim().is_empty()).take(3).count() == 3
+        && text.contains(['“', '"']) && !planning(text)
+}
+
+fn lost_reply(text: &str) -> bool {
+    !text.contains(['“', '"', '[']) && !crate::world::words::any(text,
+        &["i", "me", "my", "you", "your", "we", "our", "us", "she", "he", "they"])
+}
+
+/// Whether held-back text can't be a lost reply any more, whatever follows it. Only whole words
+/// count: "A me" can still become "A meadow".
+fn has_voice(text: &str) -> bool {
+    let whole = text.rfind(|c: char| !c.is_alphanumeric()).map_or("", |i| &text[..i]);
+    text.contains(['“', '"', '[']) || !lost_reply(whole)
+}
+
+/// Sent in place of text when what was shown so far turned out to be a draft: the reply starts
+/// over after it. No model writes it (Gate drops it from what one does).
+pub(super) const RESTART: char = '\u{1}';
+pub(super) const RESTARTED: &str = "\u{1}";
+
+/// The text after the newest restart in a piece of a reply, when there is one.
+pub(super) fn restarted(piece: &str) -> Option<&str> {
+    piece.rsplit_once(RESTART).map(|(_, rest)| rest)
 }
 
 pub(super) struct Gate {
@@ -54,37 +133,97 @@ pub(super) struct Gate {
     opening: String,
     wait_for_close: bool,
     started: bool,
+    interrupted_dialogue: bool,
+    rejected: bool,
     depth: usize,
     ended: bool,
+    /// Text already went out, and may be taken back with RESTART (local replies only).
+    shown: bool,
+    may_restart: bool,
+    /// How many thoughts or drafts have ended so far, and whether any had no opening marker.
+    closed: usize,
+    drafted: bool,
 }
 
 impl Gate {
-    pub fn new(gemma: bool) -> Self {
-        Self { pending: String::new(), opening: String::new(), wait_for_close: gemma, started: false, depth: 0, ended: false }
+    pub fn new(hold: bool) -> Self {
+        Self { pending: String::new(), opening: String::new(), wait_for_close: hold, started: false, interrupted_dialogue: false, rejected: false, depth: 0, ended: false, shown: false, may_restart: false, closed: 0, drafted: false }
     }
 
-    fn prose(&mut self, s: &str, out: &mut String) {
-        if self.depth > 0 || s.is_empty() {
-            return;
-        }
-        if self.started {
-            out.push_str(s);
-            return;
-        }
-        self.opening.push_str(s);
-        if !self.wait_for_close && !possible_plan(&self.opening) {
-            self.started = true;
-            out.push_str(&self.opening);
-            self.opening.clear();
-        }
+    /// For the local model: its words go out as they're written, and a draft that got out is taken
+    /// back with RESTART. With `hold`, nothing goes out until it's clear it isn't a draft.
+    pub fn local(hold: bool) -> Self {
+        Self { may_restart: true, ..Self::new(hold) }
+    }
+
+    /// The start of this reply is on screen already, from an earlier request.
+    pub fn resume(&mut self) {
+        self.shown = true;
+    }
+
+    /// How many thoughts or drafts have ended: what came before each used up reply tokens.
+    pub fn closed(&self) -> usize {
+        self.closed
+    }
+
+    /// Whether the model wrote a draft with nothing marking its start.
+    pub fn drafted(&self) -> bool {
+        self.drafted
     }
 
     pub fn push(&mut self, chunk: &str) -> String {
+        let clean;
+        let chunk = if chunk.contains(RESTART) {
+            clean = chunk.replace(RESTART, "");
+            &clean
+        } else {
+            chunk
+        };
+        let out = self.read(chunk);
+        self.shown |= !out.trim().is_empty();
+        out
+    }
+
+    fn prose(&mut self, s: &str, out: &mut String) {
+        if self.depth > 0 || self.rejected || s.is_empty() {
+            return;
+        }
+        if self.wait_for_close {
+            self.opening.push_str(s);
+            if !(self.interrupted_dialogue && has_voice(&self.opening)) {
+                return;
+            }
+            // Past the draft, and it has a voice: nothing left to wait for.
+            self.wait_for_close = false;
+            self.interrupted_dialogue = false;
+            let held = std::mem::take(&mut self.opening);
+            return self.prose(&held, out);
+        }
+        for part in s.split_inclusive('\n') {
+            if self.started {
+                out.push_str(part);
+            } else {
+                self.opening.push_str(part);
+                if possible_plan(&self.opening) && !part.ends_with('\n') { continue; }
+                let safe = answer(&self.opening);
+                if safe.is_empty() && planning(&self.opening) {
+                    self.rejected = true;
+                    self.opening.clear();
+                    return;
+                }
+                out.push_str(safe);
+                self.opening.clear();
+            }
+            self.started = !part.ends_with('\n');
+        }
+    }
+
+    fn read(&mut self, chunk: &str) -> String {
         if self.ended {
             return String::new();
         }
         if self.pending.is_empty() && !chunk.contains('<') {
-            if self.started && self.depth == 0 {
+            if self.started && self.depth == 0 && !chunk.contains('\n') && !self.rejected {
                 return chunk.to_owned();
             }
             let mut out = String::new();
@@ -106,14 +245,26 @@ impl Gate {
                 } else if OPEN.contains(tag) {
                     self.depth += 1;
                 } else {
+                    self.closed += 1;
                     if self.depth == 0 {
                         // An unmatched end token is the only evidence that
                         // the preceding, possibly ordinary prose was a draft.
+                        self.drafted = true;
+                        self.interrupted_dialogue |= self.wait_for_close && dialogue_draft(&self.opening);
                         self.opening.clear();
+                        if self.may_restart {
+                            self.started = false;
+                            self.rejected = false;
+                            out.clear();
+                            if self.shown {
+                                self.shown = false;
+                                out.push(RESTART);
+                            }
+                        }
                     } else {
                         self.depth -= 1;
                     }
-                    self.wait_for_close = false;
+                    self.wait_for_close = self.interrupted_dialogue;
                 }
                 s = &s[tag.len()..];
             } else if markers.any(|tag| tag.starts_with(s)) {
@@ -131,10 +282,12 @@ impl Gate {
     /// Only called on normal completion. Discard partial control tokens
     /// and unfinished thoughts. A cancelled request drops the entire gate.
     pub fn finish(self) -> String {
-        if self.opening.is_empty() || (self.pending.len() > 1 && self.wait_for_close) {
+        if self.rejected || self.opening.is_empty() || (self.pending.len() > 1 && self.wait_for_close) {
             return String::new();
         }
-        answer(&self.opening).to_string()
+        let text = answer(&self.opening);
+        if self.interrupted_dialogue && lost_reply(text) { return String::new(); }
+        text.to_string()
     }
 }
 
@@ -151,11 +304,14 @@ pub(super) fn visible(text: &str) -> String {
 pub(super) struct Sentences {
     tail: String,
     quoted: bool,
-    sent: usize,
 }
 
 impl Sentences {
     pub fn push(&mut self, text: &str) -> String {
+        if let Some(rest) = restarted(text) {
+            *self = Self::default();
+            return format!("{RESTART}{}", self.push(rest));
+        }
         let mut end = 0;
         for c in text.chars() {
             match c {
@@ -170,12 +326,11 @@ impl Sentences {
                 end = self.tail.len();
             }
         }
-        self.sent += end;
         self.tail.drain(..end).collect()
     }
 
     pub fn finish(self, limited: bool) -> String {
-        if limited && self.sent > self.tail.len() && self.tail.chars().any(char::is_alphanumeric) { String::new() } else { self.tail }
+        if limited && self.tail.chars().any(char::is_alphanumeric) { String::new() } else { self.tail }
     }
 }
 
@@ -209,7 +364,7 @@ mod tests {
         }
         let mut sentences = Sentences::default();
         assert_eq!(sentences.push("Only one"), "");
-        assert_eq!(sentences.finish(true), "Only one");
+        assert_eq!(sentences.finish(true), "");
     }
 
     #[test]
@@ -223,6 +378,59 @@ mod tests {
         assert_eq!(gemma.push("<channel|>She waves."), "She waves.");
     }
 
+    /// What the player is left with, a piece at a time, and whether anything had to be taken back.
+    fn read_local(raw: &str, hold: bool) -> (String, bool) {
+        let (mut gate, mut tail) = (Gate::local(hold), Sentences::default());
+        let (mut shown, mut back) = (String::new(), false);
+        let mut take = |piece: String| match restarted(&piece) {
+            Some(rest) => {
+                back = true;
+                shown = rest.to_string();
+            }
+            None => shown += &piece,
+        };
+        for c in raw.chars() {
+            take(tail.push(&gate.push(c.encode_utf8(&mut [0; 4]))));
+        }
+        take(tail.push(&gate.finish()));
+        take(tail.finish(false));
+        (shown, back)
+    }
+
+    #[test]
+    fn a_local_reply_shows_as_it_is_written_and_a_draft_is_taken_back() {
+        let mut gate = Gate::local(false);
+        assert_eq!(gate.push("Rain falls. "), "Rain falls. ");
+        assert_eq!(gate.push("“Come in"), "“Come in");
+        assert!(!gate.drafted());
+        let raw = "Token laughs. “Oh, stop.”<channel|>She turns away. “Fine.”";
+        assert_eq!(read_local(raw, false), ("She turns away. “Fine.”".into(), true));
+        assert_eq!(read_local(raw, true), ("She turns away. “Fine.”".into(), false));
+        // A plan is known for one by its opening, so none of it is ever shown.
+        let plan = "The user wants a storm.\nI should narrate the storm.<channel|>Thunder rolls.";
+        assert_eq!(read_local(plan, false), ("Thunder rolls.".into(), false));
+        // Whole in one piece: nothing was shown yet, so there's nothing to take back.
+        assert_eq!(Gate::local(false).push(raw), "She turns away. “Fine.”");
+        let mut gate = Gate::local(false);
+        gate.push(raw);
+        assert_eq!((gate.drafted(), gate.closed()), (true, 1));
+        // An ordinary thought is no draft, and takes nothing back.
+        let mut gate = Gate::local(false);
+        assert_eq!(gate.push("A bell. <|channel>thought\nnotes<channel|>Rain."), "A bell. Rain.");
+        assert_eq!((gate.drafted(), gate.closed()), (false, 1));
+    }
+
+    #[test]
+    fn a_reply_after_a_long_draft_shows_once_it_has_a_voice() {
+        let draft = "“Where are you?” she asked, glancing over the harbor.\n".repeat(18);
+        let mut gate = Gate::local(true);
+        assert_eq!(gate.push(&format!("{draft}<channel|>A me")), "");
+        assert_eq!(gate.push("adow bird lands."), "");
+        assert_eq!(gate.push(" She"), "");
+        assert_eq!(gate.push(" waves."), "A meadow bird lands. She waves.");
+        assert_eq!(gate.push(" Rain."), " Rain.");
+    }
+
     #[test]
     fn explicit_blocks_are_private_even_mid_sentence_or_truncated() {
         for gemma in [false, true] {
@@ -234,6 +442,42 @@ mod tests {
         }
         let mut qwen = Gate::new(false);
         assert_eq!(qwen.push("Rain falls."), "Rain falls.");
+    }
+
+    #[test]
+    fn a_late_marker_cannot_turn_a_lost_conversation_into_an_unrelated_cutaway() {
+        let draft = "“Where are you?” she asked, glancing over the harbor.\n".repeat(18);
+        check_chunks(&format!("{draft}<channel|>A distant bird lands on the pier."), "", true);
+        check_chunks(&format!("{draft}<channel|>“Here.”"), "“Here.”", true);
+        check_chunks(&format!("{draft}<channel|>She waves."), "She waves.", true);
+    }
+
+    #[test]
+    fn plans_and_rewrite_instructions_never_become_story_text() {
+        for gemma in [true, false] {
+            for plan in ["- The user wants a rewrite.", "I should narrate the outcome.", "The player has acknowledged the discussion.", "The user wants me to rewrite it.",
+                "The user wants a recap.", "**Original Passage:**", "*Self-Correction/Refinement:* A draft."] {
+                check_chunks(plan, "", gemma);
+                check_chunks(&format!("<|channel>thought\nnotes<channel|>{plan}"), "", gemma);
+            }
+        }
+        check_chunks("An ambiguous draft.<channel|><|channel>thought\n<channel|>The player has acknowledged it.", "", true);
+        assert!(planning("She waves.\nThe user wants me to rewrite the scene."));
+        assert!(!planning("“The user wants a recap,” she said."));
+        let text = "The scent of spices drifted through the open door. ".repeat(8);
+        assert!(copied(&text.replacen("scent", "smell", 1), [text.as_str()].into_iter()));
+        assert!(!copied("She waves.", ["She waves."].into_iter()));
+    }
+
+    #[test]
+    fn an_incomplete_or_wrapped_directive_never_replaces_a_selection() {
+        let old = "The bell sounds.";
+        for raw in [old, "A chime rings. The", "“The user wants me to rewrite it.”", "“The player is Rowan.”"] {
+            assert!(replacement(old, raw, false).is_none());
+        }
+        assert!(replacement(old, "A bell rings.", true).is_none());
+        assert_eq!(replacement(old, "“A chime rings.”", false).as_deref(), Some("A chime rings."));
+        assert_eq!(replacement("red", "blue", false).as_deref(), Some("blue"));
     }
 
     #[test]
@@ -261,24 +505,44 @@ mod tests {
     #[ignore]
     fn replay_logged_narration() {
         let mut count = 0;
+        let mut rejected = 0;
         let mut clipped = 0;
+        let mut side_plans = 0;
         let mut tokens = 0;
         for path in std::env::split_paths(&std::env::var_os("WUPI_REPLAY_LOGS").unwrap()) {
             let log = std::fs::read_to_string(path).unwrap();
             let mut output = None;
+            let mut call = String::new();
             let mut raw = String::new();
             for line in log.lines() {
                 if line.contains("├─ call #") && line.ends_with(" output") {
+                    call = line.split('#').next_back().unwrap_or("").split_whitespace().next().unwrap_or("").to_string();
                     output = Some(String::new());
                 } else if line.contains("├─ call #") && line.ends_with(" timings") {
                     raw = output.take().unwrap_or_default();
+                    if raw.starts_with("The user wants") {
+                        assert!(super::super::sanitize::clean_text(&raw).is_empty());
+                        assert!(replacement("A passage.", &raw, false).is_none());
+                        eprintln!("Withheld side-job plan #{call}");
+                        side_plans += 1;
+                    }
                 } else if let Some(text) = output.as_mut() {
                     text.push_str(line);
                     text.push('\n');
                 } else if line.starts_with('{') && line.contains("\"predicted_n\"") {
                     tokens = serde_json::from_str::<serde_json::Value>(line).unwrap()["predicted_n"].as_u64().unwrap();
                 } else if line.contains("[chat] NARRATOR ") {
-                    let Some((_, scene)) = raw.split_once("<channel|>") else { continue };
+                    let scene = visible(&raw);
+                    assert!(!planning(&scene), "planning text escaped the gate");
+                    // A raw, single unmatched close marks the end of a hidden draft.
+                    if let Some((draft, rest)) = raw.split_once("<channel|>")
+                        && !rest.contains("<|channel>") && !planning(rest) && !rest.contains("<think>") {
+                        if dialogue_draft(draft) && lost_reply(rest) {
+                            assert!(scene.is_empty());
+                        } else {
+                            assert!(scene == without_intro(rest));
+                        }
+                    }
                     let mut gate = Gate::new(true);
                     let mut shown = String::new();
                     for c in raw.chars() {
@@ -286,21 +550,25 @@ mod tests {
                         assert!(scene.starts_with(&shown));
                     }
                     shown += &gate.finish();
-                    assert!(shown == scene && visible(&raw) == scene && !scene.trim().is_empty());
+                    assert!(shown == scene);
                     let mut tail = Sentences::default();
                     let mut output = String::new();
                     for c in shown.chars() {
                         output += &tail.push(c.encode_utf8(&mut [0; 4]));
                     }
                     output += &tail.finish(tokens == 520);
-                    assert!(scene.starts_with(&output) && !output.trim().is_empty());
+                    assert!(scene.starts_with(&output));
+                    if output.trim().is_empty() {
+                        rejected += 1;
+                        eprintln!("Withheld narration #{call}");
+                    }
                     clipped += usize::from(scene.trim() != output.trim());
                     count += 1;
                     raw.clear();
                 }
             }
         }
-        eprintln!("Replayed {count} marked narrator completions, trimmed {clipped} incomplete endings");
+        eprintln!("Replayed {count} narrator completions, rejected {rejected}, trimmed {clipped} incomplete endings, withheld {side_plans} side-job plans");
         assert!(count > 0);
     }
 }

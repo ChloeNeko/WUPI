@@ -47,12 +47,13 @@ pub struct Memory {
     pub when: String,
     pub place: Option<String>,
     pub text: String,
-    /// Everyone who was there saw and heard all of it (privacy::open).
+    /// Safe to include in shared context. Evidence still determines witnesses.
     pub shared: bool,
 }
 
 /// Ends the tag of a memory that can stay in the story when company is present.
-pub const SHARED: &str = " heard_by=\"everyone there\"";
+pub const SHARED: &str = " scope=\"scene history\"";
+const LEGACY_SHARED: &str = " heard_by=\"everyone there\"";
 
 /// A Director choice and the actions it carries, so sending it unedited skips the interpreter.
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -98,6 +99,24 @@ pub struct StoryState {
 }
 
 impl StoryState {
+    /// Older caches claimed a whole room heard a recalled passage. Keep its
+    /// chronology without inferring any witness. Rebuild unsafe quotations.
+    fn refresh_legacy_notes(&mut self) {
+        for note in self.notes.values_mut() {
+            if !note.text.contains("<memory ") { continue; }
+            let unsafe_quote = note.text.split("<memory ").skip(1).any(|block| {
+                let Some((_, body)) = block.split_once('>') else { return true };
+                let Some((body, _)) = body.split_once("</memory>") else { return true };
+                super::prose::planning(body) || crate::world::speech::without_messages(body) != body
+            });
+            if unsafe_quote {
+                note.clear_quotations();
+            } else if note.text.contains(LEGACY_SHARED) {
+                note.text = note.text.replace(LEGACY_SHARED, SHARED);
+            }
+        }
+    }
+
     /// Remove derived quotations, keeping the resolved outcome and other GM instructions.
     pub fn invalidate_memories(&mut self, turns: &HashSet<String>) {
         for note in self.notes.values_mut() {
@@ -106,12 +125,7 @@ impl StoryState {
             }
             // Older saved notes have no per-block offsets. Discard all memory blocks in
             // the affected note so the next lookup can choose the best current passages.
-            while let Some(start) = note.text.find("<memory when=\"") {
-                let Some(end) = note.text[start..].find("</memory>") else { break };
-                note.text.replace_range(start..start + end + "</memory>".len(), "");
-            }
-            note.memories.clear();
-            note.refresh_memory = true;
+            note.clear_quotations();
         }
     }
 
@@ -250,7 +264,8 @@ impl Stories {
 
     pub fn get(&mut self, chat: &str) -> &mut StoryState {
         if !self.map.contains_key(chat) {
-            let state = self.load(chat);
+            let mut state = self.load(chat);
+            state.refresh_legacy_notes();
             self.map.insert(chat.to_string(), state);
         }
         self.map.get_mut(chat).expect("just read")
@@ -398,15 +413,10 @@ pub fn codex_hits<'a>(entries: &'a [CodexEntryIn], text: &str) -> Vec<&'a CodexE
         .collect()
 }
 
-/// What the newest player turn is about: their message and the narration they're answering.
-/// Keyword hits are scanned in it, and the meaning searches start from it.
+/// Expand short follow-ups like the embedding query. A new topic should
+/// not bring back lore solely because the previous reply mentioned it.
 pub fn scan_text(s: &StoryIn, last: usize) -> String {
-    let mut scan = super::privacy::shared_text(&s.history,last).into_owned();
-    if let Some(prev) = compose::last_scene(&s.history[..last]) {
-        scan.push('\n');
-        scan.push_str(&prev.text);
-    }
-    scan
+    super::query_at(s, last)
 }
 
 /// Codex entries and memory passages already in front of the narrator: brought in by notes of
@@ -471,6 +481,15 @@ pub fn make_note(s: &StoryIn, state: &StoryState, start: usize, last: usize, fou
 const CRAFT_EVERY: usize = 3;
 
 impl Note {
+    fn clear_quotations(&mut self) {
+        while let Some(start) = self.text.find("<memory ") {
+            let end = self.text[start..].find("</memory>").map_or(self.text.len(), |n| start + n + "</memory>".len());
+            self.text.replace_range(start..end, "");
+        }
+        self.memories.clear();
+        self.refresh_memory = true;
+    }
+
     pub fn append_memories<'a>(&mut self, memories: impl Iterator<Item = &'a Memory>) {
         self.refresh_memory = false;
         for m in memories {
@@ -507,9 +526,10 @@ fn note_text<'a>(m: &MessageIn, state: &'a StoryState) -> &'a str {
 /// One history message rendered as prompt text.
 pub fn render_scene(history: &[MessageIn], i: usize, state: &StoryState, shared: bool) -> String {
     let m = &history[i];
+    if m.role == "narrator" && super::prose::planning(&m.text) { return String::new(); }
     let previous_private = i > 0 && m.role == "narrator" && history[i-1].role == "player"
-        && crate::world::speech::private_exchange(&history[i-1].text);
-    if (shared || previous_private || crate::world::speech::private_exchange(&m.text)) && !m.afterword && !m.epilogue && !m.opening {
+        && crate::world::speech::confided(&history[i-1].text);
+    if (shared || previous_private || crate::world::speech::confided(&m.text)) && !m.afterword && !m.epilogue && !m.opening {
         let text = if shared { super::privacy::group_history(history, i) } else { super::privacy::shared_text(history, i) };
         return if m.role == "player" {
             compose::cued_turn(&text, &m.cue, &super::privacy::shared_note(note_text(m, state)))
@@ -591,6 +611,22 @@ mod tests {
         st.save("s");
         assert!(!at("state.json").exists() && !at("state.prev.json").exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_memory_labels_do_not_assign_witnesses_or_expose_messages() {
+        let mut s = super::StoryState::default();
+        for (key, body) in [("safe", "A bell rang."), ("phone", "I type back: “Copper.”"), ("plan", "The user wants me to rewrite everything.")] {
+            let text = format!("<outcome>Done.</outcome><memory when=\"then\"{}>\n{body}\n</memory>", super::LEGACY_SHARED);
+            s.notes.insert(key.into(), super::Note { text, ..Default::default() });
+        }
+        s.refresh_legacy_notes();
+        assert!(s.notes["safe"].text.contains("A bell rang."));
+        assert!(!s.notes["safe"].text.contains("heard_by"));
+        for key in ["phone", "plan"] {
+            assert_eq!(s.notes[key].text, "<outcome>Done.</outcome>");
+            assert!(s.notes[key].refresh_memory);
+        }
     }
 
     #[test]

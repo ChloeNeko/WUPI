@@ -41,7 +41,7 @@ async fn adds_bos(http: &reqwest::Client, s: &Server) -> bool {
     }
     let count = |special: bool| {
         let body = json!({ "content": "a", "add_special": special });
-        async move { post(http, s.url("/tokenize"), &body, QUICK).await.ok().and_then(|v| v.get("tokens").and_then(Value::as_array).map(Vec::len)) }
+        async move { post(http, s, s.url("/tokenize"), &body, QUICK).await.ok().and_then(|v| v.get("tokens").and_then(Value::as_array).map(Vec::len)) }
     };
     let (Some(with), Some(without)) = (count(true).await, count(false).await) else { return false };
     let adds = with > without;
@@ -72,9 +72,9 @@ async fn for_local(http: &reqwest::Client, s: &Server, body: &Value) -> Value {
             body["grammar"]=json!(r#"root ::= "\"" [^"\r\n\x5B\x5D]+ "\"""#);
         }
     }
+    super::format::local_body(&mut body);
     // A Qwen model reads ChatML (format.rs): its prompt has no literal <bos> to take off.
     if super::format::qwen() {
-        super::format::local_body(&mut body);
         return body;
     }
     let starts = body.get("prompt").and_then(Value::as_str).is_some_and(|p| p.starts_with(super::compose::BOS));
@@ -102,8 +102,13 @@ fn wire(body: &Value) -> Result<String, String> {
     Ok(out)
 }
 
-fn send(http: &reqwest::Client, url: String, body: &Value) -> Result<reqwest::RequestBuilder, String> {
-    Ok(http.post(url).header(reqwest::header::CONTENT_TYPE, "application/json").body(wire(body)?))
+fn send(http: &reqwest::Client, s: &Server, url: String, body: &Value) -> Result<reqwest::RequestBuilder, String> {
+    let req = http.post(url);
+    let req = match s.local_key.as_deref() {
+        Some(key) => req.bearer_auth(key),
+        None => req,
+    };
+    Ok(req.header(reqwest::header::CONTENT_TYPE, "application/json").body(wire(body)?))
 }
 
 /// Whether a whole answer comes from /v1/completions rather than /completion. Both run the same
@@ -132,8 +137,8 @@ fn as_completion(v: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
-async fn post(http: &reqwest::Client, url: String, body: &Value, limit: Duration) -> Result<Value, String> {
-    let r = send(http, url, body)?.timeout(limit).send().await.map_err(err)?;
+async fn post(http: &reqwest::Client, s: &Server, url: String, body: &Value, limit: Duration) -> Result<Value, String> {
+    let r = send(http, s, url, body)?.timeout(limit).send().await.map_err(err)?;
     let status = r.status();
     let v: Value = r.json().await.map_err(err)?;
     if !status.is_success() {
@@ -222,9 +227,9 @@ async fn completion_raw(http: &reqwest::Client, s: &Server, body: &Value) -> Res
     let started = std::time::Instant::now();
     let local = for_local(http, s, body).await;
     let r = if lean(&local) {
-        post(http, s.url("/v1/completions"), &local, WHOLE).await.and_then(|v| as_completion(&v))
+        post(http, s, s.url("/v1/completions"), &local, WHOLE).await.and_then(|v| as_completion(&v))
     } else {
-        post(http, s.url("/completion"), &local, WHOLE).await
+        post(http, s, s.url("/completion"), &local, WHOLE).await
     };
     let ms = started.elapsed().as_millis();
     match &r {
@@ -315,7 +320,7 @@ pub async fn tokenize(http: &reqwest::Client, s: &Server, text: &str) -> Result<
     if s.is_offline() {
         return Err(super::engine::OFFLINE.into());
     }
-    let v = post(http, s.url("/tokenize"), &json!({ "content": text, "add_special": false }), QUICK).await?;
+    let v = post(http, s, s.url("/tokenize"), &json!({ "content": text, "add_special": false }), QUICK).await?;
     Ok(v.get("tokens").and_then(Value::as_array).map(|a| a.iter().filter_map(|t| t.as_u64().map(|n| n as u32)).collect()).unwrap_or_default())
 }
 
@@ -335,6 +340,7 @@ pub async fn stream(
     if routed.is_none() && wanted {
         crate::logs::line(&format!("[api] not connected, the local model takes this call ({})", super::api::why_not()));
     }
+    let mut carried = false;
     // The online API first, when it takes this job, up to API_TRIES times while it fails before
     // writing anything. If it never answers, narration fails and the player is asked whether the
     // local model takes over (api::notify). If it fails partway, the local model carries on from
@@ -452,6 +458,7 @@ pub async fn stream(
                 super::api::notify("turn", &last, true);
             }
             crate::logs::line("[api] the local model carries on from where the API stopped");
+            carried = true;
             let prompt = body["prompt"].as_str().unwrap_or("").to_string();
             body["prompt"] = json!(format!("{prompt}{partial}"));
             let left = body["n_predict"].as_u64().unwrap_or(512).saturating_sub((partial.chars().count() / 4) as u64).max(32);
@@ -470,21 +477,51 @@ pub async fn stream(
     let mut text = String::new();
     let mut how = "";
     let gemma = !super::format::qwen();
-    let mut prose = super::prose::Gate::new(gemma);
+    // After the online API's words, there's no taking anything back: they weren't a draft.
+    let mut prose = if carried { super::prose::Gate::new(gemma) } else { super::prose::Gate::local(super::format::hold_reply()) };
+    // Picking a reply up partway (names.rs): what came before it is on screen already.
+    if !body["prompt"].as_str().unwrap_or("").ends_with(super::compose::MODEL_OPEN) {
+        prose.resume();
+    }
     let mut sentences = super::prose::Sentences::default();
     let mut limited = false;
-    let r = stream_inner(http, s, &body, cancel, &mut limited, |t| {
-        text.push_str(t);
-        let visible = prose.push(t);
-        let visible = if gemma { sentences.push(&visible) } else { visible };
-        let go = visible.is_empty() || piece(&visible);
-        if !go {
-            how = "\n[stopped early]";
-        }
-        go
-    })
-    .await;
-    if r.as_ref().is_ok_and(|end| end.timings.is_some()) {
+    // Tokens written up to the end of the last thought or draft: none of them are in the reply.
+    let (mut wrote, mut lost, mut closed) = (0u64, 0u64, 0);
+    let mut again = false;
+    let r = loop {
+        let r = stream_inner(http, s, &body, cancel, &mut limited, |t| {
+            text.push_str(t);
+            wrote += 1;
+            let visible = prose.push(t);
+            if prose.closed() > closed {
+                closed = prose.closed();
+                lost = wrote;
+            }
+            let visible = if gemma { sentences.push(&visible) } else { visible };
+            let go = visible.is_empty() || piece(&visible);
+            if !go {
+                how = "\n[stopped early]";
+            }
+            go
+        })
+        .await;
+        // A thought or a draft took part of the reply's room, and the reply was cut off for it:
+        // it gets that room back, once. The model carries on from its own words, which its slot
+        // still holds.
+        let Some(timings) = r.as_ref().ok().and_then(|end| end.timings.as_ref()).filter(|_| limited && lost > 0 && !again) else { break r };
+        again = true;
+        limited = false;
+        crate::logs::call(&body, &format!("{text}\n[{lost} tokens of it were a draft; the next call carries on]"), Some(timings), started.elapsed().as_millis(), true, None, None);
+        note_speed(&body, Some(timings));
+        let prompt = body["prompt"].as_str().unwrap_or("").to_string();
+        body["prompt"] = json!(format!("{prompt}{text}"));
+        body["n_predict"] = json!(lost);
+    };
+    let ended = r.as_ref().is_ok_and(|end| end.timings.is_some());
+    if prose.drafted() || (ended && text.len() >= 200) {
+        super::format::note_reply(prose.drafted());
+    }
+    if ended {
         let rest = prose.finish();
         let rest = if gemma { sentences.push(&rest) + &sentences.finish(limited) } else { rest };
         if !rest.is_empty() {
@@ -512,7 +549,7 @@ async fn stream_inner(
     mut piece: impl FnMut(&str) -> bool,
 ) -> Result<StreamEnd, String> {
     let body = for_local(http, s, body).await;
-    let sent = send(http, s.url("/completion"), &body)?.send();
+    let sent = send(http, s, s.url("/completion"), &body)?.send();
     let r = tokio::select! {
         r = tokio::time::timeout(FIRST, sent) => r.map_err(|_| "the model took too long to start".to_string())?.map_err(err)?,
         _ = &mut *cancel => return Ok(StreamEnd { timings: None }),
@@ -561,7 +598,7 @@ pub async fn count_tokens(http: &reqwest::Client, s: &Server, text: &str) -> Res
         return Err(super::engine::OFFLINE.into());
     }
     let text = super::format::local_text(text);
-    let v = post(http, s.url("/tokenize"), &json!({ "content": text, "add_special": false, "parse_special": true }), QUICK).await?;
+    let v = post(http, s, s.url("/tokenize"), &json!({ "content": text, "add_special": false, "parse_special": true }), QUICK).await?;
     Ok(v.get("tokens").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0))
 }
 
@@ -573,7 +610,7 @@ pub async fn slot_file(http: &reqwest::Client, s: &Server, slot: u32, action: &s
         return Err(super::engine::OFFLINE.into());
     }
     let started = std::time::Instant::now();
-    let r = post(http, s.url(&format!("/slots/{slot}?action={action}")), &json!({ "filename": file }), QUICK).await;
+    let r = post(http, s, s.url(&format!("/slots/{slot}?action={action}")), &json!({ "filename": file }), QUICK).await;
     let tokens = r.as_ref().ok().and_then(|v| v.get("n_saved").or_else(|| v.get("n_restored"))).and_then(Value::as_u64).unwrap_or(0);
     crate::logs::line(&format!(
         "[cache] {action} {} slot ({file}): {} in {} ms",
@@ -590,7 +627,7 @@ pub async fn embed(http: &reqwest::Client, s: &Server, input: &[String]) -> Resu
         return Err(super::engine::OFFLINE.into());
     }
     let started = std::time::Instant::now();
-    let r = post(http, s.url("/v1/embeddings"), &json!({ "input": input }), QUICK).await;
+    let r = post(http, s, s.url("/v1/embeddings"), &json!({ "input": input }), QUICK).await;
     let chars: usize = input.iter().map(String::len).sum();
     crate::logs::line(&format!(
         "[embed] {} text(s), {chars} characters: {} in {} ms",
@@ -628,6 +665,16 @@ mod tests {
         let mut b = profiles::prose(3, prompt, 12, 0.7, bans);
         b["seed"] = json!(7);
         b
+    }
+
+    #[test]
+    fn only_an_app_owned_server_gets_local_authentication() {
+        let mut server = engine::Server::at(1234);
+        let http = reqwest::Client::new();
+        let request = |s: &Server| send(&http, s, s.url("/tokenize"), &json!({})).unwrap().build().unwrap();
+        assert!(!request(&server).headers().contains_key("authorization"));
+        server.local_key = Some("test-only".into());
+        assert_eq!(request(&server).headers()["authorization"], "Bearer test-only");
     }
 
     #[test]
@@ -685,10 +732,10 @@ mod tests {
         let over = |v: &Value, t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0 - v["timings"]["prompt_ms"].as_f64().unwrap() - v["timings"]["predicted_ms"].as_f64().unwrap();
         // Read once first, so both find the prompt in the slot.
         let local = for_local(&http, &s, &b).await;
-        post(&http, s.url("/completion"), &local, WHOLE).await.unwrap();
+        post(&http, &s, s.url("/completion"), &local, WHOLE).await.unwrap();
         for _ in 0..4 {
             let t = std::time::Instant::now();
-            let old = post(&http, s.url("/completion"), &local, WHOLE).await.unwrap();
+            let old = post(&http, &s, s.url("/completion"), &local, WHOLE).await.unwrap();
             let old_ms = over(&old, t);
             let t = std::time::Instant::now();
             let new = completion(&http, &s, &b).await.unwrap();

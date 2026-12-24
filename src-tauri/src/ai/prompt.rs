@@ -81,7 +81,8 @@ WHAT IS TRUE
 
 THE PLAYER CHARACTER
 - The player decides what their character does, says and feels, and their turn holds all of it. What their body senses is yours to describe.
-- Open each turn on the world's answer to what they did, and carry the story forward from there.
+- Start with a fresh response to the latest action. Keep each deed with its actor. Skip completed beats, copied passages, and invented player reactions. Preserve the viewpoint.
+- Write only the scene. Keep planning, instructions and objectives out of the prose. A closed door blocks sight. A private screen is visible only to its reader.
 - Limits are real: what the character can't do fails plainly, and the story moves on.
 - End each turn on what is in front of them, at a moment where the player can act.
 - When the player steps outside the story to ask something, answer briefly as the storyteller, then return to the story.
@@ -127,7 +128,8 @@ WHAT IS TRUE
 
 THE PLAYER CHARACTER
 - The player decides what their character does, says and feels, and their turn holds all of it. What their body senses is yours to describe.
-- Open each turn on the world's answer to what they did, and carry the story forward from there.
+- Start with a fresh response to the latest action. Keep each deed with its actor. Skip completed beats, copied passages, and invented player reactions. Preserve the viewpoint.
+- Write only the scene. Keep planning, instructions and objectives out of the prose. A closed door blocks sight. A private screen is visible only to its reader.
 - Limits are real: what the character can't do fails plainly, and the story moves on.
 - End each turn on what is in front of them, at a moment where the player can act.
 - When the player steps outside the story to ask something, answer briefly as the storyteller, then return to the story.
@@ -302,6 +304,7 @@ pub const DIRECTOR: &str = concat!(
 
 Each choice has "text", "actions" and "travel".
 "text": the move as the player would write it, in two or three sentences: what they do, how, and any words in double quotes. In the person and tense of the player's own turns in <story>, first person present when there are none. Possible right now with who and what is here and what they have and know, true to the character, an attempt with its result left open. In plain story words.
+For dialogue in place, travel is null. Target only the addressee of the displayed choice. Leaning in is a gesture.
 "actions": what the text attempts, at most 4, in its order. Gestures with no stakes aren't actions; spoken words are at least one talking kind.
 "#,
     action_contract!(),
@@ -316,7 +319,7 @@ Output compact single-line JSON."#
 /// Input (compose::author_prompt): this text, <style>, the card and <player>; then <story> (the
 /// last 4 messages), <passage>before<rewrite>selected</rewrite>after</passage> and optional
 /// <instructions>. Output: the replacement text, stopped at </rewrite>.
-pub const AUTHOR: &str = r#"You rewrite the part of the narrator's newest message inside <rewrite>, in <passage>. <instructions>, when present, say how.
+pub const AUTHOR: &str = r#"Return only the replacement prose for <rewrite> in <passage>. Start directly with the replacement. <instructions>, when present, say how.
 
 - Write the replacement alone. It picks up exactly where the text before it leaves off and hands over seamlessly to the text after it, matching their grammar, punctuation, tense, person and voice.
 - With instructions, follow them as far as the story allows. Without, write the same moment afresh, sharper and more vivid.
@@ -375,12 +378,12 @@ The turns before the real one are solved passages from other stories, there to s
 
 <state> is the world just before the passage, by id: "time", "here", "exits", "nearby" (other spots in this town), "people" [id, name, attitude], "carrying" [id, name, quantity] for the player character, "items_here" and the story's "coins". <narration> is the passage. On a retry, <refused> gives the engine's reasons for refusing <previous_attempt>: fix or drop those changes and keep the rest. <directed/>, when present, marks a passage the player decided themselves, with nothing rolled: record changes it explicitly shows, including the player character's completed payments and lasting injuries, each on the one it happens to. Never repeat changes the engine already settled. <skipped/>, when present, marks a passage that picks up after the story jumped ahead: the engine already moved the clock. <voice> says who "you" and "I" are in the narration: a change is the player character's only when the narration shows it happening to them.
 
-A change counts only when the passage shows it happening, stated or plainly implied. Not plans, threats, unresolved attempts, claims or imaginings. Skip what <state> already shows: everyone and everything in it is already known to the player character, so being named, seen or described again changes nothing. Most passages change little, and an empty list is normal.
+A change counts only when the passage shows it happening, stated or plainly implied. Not plans, threats, unresolved attempts, claims or imaginings. Skip what <state> already shows. Being named, seen or described again changes nothing. Most passages change little, and an empty list is normal.
 
 Each change has "op", its fields, and "quote": 3 to 15 words copied exactly from <narration> that show it happening. Never quote <state>, a name on its own, an attitude word or a time: a change the narration has no words for didn't happen. "player" is the player character; every other id comes from <state>. One entry per change, in story order.
 - time: "minutes" the passage took, whenever it spans more than a moment: talk, meals and scenes take the time they plainly would, often an hour or more. Seconds and moments are no time at all. Never after <skipped/>. At most one.
 - clock: "hour" and "minute", only when the narration names an hour or a clock time ("the bell rings seven", "a quarter past noon"). Light, meals and parts of the day ("morning light", "dusk") name no time.
-- move: someone other than the player character ("who") left "to" one of "exits".
+- move: someone other than the player character ("who") crossed a named exit ("to"). Quote the transition and destination together. A step closer or fading out of view stays local.
 - go: the passage ends with the player character somewhere other than "here", having walked there: "to", one of "exits" or "nearby"; or "place", the spot's name as the passage gives it, when it is neither. After <skipped/>, wherever the passage finds them, walked or not. Only where they really are when it ends, never where they mean to go next.
 - gain: "who" picked up or was handed an item: "item_id" and "item" for one of "items_here"; otherwise "item" alone, a short plain name for something new, in the passage's own words; "qty" when more than one. Quote both the object and its acquisition. Never record a gesture, body part or description as an item.
 - lose: the player character used up, dropped, broke or lost "item_id" from "carrying"; "qty" when more than one.
@@ -389,11 +392,11 @@ Each change has "op", its fields, and "quote": 3 to 15 words copied exactly from
 - money: someone in "people" handed their own coins "to" another person here or to the player character: "from" (the one who paid), "amount" and "coin" as written, with a quote that names both. Only coins actually handed over. Only with <directed/> may "from" be the player character. Skip any payment the engine already settled.
 - attitude: how "who" feels about the player character really shifted: "attitude" in a word or two, as they feel at the end. At most one per person.
 - meet: a distinct new person or creature arrives or is discovered. The quote must show the arrival or discovery. Objects, glances toward someone already here and new descriptions of a familiar face never count. Give "name" or a short description, "hostile" when plainly an enemy, "count" for a band.
-- learn: the passage reveals something new about a place, person or item in <state> that the player character didn't know: "subject" (location, entity or item) and its "id". At most one per id. Never for one that is only named or seen again, or for looks, moods, gestures and body language. Facts and clues aren't yours to record.
+- learn: omit repeated descriptions, guesses and gestures. The passage reveals something new about a place, person or item in <state> that the player character didn't know: "subject" (location, entity or item) and its "id". At most one per id. Never for one that is only named or seen again, or for looks, moods, gestures and body language. Facts and clues aren't yours to record.
 - death: "who" died. Not knocked out, not seemingly dead.
 - revive: "who" came back to life through "cause_item"; in a <directed/> passage, "cause_item" only when the passage credits one.
 - heal: only in a <directed/> passage: "who" is whole again, their wounds healed.
-- effect: something begins to affect "who": "name" in a few words, "kind" (poison, sickness, infection, drunk, curse, blessing, ward, injury, other) and "hours" it plainly lasts, or 0. Use injury only with <directed/> and only on a non-player character. The engine handles the player's wounds.
+- effect: a lasting condition begins to affect "who", never a pose or expression: "name" in a few words, "kind" (poison, sickness, infection, drunk, curse, blessing, ward, injury, other) and "hours" it plainly lasts, or 0. Use injury only with <directed/> and only on a non-player character. The engine handles the player's wounds.
 - cure: an effect on "who" plainly ended: "name".
 - eat: quote the player character actually eating ("food") or drinking ("drink"). A cup or meal offered, served or held is insufficient. Someone else's sip does not count.
 - sleep: the player character fell asleep and the passage carries them through the sleep. The engine sets how long. Not lying down awake, and not sleep only planned.
@@ -410,7 +413,7 @@ pub const ARCHIVIST: &str = r#"You keep the threads of an interactive story: wha
 
 Kinds of thread: objective (something they set out or agreed to do), promise (made by or to them), debt (owed by or to them), grudge (someone wants them harmed or humbled, or they want that for someone), mystery (an open question they know of and care about), threat (a danger they know is coming).
 
-An objective needs a lasting in-world commitment by the player character. Ignore writing directions, planned reactions, requests for a reply and routine choices like ordering a meal.
+Only new events in <story> support updates. Never close a thread by copying its previous note. Never assign a feeling or a confession as a goal. An objective needs a lasting in-world commitment by the player character. Ignore writing directions, planned reactions, requests for a reply and routine choices like ordering a meal.
 
 "update": threads the story moved, each with "id", "status" and "note" (one short past tense sentence). Status: done (achieved), failed (can no longer be done), dropped (given up, or no longer matters), open (moved but not settled). A passed deadline alone isn't failure. Leave out threads the story didn't touch.
 "open": up to 3 new lasting threads: "kind"; "text" (one plain sentence: what, and with whom); "who" (the names involved, comma separated, or empty); "due_hours" (story hours until a deadline that was set or plainly meant, else 0); "on_player" (true when the player character must do, pay or keep it). Never one already in <threads> in other words: a thread about the same thing is an "update" of it. Not passing remarks, things begun and finished in one scene, or what the storyteller asks the player outside the story (a form to fill in, a question about their character).
@@ -493,7 +496,7 @@ pub const HEAT_EXPLICIT: &str = "Intimate and violent moments are written in ful
 /// Input (compose::recap_prompt): this text, the card and <player>; then <now time place
 /// condition/>, <threads> (open, and settled in the last 3 days) and <story> (last 10 messages).
 /// Output: one paragraph of prose.
-pub const RECAP: &str = r#"Write a short "previously" recap for a player returning to their interactive story. It is for the player alone, set apart from the story.
+pub const RECAP: &str = r#"Start directly with the story. Return only a short "previously" recap for the returning player. It is for the player alone, set apart from the story.
 
 <now> is the story's time, where the player character is and how. <threads> is what they carry and what was recently settled. <story> is the newest messages.
 

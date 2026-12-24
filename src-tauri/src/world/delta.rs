@@ -158,7 +158,26 @@ pub struct Rejection {
 /// at (no exits, nothing carried) are left out entirely. `directed`: the passage was the
 /// player's word (validate_as), so the player character can pay, anyone dead can come back
 /// with or without an item, and someone can be healed.
+#[cfg(test)]
 pub fn schema_for(view: &TrackerView, directed: bool) -> Value {
+    schema_inner(view, directed, &std::collections::HashSet::new())
+}
+
+impl ShownIds {
+    /// Suppress only discovery operations that without_noops would discard.
+    /// Shown numbers are unique across kinds, persistent database IDs aren't.
+    pub fn schema(&self, world: &World, view: &TrackerView, directed: bool) -> Result<Value> {
+        let mut known = std::collections::HashSet::new();
+        for (subject, ids) in [("location", &self.places), ("entity", &self.people), ("item", &self.items)] {
+            for &(shown, real) in ids {
+                if world.noticed(subject, real)? { known.insert(shown); }
+            }
+        }
+        Ok(schema_inner(view, directed, &known))
+    }
+}
+
+fn schema_inner(view: &TrackerView, directed: bool, known: &std::collections::HashSet<i64>) -> Value {
     let ids = |v: Vec<i64>| -> Option<Value> { if v.is_empty() { None } else { Some(json!({ "enum": v })) } };
     let people = ids(view.people.iter().map(|p| p.0).collect());
     let exits = ids(view.exits.iter().map(|e| e.0).collect());
@@ -220,9 +239,11 @@ pub fn schema_for(view: &TrackerView, directed: bool) -> Value {
         &["name", "count"],
     ));
     // Each subject only with ids of its own kind, so a person can't be learned as a place.
-    let places = ids(view.here.iter().map(|h| h.0).chain(view.exits.iter().map(|e| e.0)).collect());
-    let things = ids(view.carrying.iter().map(|c| c.0).chain(view.items_here.iter().map(|i| i.0)).collect());
-    for (subject, idset) in [("location", &places), ("entity", &people), ("item", &things)] {
+    let unseen = |id: &i64| !known.contains(id);
+    let places = ids(view.here.iter().map(|h| h.0).chain(view.exits.iter().map(|e| e.0)).filter(unseen).collect());
+    let things = ids(view.carrying.iter().map(|c| c.0).chain(view.items_here.iter().map(|i| i.0)).filter(unseen).collect());
+    let strangers = ids(view.people.iter().map(|p| p.0).filter(unseen).collect());
+    for (subject, idset) in [("location", &places), ("entity", &strangers), ("item", &things)] {
         if let Some(i) = idset {
             ops.push(op("learn", json!({ "subject": { "const": subject }, "id": i }), &["subject", "id"]));
         }
@@ -594,6 +615,36 @@ fn sentence_of(narration: &str, quote: &str) -> String {
     quote.to_string()
 }
 
+/// Who a sentence naming nobody is about: the one person here the passage was last speaking of,
+/// when it says "she" or "his" of them and nobody else has come up since ("Token listens to your
+/// song. A broad smile lights her face"), or the only person the whole passage names.
+fn spoken_of(view: &TrackerView, narration: &str, quote: &str) -> Option<i64> {
+    const PRONOUNS: [&str; 10] = ["she", "her", "hers", "he", "his", "him", "they", "their", "them", "its"];
+    const OTHERS: [&str; 24] = ["waiter", "waitress", "man", "woman", "boy", "girl", "guard", "clerk", "stranger", "bartender", "barkeep", "officer", "soldier", "driver", "server", "host", "hostess", "someone",
+        "vendor", "merchant", "nurse", "child", "cashier", "bouncer"];
+    let named = |s: &str| -> Vec<i64> { view.people.iter().filter(|p| super::words::any(s, &[p.1.as_str()])).map(|p| p.0).collect() };
+    let someone = |s: &str| super::words::any(s, &OTHERS);
+    let (passage, about) = (super::speech::without(narration), sentence_of(narration, quote));
+    if someone(&about) {
+        return None;
+    }
+    if let [only] = named(&passage)[..] && !someone(&passage) && !super::words::any(&about, &["your face", "your lips", "your grin", "your smile", "your mouth"]) {
+        return Some(only);
+    }
+    if !super::words::any(&about, &PRONOUNS) {
+        return None;
+    }
+    let before = &narration[..narration.find(about.trim())?];
+    for sentence in super::speech::without(before).split_inclusive(['.', '!', '?', '\n']).rev() {
+        match named(sentence)[..] {
+            [one] if !someone(sentence) => return Some(one),
+            [] if !someone(sentence) => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Clears out what a small tracker adds that changes nothing or isn't in the passage: the same
 /// thing learned again and again in one answer (item 17 three times, Token six), a "learn" or
 /// "identify" quoting a lone name, a new thing named with words the passage never uses (Token's
@@ -608,6 +659,25 @@ pub fn tidy(deltas: Vec<Delta>, view: &TrackerView, narration: &str) -> (Vec<Del
     for d in deltas {
         let short = words_of(d.quote()).len() < 3;
         match d {
+            // Nearby motion or a departure out of sight cannot establish a destination.
+            Delta::Move { who: Who::Id(actor), to, ref quote } if {
+                let sentence = sentence_of(narration, quote);
+                let named = |name: &str| super::words::any(&sentence, &[name]);
+                let other = view.people.iter().any(|p| p.0 != actor && named(&p.1));
+                let subject = view.people.iter().any(|p| p.0 == actor && named(&p.1));
+                (other && !subject) || super::words::any(&sentence, &["toward", "towards", "nearer", "closer", "in front of", "stops short"]) ||
+                !view.exits.iter().chain(&view.nearby).any(|(id, name)| *id == to &&
+                    super::words::any(&sentence, &[name.as_str()])) ||
+                !super::words::affirms(&sentence, &["walk", "go", "went", "leave", "left", "head", "step", "enter",
+                    "exit", "slip", "return", "move", "shuffle", "run", "ran", "follow", "disappear", "cross", "rush", "pass", "stride", "strode"])
+            } => notes.push(format!("dropped {} (no supported transition)", d.label())),
+            Delta::Attitude { who: Who::Id(id), ref quote, ref attitude } if {
+                let sentence = sentence_of(narration, quote);
+                let named = |name: &str| super::words::any(&sentence, &[name]);
+                let subject = view.people.iter().any(|p| p.0 == id && named(&p.1));
+                let other = view.people.iter().any(|p| p.0 != id && named(&p.1));
+                (!subject && other) || (!subject && view.people.len() > 1 && !super::words::any(quote, &[attitude]) && spoken_of(view, narration, quote) != Some(id))
+            } => notes.push(format!("dropped {} (ambiguous actor)", d.label())),
             Delta::Meet { ref name, ref quote, .. } if {
                 let q = normalize(quote);
                 let arrival = super::words::affirms(&q, &["arrive", "enter", "appear", "emerge", "approach", "step", "walk", "burst", "come", "came", "shuffled in", "join", "introduce", "meet", "met", "notice", "discover", "spot", "reveal"]);
@@ -681,6 +751,14 @@ pub fn tidy(deltas: Vec<Delta>, view: &TrackerView, narration: &str) -> (Vec<Del
                     continue;
                 }
                 let name = named.join(" ");
+                let last = named.last().map(|w| normalize(w)).unwrap_or_default();
+                if matches!(last.as_str(), "of" | "with" | "and" | "from" | "the" | "a" | "an" | "to" | "in" | "on")
+                    || people.contains(&super::build::simplify(&name))
+                    || (matches!(normalize(&name).as_str(), "piece" | "bite" | "mouthful" | "piece of food" | "sip")
+                        && !super::words::affirms(&sentence, &["pack", "stow", "store", "keep", "pocket", "save"])) {
+                    notes.push(format!("dropped gain {item} (incomplete or ambiguous item)"));
+                    continue;
+                }
                 if name != item {
                     notes.push(format!("{item} is named as the passage names it: {name}"));
                 }
@@ -1136,6 +1214,8 @@ impl World {
                     let Some(id) = self.resolve(who)? else { no(i, "no such person".into()); continue };
                     if !super::effects::KINDS.contains(&kind.as_str()) {
                         no(i, format!("unknown kind of effect: {kind}"));
+                    } else if super::effects::transient_pose(kind, name) {
+                        no(i, "a passing expression or pose is not a condition".into());
                     } else if name.trim().len() < 2 {
                         no(i, "an effect needs a name".into());
                     } else if *hours < 0 || *hours > 720 {
@@ -1873,6 +1953,22 @@ mod tests {
     }
 
     #[test]
+    fn tracker_skips_repeat_discoveries_without_hiding_people_or_sensed_items() {
+        let w = World::in_memory().unwrap();
+        w.learn("entity", 2, "noticed").unwrap();
+        w.learn("location", 2, "known").unwrap();
+        w.learn("item", 2, "sensed").unwrap();
+        let (shown, ids) = checkpoint().shown();
+        let schema = ids.schema(&w, &shown, false).unwrap();
+        let ops = schema["properties"]["changes"]["items"]["anyOf"].as_array().unwrap();
+        let learn = |kind: &str| ops.iter().find(|o| o["properties"]["subject"]["const"] == kind);
+        assert!(learn("entity").is_none());
+        assert_eq!(learn("location").unwrap()["properties"]["id"]["enum"], json!([shown.exits[0].0, shown.exits[1].0]));
+        assert!(learn("item").unwrap()["properties"]["id"]["enum"].as_array().unwrap().contains(&json!(shown.carrying[1].0)));
+        assert!(ops.iter().any(|o| o["properties"]["op"]["const"] == "attitude"));
+    }
+
+    #[test]
     fn the_tracker_sees_each_number_once_and_its_answer_comes_back_in_the_worlds_ids() {
         let view = checkpoint();
         let (shown, ids) = view.shown();
@@ -2003,6 +2099,42 @@ mod tests {
             {"op":"attitude","who":2,"attitude":"trusting","quote":"Seeing your smile, Mira finally trusts you"}
         ])), &voice, text);
         assert_eq!(kept.iter().map(Delta::label).collect::<Vec<_>>(), ["attitude #2 trusting"]);
+    }
+
+    #[test]
+    fn a_feeling_told_with_a_pronoun_belongs_to_whoever_the_passage_speaks_of() {
+        let mut view = checkpoint();
+        view.people.push((11, "Maren".into(), "neutral".into()));
+        let feel = |who: i64, quote: &str, story: &str| {
+            let (kept, _) = tidy(deltas(json!([{"op":"attitude","who":who,"attitude":"euphoric","quote":quote}])), &view, story);
+            kept.len() == 1
+        };
+        let grin = "A broad, helpless smile lights her face";
+        let story = "Maren polishes a glass. Token listens closely to your song. The verse means more than that to her. A broad, helpless smile lights her face, showing small teeth.";
+        assert!(feel(2, grin, story));
+        assert!(!feel(11, grin, story), "Maren isn't who it's about");
+        assert!(!feel(2, grin, "Token and Maren listen. A broad, helpless smile lights her face."));
+        assert!(!feel(2, grin, "Token listens. The waitress stops. A broad, helpless smile lights her face. Maren waits."));
+        assert!(feel(2, "met with a proud, crooked grin", "Token leans in. Your words are met with a proud, crooked grin."));
+        assert!(!feel(2, "a crooked grin", "Token leans in. You feel a crooked grin split your face."));
+    }
+
+    #[test]
+    fn approach_and_ambiguous_objects_do_not_mutate_the_world() {
+        let mut view = checkpoint();
+        view.people.push((11, "Maren".into(), "neutral".into()));
+        let story = "Token takes a step toward you. Token scoops up a piece of whatever is on the plate. The waiter rings up the tab. A flicker of professional anxiety crosses his face. You pick up Token. Maren steps toward the Back Office. Maren walks to the Back Office.";
+        let (kept, notes) = tidy(deltas(json!([
+            {"op":"move","who":2,"to":3,"quote":"Token takes a step toward you"},
+            {"op":"move","who":11,"to":4,"quote":"The waiter rings up the tab"},
+            {"op":"gain","who":2,"item":"piece of food","quote":"Token scoops up a piece of whatever"},
+            {"op":"gain","who":"player","item":"Token","quote":"You pick up Token"},
+            {"op":"attitude","who":11,"attitude":"appreciation","quote":"professional anxiety crosses his face"},
+            {"op":"move","who":2,"to":4,"quote":"Maren walks to the Back Office"},
+            {"op":"move","who":11,"to":4,"quote":"Maren steps toward the Back Office"},
+            {"op":"move","who":11,"to":4,"quote":"Maren walks to the Back Office"}
+        ])), &view, story);
+        assert_eq!(kept.iter().map(Delta::label).collect::<Vec<_>>(), ["move #11 to #4"], "{notes:?}");
     }
 
     #[test]

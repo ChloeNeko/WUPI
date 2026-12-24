@@ -91,9 +91,124 @@ pub fn has_speech(text: &str) -> bool {
     pieces(text).iter().any(|(said, _)| *said)
 }
 
+/// Words that say a message is being typed or read on a screen, or kept from someone's eyes. Not a
+/// letter, a sign or a scroll: anyone there can read those, and reading one is no secret.
+static WRITTEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+    regex::Regex::new(concat!(
+        r"(?i)\b(?:typ(?:e|es|ed|ing) (?:back|out|(?:out )?an? (?:quick |short )?(?:reply|message|text|answer)|with (?:my|your|her|his|their) thumbs)",
+        r"|(?:i|she|he|they|you|we) (?:\p{L}+ly )?(?:text(?:s|ed)?|messag(?:e|es|ed))",
+        r"|(?:and|then) (?:\p{L}+ly )?(?:text(?:s|ed)?|messag(?:e|es|ed)) (?:me|you|him|her|them|us|my|your|his|back|(?-i:\p{Lu})\p{L}*)",
+        r"|(?-i:\p{Lu})\p{L}+ (?:texted|messaged|texts (?:me|you|him|her|them|us|back))",
+        r"|(?:send|sends|sent|sending|shoot|shoots|write|writes|wrote) (?:(?:me|you|him|her|them|(?-i:\p{Lu})\p{L}+) )?(?:an? |the |my |your |her |his |their )?(?:quick |short )?(?:text(?: message)?|dm|(?:private|direct) message)",
+        r"|(?:read|reads|reading) (?:the |my |your |her |his |their )?(?:new |latest )?(?:texts?(?: messages?)?|dms?) (?:from|on (?:my|your|her|his|their|the) (?:phone|screen))",
+        r"|(?:nobody|no one)(?: else)? (?:here )?(?:can|could) (?:see|read) (?:the |my |your |her |his |their )?(?:screen|phone|message|text)s?",
+        r"|(?:hid|hide|hides|hiding|conceal|conceals|cover|covers|shield|shields) (?:the |my |your |her |his |their )?(?:phone(?:['’]s)? )?screen)\b"
+    )).unwrap());
+
+/// A message coming in, as the reply to one tells it.
+static INCOMING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+    regex::Regex::new(concat!(
+        r"(?i)\b(?:(?:phone|screen) (?:\p{L}+ly )?(?:buzz|light|ping|vibrat|flash|chime|show|glow|read|displa)\p{L}*",
+        r"|(?:texts?|messages?|repl(?:y|ies)|answer|notification) (?:\p{L}+ly )?(?:arriv|com|appear|pop|flash|read|from|back|on (?:the|your|my) (?:screen|phone))\p{L}*",
+        r"|new (?:text|message)|(?:texts?|types?|messages) (?:you |me )?back)\b"
+    )).unwrap());
+
+/// Stands in for the words of a message.
+const MESSAGE: &str = "(private message)";
+
+/// The text without what its written messages say, and those words, each in quote marks. Only the
+/// message goes: that it was sent, and everything else in the turn, stays. With `sent` (the
+/// messages the player just wrote), the text is the reply to them, so what comes in on a screen
+/// and what repeats their words goes as well.
+fn split_messages(text: &str, sent: Option<&str>) -> (String, String) {
+    let written = |s: &str| WRITTEN.is_match(s) || (sent.is_some() && INCOMING.is_match(s));
+    let (mut out, mut hidden) = (String::with_capacity(text.len()), String::new());
+    for line in text.split_inclusive('\n') {
+        let parts = pieces(line);
+        // Whether the last quotation was a message: “A.” “B.” is one message in two.
+        let mut before = false;
+        for (i, (said, part)) in parts.iter().enumerate() {
+            if *said {
+                let lead = i.checked_sub(1).map_or("", |j| parts[j].1).trim_end();
+                let tail = parts.get(i + 1).map_or("", |p| p.1);
+                let tail = tail.split(['.', '!', '?', ';', '\n']).next().unwrap_or("");
+                // "I text Mara. “One minute,” I tell Oda." says the line aloud.
+                let ended = lead.is_empty() || lead.ends_with(['.', '!', '?', ';']);
+                let aloud = ended && SAYS.is_match(tail) && !written(tail);
+                let last = lead.trim_end_matches(['.', '!', '?', ';']).rsplit(['.', '!', '?', ';']).next().unwrap_or("");
+                let message = !aloud && (written(last) || written(tail) || (before && lead.is_empty())) || sent.is_some_and(|m| echoes(m, part));
+                before = message;
+                if message {
+                    hidden.push_str(part);
+                    out.push_str(MESSAGE);
+                    // Its full stop was the sentence's too.
+                    if part.trim_end_matches(MARKS).ends_with(['.', '!', '?', '…']) {
+                        out.push('.');
+                    }
+                } else {
+                    out.push_str(part);
+                }
+                continue;
+            }
+            for sentence in part.split_inclusive(['.', '!', '?', ';']) {
+                // "She sends back where the copper is": an answer that gives the message away.
+                if sent.is_some_and(|m| ANSWERING.is_match(sentence) && echoes(m, &format!("“{sentence}”"))) {
+                    out.push_str(if sentence.starts_with(' ') { " " } else { "" });
+                    out.push_str(MESSAGE);
+                    out.push('.');
+                    continue;
+                }
+                // What it says, told outside quotation marks: "I text her that I'm late, then sit."
+                let from = WRITTEN.find(sentence).or_else(|| sent.and_then(|_| INCOMING.find(sentence))).map(|m| m.end());
+                let told = from.and_then(|at| TELLING.find(&sentence[at..]).map(|m| (at + m.start(), at + m.end())));
+                let Some((at, start)) = told else {
+                    out.push_str(sentence);
+                    continue;
+                };
+                let end = NEXT_DEED.find(&sentence[start..]).map_or_else(|| sentence.trim_end().trim_end_matches(['.', '!', '?', ';']).len(), |m| start + m.start());
+                if sentence.get(start..end).is_none_or(|s| s.trim().is_empty() || s.contains(MESSAGE)) {
+                    out.push_str(sentence);
+                    continue;
+                }
+                hidden.push_str(&format!("“{}”", &sentence[start..end]));
+                out.push_str(&sentence[..at]);
+                out.push(' ');
+                out.push_str(MESSAGE);
+                out.push_str(&sentence[end..]);
+            }
+        }
+    }
+    (out, hidden)
+}
+
+/// Where a sentence starts to say what a message says, and where it goes on to something else.
+static TELLING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i) (?:that|saying|asking|telling|about) |: ").unwrap());
+static NEXT_DEED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i),? (?:then|before|while)\b|, and\b").unwrap());
+static ANSWERING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+    regex::Regex::new(r"(?i)\b(?:sends?|sent|writes?|wrote|texts?|texted|types?|typed|repl(?:y|ies|ied)|answers?|answered|messages?|screen|phone)\b").unwrap());
+static SAYS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+    regex::Regex::new(r"(?i)\b(?:say|says|said|tell|tells|told|ask|asks|asked|whisper|whispers|call|calls|shout|shouts|mutter|mutters|murmur|murmurs|add|adds|reply|replies|answer|answers)\b").unwrap());
+
+/// The text as anyone in the room could follow it: what was typed or read on a screen is not said
+/// aloud, whatever marks are around it.
+pub fn without_messages(text: &str) -> std::borrow::Cow<'_, str> {
+    if WRITTEN.is_match(text) { split_messages(text, None).0.into() } else { text.into() }
+}
+
+/// The reply to a turn, without what came in on a screen when the player wrote someone a message.
+pub fn without_message_reply<'a>(player: &str, reply: &'a str) -> std::borrow::Cow<'a, str> {
+    let sent = if WRITTEN.is_match(player) { split_messages(player, None).1 } else { String::new() };
+    if sent.is_empty() { without_messages(reply) } else { split_messages(reply, Some(&sent)).0.into() }
+}
+
+/// Whether the text says what a written message says, or that a screen is kept from others.
+pub fn written_exchange(text: &str) -> bool {
+    pieces(text).iter().any(|(quoted, part)| !quoted && WRITTEN.is_match(part))
+}
+
 /// Only attribution outside the quotation can make this a private exchange.
 /// A character saying "never whisper" is not an instruction to the game.
-pub fn private_exchange(text: &str) -> bool {
+pub fn confided(text: &str) -> bool {
     static PRIVATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
         // "Only to find the door locked" is no confidence, "only to Oda" is.
         regex::Regex::new(r"(?i)\b(?:whisper(?:s|ed|ing)?|confid(?:e|es|ed|ing)|privately|in private|in confidence|only to (?:you|me|him|her|them|us|the|(?-i:\p{Lu})\p{L}*)|out of earshot|into [^.!?\n]{1,60}['’]s ear)\b").unwrap());
@@ -101,6 +216,11 @@ pub fn private_exchange(text: &str) -> bool {
     static SCENERY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
         regex::Regex::new(r"(?i)\b(?:wind|breeze|rain|snow|sleet|leaves|branches|trees|pines|grass|reeds|waves|water|tide|surf|sea|river|sand|silk|fabric|cloth|curtains?|pages|paper|embers|flames|fire|skirts?|robes?|cloaks?)\s+(?:\p{L}+ly\s+)?whisper(?:s|ed|ing)?\b").unwrap());
     PRIVATE.is_match(text) && pieces(text).iter().any(|(quoted, part)| !quoted && PRIVATE.is_match(&SCENERY.replace_all(part, "")))
+}
+
+/// Confided or written: not everyone there heard it.
+pub fn private_exchange(text: &str) -> bool {
+    confided(text) || written_exchange(text)
 }
 
 /// Said to someone in particular ("I tell Oda", "she says to Pell") rather than to the player or
@@ -208,6 +328,48 @@ mod tests {
         assert!(!only_speech("I punch Pell. \"Die!\"", &names));
         assert!(!only_speech("\"Fine,\" I say, and walk out the door.", &names));
         assert!(!only_speech("I head for the door.", &names), "no speech at all");
+    }
+
+    #[test]
+    fn phone_text_is_not_a_public_utterance() {
+        assert!(private_exchange("I type back with my thumbs: “Meet at the well.”"));
+        assert!(private_exchange("Nobody else can see the screen."));
+        assert!(!private_exchange("“I text my sister every day,” she says."));
+        for text in ["I read the message carved into the wall and step through the arch.", "She reads the text on the scroll aloud, then draws her sword.",
+            "I send a message to the king with my fastest rider.", "He covers the phone with a hand. “It's the mayor.”", "He writes a message on the blackboard.",
+            "I hide my phone in my coat and punch the guard.", "I type the code into the panel.", "The messages are old.", "I pick up the text and leaf through it."] {
+            assert!(!private_exchange(text), "{text}");
+            assert_eq!(without_messages(text), text);
+        }
+    }
+
+    #[test]
+    fn only_the_words_of_a_message_are_hidden() {
+        for (text, left) in [
+            ("I text my sister, “The key is copper.” Then I buy the red umbrella from Pell.", "I text my sister, (private message). Then I buy the red umbrella from Pell."),
+            ("You text your sister that you'll be late. Then you cross the street.", "You text your sister (private message). Then you cross the street."),
+            ("I text her that the key is copper, then sit down.", "I text her (private message), then sit down."),
+            ("“Copper,” I type back. “And hurry.”", "(private message) I type back. (private message)."),
+            ("I text Mara. “One minute,” I tell Oda.", "I text Mara. “One minute,” I tell Oda."),
+            ("I grab my coat and text Mara: “Nine.”\n“Coming?” I ask Oda.", "I grab my coat and text Mara: (private message).\n“Coming?” I ask Oda."),
+            ("I smile and text my brother.", "I smile and text my brother."),
+        ] {
+            assert_eq!(without_messages(text), left);
+            assert_eq!(without_messages(left), left, "nothing more to hide");
+        }
+    }
+
+    #[test]
+    fn the_reply_to_a_message_keeps_the_scene() {
+        let sent = "I text Mara, “The key is copper.”";
+        for (reply, left) in [
+            ("Rain falls. Your phone buzzes. “Meet me at nine.”\nOda looks up. “Who was that?” she asks.", "Rain falls. Your phone buzzes. (private message).\nOda looks up. “Who was that?” she asks."),
+            ("Her reply comes: “Fine.” The bus pulls in.", "Her reply comes: (private message). The bus pulls in."),
+            ("“Copper it is,” Mara writes.\nThe bus pulls in.", "(private message) Mara writes.\nThe bus pulls in."),
+        ] {
+            assert_eq!(without_message_reply(sent, reply), left);
+            assert_eq!(without_message_reply("I wait.", reply), reply, "nothing was written to answer");
+        }
     }
 
     #[test]

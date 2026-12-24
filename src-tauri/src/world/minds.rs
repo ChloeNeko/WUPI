@@ -817,7 +817,7 @@ impl World {
         let Some(pid)=self.player()? else {return Ok(String::new())};
         let Some(loc)=self.entity_location(pid)? else {return Ok(String::new())};
         let disguised=self.disguise()?.is_some();
-        let mut out=String::from("<view>Everyone here heard what was said aloud in front of them and can repeat it. Someone who came later did not. Only named witnesses know an observation. Treat private exchanges as inaudible. Do not supply missing dialogue, motives or past events. If nobody has evidence, leave the answer open.\n");
+        let mut out=String::from("<view>Only people present within earshot at the time heard public speech. Being here now proves no past knowledge. Only named witnesses know an observation. Treat private exchanges as inaudible. Do not supply missing dialogue, motives or past events. If nobody has evidence, leave the answer open.\n");
         for (id,name) in self.minded_at(loc)?.into_iter().take(12) {
             if self.knowledge("entity",id)?.is_none_or(|k| k==SENSED) {continue}
             let Some(m)=self.mind(id)? else {continue};

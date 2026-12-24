@@ -61,6 +61,7 @@ pub enum State {
 pub struct Server {
     pub name: &'static str,
     pub port: u16,
+    pub(super) local_key: Option<Arc<str>>,
     state: watch::Receiver<State>,
     child: Arc<Mutex<Option<Child>>>,
     /// Set when WUPI is shutting the server down on purpose, so it isn't restarted.
@@ -81,7 +82,7 @@ impl Server {
     /// A stand in for a server that isn't running (Online Only): always ready, answers nothing.
     pub fn offline(name: &'static str) -> Server {
         let (tx, rx) = watch::channel(State::Ready);
-        Server { name, port: 0, state: rx, child: Arc::new(Mutex::new(None)), stopping: Arc::new(AtomicBool::new(true)), relaunches: Arc::new(AtomicU64::new(0)), offline: true, _state: Some(Arc::new(tx)) }
+        Server { name, port: 0, local_key: None, state: rx, child: Arc::new(Mutex::new(None)), stopping: Arc::new(AtomicBool::new(true)), relaunches: Arc::new(AtomicU64::new(0)), offline: true, _state: Some(Arc::new(tx)) }
     }
 
     /// A llama-server someone else started on this port, for the live tests.
@@ -489,13 +490,13 @@ mod job {
 
 /// Reads one of the server's output pipes into the session log, line by line, and keeps the
 /// newest line as the reason to give if it crashes.
-fn relay(name: &'static str, pipe: impl std::io::Read + Send + 'static, last: Arc<Mutex<String>>) {
+fn relay(name: &'static str, key: String, pipe: impl std::io::Read + Send + 'static, last: Arc<Mutex<String>>) {
     std::thread::spawn(move || {
         use std::io::BufRead;
         let mut r = std::io::BufReader::new(pipe);
         let mut buf = Vec::new();
         while matches!(r.read_until(b'\n', &mut buf), Ok(n) if n > 0) {
-            let l = String::from_utf8_lossy(&buf).trim_end().to_string();
+            let l = String::from_utf8_lossy(&buf).trim_end().replace(&key, "[redacted]");
             buf.clear();
             if l.trim().is_empty() {
                 continue;
@@ -509,11 +510,13 @@ fn relay(name: &'static str, pipe: impl std::io::Read + Send + 'static, last: Ar
 }
 
 /// Starts the process. Its output goes to the session log (logs.rs).
-fn launch(name: &'static str, exe: &Path, args: &[String], last: &Arc<Mutex<String>>) -> Result<Child, String> {
+fn launch(name: &'static str, exe: &Path, args: &[String], key: &str, last: &Arc<Mutex<String>>) -> Result<Child, String> {
     // The exact build, model and settings, so any session log shows what ran.
     crate::logs::line(&format!("[ai] starting the {name}: \"{}\" {}", exe.display(), args.join(" ")));
     let mut cmd = Command::new(exe);
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Only app-owned servers receive the per-launch credential. Never
+    // include it in the diagnostic command above or the model request body.
+    cmd.args(args).arg("--api-key").arg(key).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(dir) = exe.parent() {
         cmd.current_dir(dir);
     }
@@ -526,10 +529,10 @@ fn launch(name: &'static str, exe: &Path, args: &[String], last: &Arc<Mutex<Stri
     let mut child = cmd.spawn().map_err(|e| format!("could not start {name}: {e}"))?;
     job::adopt(&child);
     if let Some(out) = child.stdout.take() {
-        relay(name, out, last.clone());
+        relay(name, key.into(), out, last.clone());
     }
     if let Some(err) = child.stderr.take() {
-        relay(name, err, last.clone());
+        relay(name, key.into(), err, last.clone());
     }
     Ok(child)
 }
@@ -584,12 +587,13 @@ fn drop_moe_cache(args: &mut Vec<String>) -> bool {
 /// automatically, a few times, with requests waiting until it's back.
 fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result<Server, String> {
     let last = Arc::new(Mutex::new(String::new()));
-    let child = launch(name, exe, &args, &last)?;
+    let key: Arc<str> = format!("{:032x}{:032x}", rand::random::<u128>(), rand::random::<u128>()).into();
+    let child = launch(name, exe, &args, &key, &last)?;
     let (tx, rx) = watch::channel(State::Starting);
     let child = Arc::new(Mutex::new(Some(child)));
     let stopping = Arc::new(AtomicBool::new(false));
     let relaunches = Arc::new(AtomicU64::new(0));
-    let server = Server { name, port, state: rx, child: child.clone(), stopping: stopping.clone(), relaunches: relaunches.clone(), offline: false, _state: None };
+    let server = Server { name, port, local_key: Some(key.clone()), state: rx, child: child.clone(), stopping: stopping.clone(), relaunches: relaunches.clone(), offline: false, _state: None };
     let health = server.url("/health");
     let exe = exe.to_path_buf();
     tauri::async_runtime::spawn(async move {
@@ -652,7 +656,7 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result
                     INTERPRETER_LORA.store(false, Ordering::SeqCst);
                     eprintln!("[ai] {name} crashed with the interpreter's adapter loaded; starting it without the adapter");
                 }
-                match launch(name, &exe, &args, &last) {
+                match launch(name, &exe, &args, &key, &last) {
                     Ok(c) => {
                         if let Ok(mut slot) = child.lock() {
                             *slot = Some(c);
@@ -672,7 +676,7 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result
                 }
                 continue;
             }
-            if ready_since.is_none() && let Ok(r) = http.get(&health).timeout(Duration::from_secs(2)).send().await && r.status().is_success() {
+            if ready_since.is_none() && let Ok(r) = http.get(&health).bearer_auth(key.as_ref()).timeout(Duration::from_secs(2)).send().await && r.status().is_success() {
                 ready_since = Some(std::time::Instant::now());
                 eprintln!("[ai] the {name} is ready on port {port} after {:.1} s", launched.elapsed().as_secs_f64());
                 let _ = tx.send(State::Ready);
@@ -719,14 +723,18 @@ impl Engine {
         // Which format the model reads and whether it's a mixture of experts, from its file.
         let meta = super::gguf::read_meta(&p.narrator_model).unwrap_or_default();
         let family = meta.family();
-        super::format::set(family);
+        super::format::set(family, meta.empty_thought());
         let build = build_of(&p.server_exe);
         let backend = backend_of(&p.server_exe);
         let plan = Plan::for_model(&meta, build, backend);
         crate::logs::line(&format!(
             "[ai] local model: {} ({}), {} experts; engine build {} ({backend:?}); MoE cache {}, multi-token prediction {}",
             meta.arch,
-            if family == super::gguf::Family::Qwen { "ChatML" } else { "Gemma format" },
+            match (family, meta.empty_thought()) {
+                (super::gguf::Family::Qwen, _) => "ChatML",
+                (_, true) => "Gemma format",
+                (_, false) => "Gemma format, small model",
+            },
             meta.experts,
             build.map(|b| b.to_string()).unwrap_or_else(|| "unknown".into()),
             match (plan.moe_fit, plan.moe_cap_mib) {
@@ -792,12 +800,12 @@ mod lora_tests {
     #[test]
     fn the_moe_cache_needs_a_new_engine_and_experts() {
         use super::super::gguf::Meta;
-        let qwen = Meta { arch: "qwen4exp".into(), experts: 256 };
-        let dense = Meta { arch: "gemma4".into(), experts: 0 };
+        let qwen = Meta { arch: "qwen4exp".into(), experts: 256, ..Default::default() };
+        let dense = Meta { arch: "gemma4".into(), ..Default::default() };
         let p = Plan::for_model(&qwen, Some(13435), Backend::Cuda);
         assert!(p.moe_fit && !p.mtp && p.moe_cap_mib.is_none(), "no drafts with experts in RAM");
         assert!(!Plan::for_model(&qwen, Some(13435), Backend::Cpu).mtp, "nor on the CPU, where every expert is in RAM");
-        let dense_qwen = Meta { arch: "qwen4".into(), experts: 0 };
+        let dense_qwen = Meta { arch: "qwen4".into(), ..Default::default() };
         assert!(Plan::for_model(&dense_qwen, Some(13435), Backend::Cuda).mtp, "a dense Qwen still drafts");
         let old = Plan::for_model(&qwen, Some(12024), Backend::Cuda);
         assert!(!old.moe_fit && !old.mtp, "an older engine doesn't know the flags");

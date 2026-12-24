@@ -480,7 +480,13 @@ const WITHIN: [&str; 16] = [
 
 fn within(name: &str) -> bool {
     let n = simplify(name);
-    WITHIN.iter().any(|w| simplify(w) == n)
+    WITHIN.iter().any(|w| simplify(w) == n) || stationary(name)
+}
+
+pub(crate) fn stationary(name: &str) -> bool {
+    let n = super::words::normalize(name);
+    ["stay put", "stay here", "stays put", "remain here", "remain in place", "no travel", "lean in", "nowhere", "same location"]
+        .iter().any(|s| n.trim() == *s || n.trim().strip_prefix(s).is_some_and(|tail| tail.starts_with(' ')))
 }
 
 /* The interpreter's answer */
@@ -550,6 +556,24 @@ pub struct Intent {
 }
 
 impl Intent {
+    /// A suggestion pins IDs, but only the choice text was agreed to.
+    pub(crate) fn check_choice(&mut self, scene: &Scene, text: &str) {
+        let deed = super::speech::without(text);
+        let travel = super::words::affirms(&deed, &["go", "head", "leave", "travel", "drive", "ride", "return", "step through",
+            "enter", "get to", "cross", "move to", "walk", "run", "follow", "visit", "climb", "sail", "fly", "depart", "take the road"]);
+        if !travel {
+            self.travel = None;
+            self.actions.retain(|a| a.kind != "move");
+        }
+        for a in self.actions.iter_mut().filter(|a| a.kind == "talk") {
+            if let Some(target) = a.target.and_then(|i| scene.thing(i))
+                && !super::words::any(text, &[&target.name]) {
+                a.target = scene.addressed;
+                a.target_name = None;
+            }
+        }
+    }
+
     #[cfg(test)]
     pub fn parse(text: &str) -> std::result::Result<Intent, String> {
         serde_json::from_str(text.trim()).map_err(|e| format!("the interpreter's answer wasn't valid: {e}"))
@@ -668,7 +692,10 @@ impl Intent {
                 }
             }
         }
-        if let Some(t) = self.travel.take() {
+        if let Some(t) = self.travel.take().filter(|t| {
+            t.to.is_some() || (!stationary(&t.to_name) &&
+                !scene.here.as_ref().is_some_and(|(_, name)| simplify(name) == simplify(&t.to_name)))
+        }) {
             let chosen = t.to.and_then(|l| scene.thing(l));
             // A known place picked by id is that place, by its own name: it's never an exit (the
             // scene lists those apart), so no exit is looked for by its name.
@@ -2600,6 +2627,12 @@ impl World {
             out.lines.extend(self.party_upkeep(pid, &pname)?);
         }
         self.resolve_errands(referee)?;
+        self.refresh_condition(pid, &mut out)?;
+        Ok(out)
+    }
+
+    /// A time skip or a meal can change this after the initial resolution.
+    pub(crate) fn refresh_condition(&self, pid: i64, out: &mut Resolution) -> Result<()> {
         let now = self.body(pid)?;
         let c = condition(now.health, !out.player_died);
         let mut words: Vec<String> = [(c != "unhurt").then_some(c), if out.player_died { None } else { body::fatigue(now.stamina) }].into_iter().flatten().map(String::from).collect();
@@ -2609,10 +2642,8 @@ impl World {
                 words.push(format!("disguised as {}", d.0));
             }
         }
-        if !words.is_empty() {
-            out.condition = Some(words.join(", "));
-        }
-        Ok(out)
+        out.condition = (!words.is_empty()).then(|| words.join(", "));
+        Ok(())
     }
 }
 
@@ -2819,6 +2850,13 @@ mod tests {
         let mut j = Intent { actions: vec![Action { kind: "buy".into(), target_name: Some("bowl of stew".into()), ..Default::default() }], ..Default::default() };
         j.normalize(&quiet);
         assert_eq!(j.actions[0].kind, "talk");
+    }
+
+    #[test]
+    fn staying_put_is_never_a_map_request() {
+        assert!(stationary("Stay put, lean in"));
+        assert!(stationary("Remain here."));
+        assert!(!stationary("The Lean Inn"));
     }
 
     #[test]

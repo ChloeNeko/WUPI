@@ -212,20 +212,26 @@ pub(super) fn kept<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Er
 /// turn. Keep the full text for personal evidence, undo, editing and saves.
 pub(super) fn shared_text(history: &[MessageIn], i: usize) -> Cow<'_, str> {
     let m = &history[i];
+    if m.role == "narrator" && super::prose::planning(&m.text) { return Cow::Borrowed(""); }
     let previous = i.checked_sub(1).map(|j| &history[j]).filter(|p| p.role == "player" && m.role == "narrator");
-    if speech::private_exchange(&m.text) {
+    if speech::confided(&m.text) {
         // Indirect speech can carry the secret outside quotation marks too.
-        let plain: String = speech::pieces(&m.text).into_iter().map(|(said, s)| if said { "“…”" } else { s }).collect();
+        let plain: String = speech::pieces(&speech::without_messages(&m.text)).into_iter().map(|(said, s)| if said { "“…”" } else { s }).collect();
         let mut out = String::new();
         for sentence in plain.split_inclusive(['.', '?', '!', ';', '\n']) {
-            if speech::private_exchange(sentence) { out.push_str(" (private exchange) ") } else { out.push_str(sentence) }
+            if speech::confided(sentence) { out.push_str(" (private exchange) ") } else { out.push_str(sentence) }
         }
         return Cow::Owned(out);
     }
-    if previous.is_some_and(|p| speech::private_exchange(&p.text)) {
+    if previous.is_some_and(|p| speech::confided(&p.text)) {
         return Cow::Borrowed("(private reply)");
     }
-    Cow::Borrowed(if m.role == "narrator" { super::prose::without_intro(&m.text) } else { &m.text })
+    // Only the words of a written message are private, never the turn it was written in.
+    let text = if m.role == "narrator" { super::prose::without_intro(&m.text) } else { &m.text };
+    match previous {
+        Some(p) => speech::without_message_reply(&p.text, text),
+        None => speech::without_messages(text),
+    }
 }
 
 /// A line from a different point of view is still personal even if its
@@ -290,10 +296,12 @@ pub(super) fn group_history(history: &[MessageIn], i: usize) -> Cow<'_, str> {
 /// Whether everything in this exchange could be seen and heard by whoever was there, so a memory
 /// of it can be told in company.
 pub(super) fn open(history: &[MessageIn], i: usize) -> bool {
-    let whole = |k: usize| {
-        let m = &history[k];
-        !speech::private_exchange(&m.text) && group_history(history, k) == if m.role == "narrator" { super::prose::without_intro(&m.text) } else { m.text.as_str() }
-    };
+    // The words of a written message are already out of `shared_text`, which memories are made of.
+    let whole = |k: usize| !speech::confided(&history[k].text) && group_history(history, k) == shared_text(history, k);
+    let answers = i > 0 && history[i].role == "narrator" && history[i - 1].role == "player" && speech::confided(&history[i - 1].text);
+    if answers {
+        return false;
+    }
     whole(i) && (i == 0 || history[i - 1].role != "player" || whole(i - 1))
 }
 
@@ -306,7 +314,8 @@ pub(super) fn shared_note(note: &str) -> Cow<'_, str> {
         while let Some(i) = text[from..].find(start).map(|i| from + i) {
             let stop = text[i..].find(end).map_or(text.len(), |len| i + len + end.len());
             // A moment everyone there shared (`open`) is no secret.
-            if text[i..stop].split('>').next().is_some_and(|tag| tag.ends_with(super::story::SHARED)) {
+            if text[i..stop].split('>').next().is_some_and(|tag| tag.ends_with(super::story::SHARED))
+                && !speech::confided(&text[i..stop]) && speech::without_messages(&text[i..stop]) == text[i..stop] && !super::prose::planning(&text[i..stop]) {
                 from = stop;
                 continue;
             }
@@ -372,6 +381,32 @@ mod tests {
         assert!(!seen(5).contains("ring") && !seen(5).contains("All of it") && seen(5).contains("The fire is low.") && seen(5).contains("\"Cold night,\" Brenna says."), "{}", seen(5));
         assert!(!seen(7).contains("Silvergate") && seen(7).contains("A bell chimes."));
         assert!([0, 1, 2, 3, 5, 7].iter().all(|&i| !open(&h, i)));
+    }
+
+    #[test]
+    fn a_turn_with_a_message_in_it_is_remembered_without_the_message() {
+        let h = told(&[
+            "I text my sister, “The key is copper.” Then I buy the red umbrella from Pell and step into the bank.",
+            "Pell counts the silver. Your phone buzzes. “Copper, got it.”\nThe bank is cold and bright.",
+            "I read the message carved into the wall and step through the arch.",
+            "A garden of glass. “Mind the frost,” Pell says.",
+        ]);
+        let seen = |i| group_history(&h, i).into_owned();
+        assert!(seen(0).contains("red umbrella") && seen(0).contains("I text my sister") && !seen(0).contains("copper"), "{}", seen(0));
+        assert!(seen(1).contains("Pell counts") && seen(1).contains("cold and bright") && !seen(1).contains("Copper"), "{}", seen(1));
+        assert_eq!((seen(2), seen(3)), (h[2].text.clone(), h[3].text.clone()));
+        assert!((0..4).all(|i| open(&h, i)));
+        let note = format!("<memory when=\"then\"{}>\n{}\n</memory>", super::super::story::SHARED, shared_text(&h, 0));
+        assert_eq!(shared_note(&note), note);
+        // Alone with the storyteller, there's nobody to keep it from.
+        let alone = super::super::story::render_scene(&h, 0, &Default::default(), false);
+        assert!(alone.contains("The key is copper."), "{alone}");
+    }
+
+    #[test]
+    fn a_hidden_screen_stays_private_even_in_an_old_shared_note() {
+        let note = format!("<outcome>Won.</outcome><memory when=\"then\"{}>I type back: “Copper.” Nobody else can see the screen.</memory>", super::super::story::SHARED);
+        assert_eq!(shared_note(&note), "<outcome>Won.</outcome>");
     }
 
     #[test]

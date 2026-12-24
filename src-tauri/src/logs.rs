@@ -124,6 +124,7 @@ pub fn job(slot: Option<u64>) -> &'static str {
         Some(7) => "archivist",
         Some(8) => "cartographer b",
         Some(9) => "wupi assistant",
+        Some(10) => "performer b",
         _ => "unslotted",
     }
 }
@@ -138,8 +139,9 @@ fn speed(t: &Value, key: &str) -> f64 {
 /// `api` names the online model when the call went to one (Settings > Online), else it was local.
 pub fn call(body: &Value, output: &str, timings: Option<&Value>, ms: u128, streamed: bool, error: Option<&str>, api: Option<&str>) {
     let n = CALL.fetch_add(1, Ordering::SeqCst) + 1;
-    let job = job(body["id_slot"].as_u64());
     let warmup = body["n_predict"].as_i64() == Some(0);
+    let slot = body["id_slot"].as_u64();
+    let job = if warmup && slot == Some(3) { "performer c" } else { job(slot) };
     let what = format!("{}{}", if warmup { " warmup" } else if streamed { " stream" } else { "" }, api.map(|m| format!(" via API ({m})")).unwrap_or_default());
     let speeds = timings.map(|t| {
         // An API that doesn't report what it read (most don't when streaming) shows that,

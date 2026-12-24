@@ -96,6 +96,17 @@ pub fn risky(i: &Intent) -> bool {
     i.travel.is_some() || i.goes == "leaves" || i.actions.iter().any(|a| RISKY.contains(&a.kind.as_str()))
 }
 
+/// An equipment operation that cannot reference a carried item is a
+/// no-op in the resolver. Do not spend two votes on the item's wording.
+pub fn risky_in_scene(i: &Intent, scene: &Scene) -> bool {
+    if !risky(i) { return false; }
+    let mut normalized = i.clone();
+    normalized.normalize(scene);
+    normalized.actions.retain(|a| !matches!(a.kind.as_str(), "equip" | "unequip") ||
+        [a.target, a.with].into_iter().flatten().any(|id| scene.thing(id).is_some_and(|t| t.kind == Kind::Carried)));
+    risky(&normalized)
+}
+
 /* Votes */
 
 /// What a reading decides, for telling readings apart: whether they leave, where to, and what

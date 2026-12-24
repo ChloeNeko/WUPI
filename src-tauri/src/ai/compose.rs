@@ -713,7 +713,7 @@ pub fn ooc_turn(s: &StoryIn) -> bool {
 
 pub fn last_scene(history: &[MessageIn]) -> Option<&MessageIn> {
     history.iter().enumerate().rev().find(|(i, m)| m.role == "narrator" && !is_commentary(history, *i)
-        && !speech::private_exchange(&m.text) && (*i==0 || !speech::private_exchange(&history[*i-1].text))).map(|(_, m)| m)
+        && !super::prose::planning(&m.text) && !speech::confided(&m.text) && (*i==0 || !speech::confided(&history[*i-1].text))).map(|(_, m)| m)
 }
 
 /// The part of every interpreter prompt that never changes, for warming its slot ahead of time.
@@ -874,11 +874,17 @@ pub fn developer_prompt(s: &StoryIn, job: &str) -> String {
 /// Messages as <message>s, each clipped, for side jobs reading a stretch of story.
 pub fn exchange(s: &StoryIn, range: std::ops::Range<usize>, clip_chars: usize) -> String {
     range.filter(|&i| !s.history[i].text.trim().is_empty() && !is_commentary(&s.history, i))
-        .map(|i| {
-            let m=&s.history[i];
+        .filter_map(|i| {
+            let m = &s.history[i];
+            // Withhold both halves of an invalid exchange. A bare player
+            // request is not evidence that a quest was completed.
+            if m.role == "player" && s.history.get(i + 1).is_some_and(|r| r.role == "narrator" && super::prose::planning(&r.text)) {
+                return None;
+            }
             let t = clean(&super::privacy::shared_text(&s.history,i));
+            if t.trim().is_empty() { return None; }
             let t = if t.chars().count() > clip_chars { t.chars().take(clip_chars).collect::<String>() + "..." } else { t };
-            message_xml(s, m, &t)
+            Some(message_xml(s, m, &t))
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -1053,6 +1059,8 @@ pub fn answer_keeps_start(s: &StoryIn) -> bool {
     ];
     // Only spoken words, or none: the request is the same one with or without them.
     let Some(reply) = first_reply(s).filter(|r| r.contains(char::is_alphanumeric)) else { return true };
+    // Looking at the current scene does not establish a new setting.
+    let reply = reply.replace("the scene before us", "what is before us").replace("the scene before me", "what is before me");
     if speech::is_ooc(&reply) || reply.chars().count() > 1200 || crate::world::words::any(&reply, &SETS) {
         return false;
     }

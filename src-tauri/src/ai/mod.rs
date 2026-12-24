@@ -186,6 +186,10 @@ fn codex_rows(s: &StoryIn) -> Vec<(String, String, String)> {
 /// ("I ask her about it"), the end of the narration it answers, so "it" has something to mean.
 fn query_text(s: &StoryIn) -> String {
     let Some(last) = s.history.len().checked_sub(1) else { return String::new() };
+    query_at(s, last)
+}
+
+fn query_at(s: &StoryIn, last: usize) -> String {
     let mut q = compose::clean(&privacy::shared_text(&s.history, last));
     // A self-contained question about Aiko should not recall a tavern just because
     // the last reply was set there. Expand only short, referential follow-ups.
@@ -235,12 +239,13 @@ fn lock<T>(m: &StdMutex<T>) -> MutexGuard<'_, T> {
 /// (opening, closing, restoring or saving a story).
 struct NarratorSlot {
     owner: Mutex<Option<String>>,
+    dirty: std::sync::atomic::AtomicBool,
     interrupt: watch::Sender<()>,
 }
 
 impl NarratorSlot {
     fn new() -> Self {
-        Self { owner: Mutex::new(None), interrupt: watch::channel(()).0 }
+        Self { owner: Mutex::new(None), dirty: Default::default(), interrupt: watch::channel(()).0 }
     }
 
     async fn lock(&self) -> tokio::sync::MutexGuard<'_, Option<String>> {
@@ -279,6 +284,8 @@ pub struct Ai {
     directors: StdMutex<HashMap<String, String>>,
     /// Whether the interpreter's fixed instructions are already processed into its slot.
     interpreter_warm: std::sync::atomic::AtomicBool,
+    // Bits for performer lanes that were actually used since the last sync.
+    reaction_lanes: std::sync::atomic::AtomicUsize,
     /// Which start of the narrator server slot0 and interpreter_warm describe (Server::relaunches).
     slot0_launch: std::sync::atomic::AtomicU64,
     /// Who gets the GPU when.
@@ -533,6 +540,7 @@ impl Ai {
             dead: StdMutex::new(std::collections::HashSet::new()),
             directors: StdMutex::new(HashMap::new()),
             interpreter_warm: std::sync::atomic::AtomicBool::new(false),
+            reaction_lanes: Default::default(),
             slot0_launch: std::sync::atomic::AtomicU64::new(0),
             gpu: queue::Gpu::new(),
             queued: StdMutex::new(HashMap::new()),
@@ -926,6 +934,7 @@ impl Ai {
             {
                 return Ok(());
             }
+            self.slot0.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
             let body = json!({ "prompt": prompt, "id_slot": SLOT_NARRATOR, "cache_prompt": true, "n_predict": 0 });
             llama::complete(&self.http, &self.engine.narrator, body).await.map(|_| ())
         });
@@ -945,6 +954,10 @@ impl Ai {
         if self.engine.narrator.is_offline() {
             return;
         }
+        // All writers and saves hold the owner lock. A close followed by
+        // switching stories or shutdown should write the same slot only once.
+        if !self.slot0.dirty.load(std::sync::atomic::Ordering::Relaxed)
+            || self.engine.narrator.relaunches() != self.slot0_launch.load(std::sync::atomic::Ordering::SeqCst) { return; }
         let file = kv_file(chat);
         match llama::slot_file(&self.http, &self.engine.narrator, SLOT_NARRATOR, "save", &file).await {
             // An empty slot (narration on the API, or the pool purged it) would overwrite the
@@ -953,7 +966,10 @@ impl Ai {
             Ok(0) => {
                 let _ = fs::remove_file(self.paths.kv_dir().join(&file));
             }
-            Ok(_) => self.prune_kv(),
+            Ok(_) => {
+                self.slot0.dirty.store(false, std::sync::atomic::Ordering::Relaxed);
+                self.prune_kv();
+            }
             Err(e) => eprintln!("[ai] slot save failed: {e}"),
         }
     }
@@ -993,6 +1009,7 @@ impl Ai {
         if !api::narrating() && self.paths.kv_dir().join(&file).is_file() && let Err(e) = llama::slot_file(&self.http, &self.engine.narrator, SLOT_NARRATOR, "restore", &file).await {
             eprintln!("[ai] slot restore failed, rebuilding: {e}");
         }
+        self.slot0.dirty.store(false, std::sync::atomic::Ordering::Relaxed);
         *slot = Some(chat.to_string());
     }
 
@@ -1139,7 +1156,7 @@ impl Ai {
         let mut sources = Vec::new();
         let mut pairs = Vec::new();
         for (i, reply) in s.history.iter().enumerate() {
-            if reply.role != "narrator" || reply.afterword {
+            if reply.role != "narrator" || reply.afterword || prose::planning(&reply.text) {
                 continue;
             }
             let player = i.checked_sub(1).map(|j| &s.history[j]).filter(|m| m.role == "player");
@@ -1150,19 +1167,25 @@ impl Ai {
             // Re-index only sensitive legacy passages. The original text still
             // determines edit identity, even when two whispers look alike in public.
             let private = speech::private_exchange(&reply.text) || player.is_some_and(|m| speech::private_exchange(&m.text));
-            let revision = format!("{}:{}:{}", if private {2} else {1}, player.map(|m| story::variant(&m.text)).unwrap_or_default(), story::variant(&reply.text));
+            let skip = player.is_some_and(|m| m.text.lines().any(|line| line.trim_start().get(..10).is_some_and(|p| p.eq_ignore_ascii_case("time skip "))));
+            let format = if prose::without_intro(&reply.text) != reply.text { 4 } else if skip { 3 } else if private { 2 } else { 1 };
+            let revision = format!("{format}:{}:{}", player.map(|m| story::variant(&m.text)).unwrap_or_default(), story::variant(&reply.text));
             // The newest reply is stamped with the story's time as it stands, and so is one the
             // player answered before it was ever indexed: nothing has moved the clock since.
             let newest = i + 1 == s.history.len() || (i + 2 == s.history.len() && s.history[i + 1].role == "player");
             let latest = newest && s.reworded.as_deref() != Some(reply.id.as_str());
             sources.push(memory::Source { turn: &reply.id, revision, latest });
-            pairs.push((player, i, private));
+            pairs.push((player, i));
         }
         let world = self.world(&s.chat_id)?;
+        let told = |word: &str| s.history.iter().map(|m| &m.text).chain(s.cards().map(|c| &c.description)).chain([&s.player.description]).any(|t| t.to_lowercase().contains(word));
+        lock(&world).mend_items(told)?.iter().for_each(|n| eprintln!("[world] {}: {n}", s.chat_id));
         let changed = lock(&world).sync_passages(&sources, |i| {
-            let (player, j, private) = pairs[i];
-            let clean = |k:usize| if private { compose::clean(&privacy::shared_text(&s.history,k)) } else { compose::clean(&s.history[k].text) };
-            let text = player.map(|_| clean(j-1));
+            let (player, j) = pairs[i];
+            let clean = |k: usize| compose::clean(&privacy::shared_text(&s.history, k));
+            let text = player.map(|_| clean(j-1)).map(|s| s.lines()
+                .filter(|line| !line.trim_start().to_ascii_lowercase().starts_with("time skip "))
+                .collect::<Vec<_>>().join("\n"));
             memory::passages(text.as_deref().map(|t| (name.as_str(), t)), &clean(j))
         })?;
         if !changed.is_empty() {
@@ -1260,7 +1283,7 @@ impl Ai {
         if self.engine.embedder.is_offline() {
             return Query::default();
         }
-        if s.systems.world && s.systems.performer && (speech::dialogue_question(&last.text) || speech::private_exchange(&last.text)) {
+        if s.systems.world && s.systems.performer && (speech::dialogue_question(&last.text) || speech::confided(&last.text)) {
             // Nobody's global transcript can answer for them. Only a mixed
             // scene might still use a semantic lore search.
             if s.codex.is_empty() || (last.nudge.is_empty() && s.kept.is_empty()
@@ -1343,16 +1366,19 @@ impl Ai {
         if s.systems.world && s.systems.performer {
             let text = &s.history[last].text;
             let focused = w.focus_listener(text, &s.history[last].cue).is_ok_and(|id| id.is_some());
-            if speech::private_exchange(text) || (speech::dialogue_question(text) && focused) || (!company && (focused || speech::dialogue_question(text))) {
+            if speech::confided(text) || (speech::dialogue_question(text) && focused) || (!company && (focused || speech::dialogue_question(text))) {
                 return found;
             }
         }
-        let shared = |turn: &str| s.history.iter().position(|m| m.id == turn).is_some_and(|i| privacy::open(&s.history, i));
+
         let visible: std::collections::HashSet<String> = s.history[start.min(last)..].iter().map(|m| m.id.clone()).collect();
         let words = format!("{}\n{}", terms.join(" "), s.history[last].text);
         let limit = if q.vec.is_some() { MAX_MEMORIES } else { 2 };
         match w.recall_unseen(&words, q.vec.as_deref(), 40, &visible, &memories_seen) {
             Ok(hits) => {
+                if hits.is_empty() { return found; }
+                let positions: std::collections::HashMap<_, _> = s.history.iter().enumerate().map(|(i,m)| (m.id.as_str(), i)).collect();
+                let shared = |turn: &str| positions.get(turn).is_some_and(|&i| privacy::open(&s.history, i));
                 let answer = distinct_answer(&s.history[last].text, &hits, q.base);
                 let mut picked = Vec::new();
                 let mut chars = 0;
@@ -1371,7 +1397,7 @@ impl Ai {
                         break;
                     }
                 }
-                picked.sort_by_cached_key(|(_, h)| (h.at, s.history.iter().position(|m| m.id == h.turn).unwrap_or(usize::MAX), h.id));
+                picked.sort_by_cached_key(|(_, h)| (h.at, positions.get(h.turn.as_str()).copied().unwrap_or(usize::MAX), h.id));
                 found.memories = picked
                     .into_iter()
                     .map(|(key, h)| story::Memory { key, when: h.when(), shared: shared(&h.turn), place: h.place, text: h.text })
@@ -1470,7 +1496,7 @@ impl Ai {
         if let Some(c) = sure {
             eprintln!("[ai] interpreter confidence {c:.2}");
         }
-        if interpret::risky(&reading) && sure.is_some_and(|c| c < interpret::CONFIDENT) {
+        if interpret::risky_in_scene(&reading, scene) && sure.is_some_and(|c| c < interpret::CONFIDENT) {
             let mut readings = vec![reading];
             for _ in 1..interpret::VOTES {
                 match self.ask::<Intent>(queue::TURN, "interpreter vote", || profiles::interpreter(&prompt, 400, interpret::VOTE_TEMPERATURE, scene.schema())).await {
@@ -1688,7 +1714,9 @@ impl Ai {
     /// rest when it's half written. None: it has to be built now.
     async fn take_start(&self, s: &StoryIn, known: &[String]) -> Option<(build::StartIn, String, String)> {
         let ahead = lock(&self.starts).get(&s.chat_id).cloned()?;
-        if ahead.prompt != compose::cartographer_opening_prompt(s, known) || !compose::answer_keeps_start(s) {
+        let changed = ahead.prompt != compose::cartographer_opening_prompt(s, known);
+        if changed || !compose::answer_keeps_start(s) {
+            eprintln!("[ai] opening rebuild: {}", if changed { "introduction or setting changed" } else { "first answer changes the scene" });
             ahead.claim.send_replace(Claim::Dropped);
             lock(&self.starts).remove(&s.chat_id);
             return None;
@@ -1699,6 +1727,7 @@ impl Ai {
         if made.is_none() {
             lock(&self.starts).remove(&s.chat_id);
         }
+        if made.is_some() { eprintln!("[ai] reused the opening place"); }
         made.map(|(st, answer)| (st, answer, ahead.prompt.clone()))
     }
 
@@ -1949,6 +1978,7 @@ impl Ai {
                 Some(p) => Some(p),
                 None => w.find_location(to_name)?,
             };
+            if named == Some(loc) || crate::world::resolve::stationary(to_name) { return Ok((Vec::new(), false)); }
             let dest = named.filter(|d| [loc, area].iter().any(|f| w.plan_travel(*f, *d, walk).ok().flatten().is_some()));
             // Where they stand and the wider place around it, so a spot down the street reads as one.
             let wider = w.town_of(loc)?.unwrap_or(area);
@@ -1964,6 +1994,7 @@ impl Ai {
                 }).await?;
                 let mut w = lock(&world);
                 let town = w.town_of(loc)?;
+                if w.find_location(&j.name)? == Some(loc) { return Ok((Vec::new(), false)); }
                 let j = build::short_trip_in_town(j, town.is_some());
                 let j = build::in_town_spot(j, town.is_some() && !w.names_other_town(to_name, town)?, to_name);
                 // Made by this turn, so taking the turn back (Replay From Here, Try Again)
@@ -1974,6 +2005,7 @@ impl Ai {
                 made?
             }
         };
+        if dest == Some(loc) { return Ok((Vec::new(), false)); }
         let player_name = lock(&world).body_name(player)?;
         let Some(dest) = dest else {
             return Ok((vec![format!("{player_name} wants to go to {}, but there's no such place they know of.", to_name.trim())], false));
@@ -2207,6 +2239,34 @@ impl Ai {
             self.look_around(&s.chat_id, l)?;
         }
         let mut scene = lock(&world).scene()?;
+        let focus = (s.card.kind == "character" && s.members.is_empty()).then_some(s.card.name.as_str());
+        let mut entered = None;
+        if sys.referee && !scene.in_combat && let (Some(pid), Some((from, here))) = (scene.player, &scene.here) {
+            let recent = s.history.iter().rev().skip(1).take(2).map(|m| speech::without(&m.text)).collect::<Vec<_>>().join("\n");
+            let place = crate::world::scene_change::interior(&last.text, &recent, here).or_else(|| {
+                // A stretch of the story long enough to say where it has been.
+                let long = s.history.iter().rev().skip(1).take(8).map(|m| speech::without(&m.text)).collect::<Vec<_>>().join("\n");
+                let about = lock(&world).db.query_row("SELECT name||char(10)||kind||char(10)||coalesce(summary,'') FROM locations WHERE id=?1", [from], |r| r.get::<_, String>(0)).unwrap_or_default();
+                crate::world::scene_change::eating_out(&last.text, &long, &about).then_some("Restaurant")
+            });
+            if let Some(place) = place {
+                let mut companions = scene.accompanying(&last.text, focus);
+                if place == "Restaurant" {
+                    companions.extend(scene.things.iter().filter(|p| p.kind == Kind::Person &&
+                        (focus.is_some_and(|f| p.name.eq_ignore_ascii_case(f)) || matches!(p.name.to_ascii_lowercase().as_str(), "waiter" | "waitress")) &&
+                        crate::world::words::any(&recent, &[&p.name])).map(|p| p.id));
+                    companions.sort_unstable();
+                    companions.dedup();
+                }
+                let mut w = lock(&world);
+                w.set_turn(&last.id, "")?;
+                let result = w.enter_interior(pid, *from, place, &companions);
+                w.set_turn("", "")?;
+                result?;
+                scene = w.scene()?;
+                entered = Some(place);
+            }
+        }
         // Rust reads the dialogue; no AI does. Who it's aimed at comes from the names in it.
         let said = speech::spoken(&last.text);
         let names: Vec<&str> = scene.things.iter().filter(|t| t.kind == Kind::Person).map(|t| t.name.as_str()).collect();
@@ -2274,6 +2334,13 @@ impl Ai {
         intent.words = last.text.clone();
         intent.normalize(&scene);
         intent.hold_price_questions(&last.text);
+        if entered.is_some() && !directed {
+            intent.travel = None;
+            intent.actions.retain(|a| a.kind != "move");
+        }
+        if source == "director choice" {
+            intent.check_choice(&scene, &last.text);
+        }
         // The turn jumps the story ahead itself ("Time skip 8 hours later"): the clock goes with
         // it after everything here resolves, so a wait or rest read from the same words isn't
         // counted on top.
@@ -2342,7 +2409,7 @@ impl Ai {
         if sys.performer && !leaving && (!said.is_empty() || last.text.to_ascii_lowercase().contains(" that ")) {
             let mut w = lock(&world);
             w.set_turn(&last.id, "")?;
-            let result = w.record_perceptions(&last.text, Some(&player_name)).and_then(|_| w.record_aloud(&last.text, Some(&player_name), ""));
+            let result = w.record_words(&last.text, &player_name, focus).and_then(|_| w.record_aloud(&last.text, Some(&player_name), ""));
             w.set_turn("", "")?;
             result?;
         }
@@ -2357,6 +2424,9 @@ impl Ai {
             w.set_turn("", "")?;
             r?
         };
+        if let Some(place) = entered {
+            resolution.lines.insert(0, format!("Already at {place}. Continue from here."));
+        }
         if let Some(t) = intent.travel.as_ref().filter(|_| !resolution.player_died) {
             match self.journey(s, &last.id, &t.to_name, &t.method, t.place, directed).await {
                 Ok((lines, arrived)) => {
@@ -2379,6 +2449,20 @@ impl Ai {
                     }
                 }
                 Err(e) => eprintln!("[ai] journey failed: {e}"),
+            }
+        }
+        if !resolution.player_died && let Some((from, _)) = scene.here.as_ref()
+            && let Some(now) = self.player_at(&s.chat_id).filter(|n| n != from) {
+            let people = scene.accompanying(&last.text, focus);
+            if !people.is_empty() {
+                let mut w = lock(&world);
+                w.set_turn(&last.id, "")?;
+                let r = w.follow_scene(*from, now, &people).and_then(|_| {
+                    // Said on the way, to whoever came along.
+                    if sys.performer && leaving && !said.is_empty() { w.record_words(&last.text, &player_name, focus) } else { Ok(()) }
+                });
+                w.set_turn("", "")?;
+                r?;
             }
         }
         // Somewhere new (or the story's first turn): the narrator gets the scene.
@@ -2492,6 +2576,18 @@ impl Ai {
             eprintln!("[ai] time skip: {span}, to {}", crate::world::clock::describe(t));
             resolution.lines.push(format!("Time moves on {span}, to {}.", crate::world::clock::describe(t)));
         }
+        let finished = sys.referee && !resolution.player_died && !intent.ooc && crate::world::scene_change::finished_meal(&last.text);
+        if finished {
+            let mut w = lock(&world);
+            w.set_turn(&last.id, "")?;
+            let r = w.eat(true, false);
+            w.set_turn("", "")?;
+            r?;
+            resolution.lines.push("The meal is already finished. Continue after it.".into());
+        }
+        if (finished || skip.is_some()) && !resolution.player_died && let Some(pid) = scene.player {
+            lock(&world).refresh_condition(pid, &mut resolution)?;
+        }
         // However the turn passed its time (a night's sleep, a week's wait, a jump ahead), the town
         // around the player lived it too.
         if sys.offscreen && !resolution.player_died {
@@ -2600,6 +2696,7 @@ impl Ai {
         }
         let Some(reply) = s.history.last().filter(|m| m.role == "narrator" && !m.epilogue && !m.afterword && !m.opening) else { return Ok(None) };
         let variant = story::variant(&reply.text);
+        if prose::planning(&reply.text) { return Ok(None); }
         let marker = format!("tracked:{}", reply.id);
         // The turn it answers was the player's word (nudge.rs): everything it shows happened.
         let directed = s.history.len().checked_sub(2).and_then(|i| s.history.get(i)).filter(|m| m.role == "player" && !m.afterword).is_some_and(|m| {
@@ -2636,7 +2733,7 @@ impl Ai {
                 state["descriptions"] = json!(descriptions);
             }
             let json = state.to_string();
-            let schema = crate::world::delta::schema_for(&shown, directed);
+            let schema = ids.schema(&w, &shown, directed)?;
             let voice = compose::voice_of(s, &view);
             (view, json, schema, ids, voice)
         };
@@ -2797,7 +2894,7 @@ impl Ai {
         }
         let Some(i) = s.history.iter().rposition(|m| m.role == "narrator") else { return Ok(()) };
         let reply = &s.history[i];
-        if reply.epilogue || reply.afterword || reply.opening || compose::is_commentary(&s.history, i)
+        if reply.epilogue || reply.afterword || reply.opening || prose::planning(&reply.text) || compose::is_commentary(&s.history, i)
             || !s.history[..i].iter().rev().any(|m| m.role == "player" && !m.afterword) {
             return Ok(());
         }
@@ -2949,6 +3046,7 @@ impl Ai {
         if compose::ooc_turn(s) { return Ok(()); }
         let Some(reply) = s.history.last().filter(|m| m.role == "narrator" && !m.epilogue && !m.afterword && !m.opening) else { return Ok(()) };
         let variant = story::variant(&reply.text);
+        if prose::planning(&reply.text) { return Ok(()); }
         let marker = format!("performed:{}", reply.id);
         let player_name = compose::clean(&s.player.name);
         let player_msg = s.history.iter().rev().nth(1).filter(|m| m.role == "player" && !m.afterword);
@@ -2974,6 +3072,9 @@ impl Ai {
         let started = std::time::Instant::now();
         let mut reactions = Vec::new();
         let asked = jobs.iter().map(|job| (compose::performer_prompt(s, &job.body), minds::personal_schema(job.id, &job.peers))).collect();
+        let eligible = jobs.len();
+        let lanes = eligible.min(engine::PERFORMERS.len());
+        self.reaction_lanes.fetch_or((1usize << lanes) - 1, std::sync::atomic::Ordering::Relaxed);
         let answers: Vec<CastOut<minds::Reaction>> = self.perform_all("performer", 340, asked).await?;
         for (job, out) in jobs.into_iter().zip(answers) {
             if let Some(mut reaction) = out.cast.into_iter().find(|r| r.id == job.id) {
@@ -2990,7 +3091,8 @@ impl Ai {
         })
         .await?;
         eprintln!(
-            "[ai] performer: {n} reacted ({}ms): {}",
+            "[ai] performer: {n} reacted from {} eligible job(s) ({}ms): {}",
+            eligible,
             started.elapsed().as_millis(),
             reactions.iter().map(|(c, _)| format!("{} trust {:+} affection {:+} fear {:+}", c.id, c.trust, c.affection, c.fear)).collect::<Vec<_>>().join("; ")
         );
@@ -3458,7 +3560,7 @@ impl Ai {
             if state.last_played == 0 || now.saturating_sub(state.last_played) < RECAP_AWAY_SECS {
                 return Ok(None);
             }
-            if state.recap_key == key && !state.recap_text.is_empty() {
+            if state.recap_key == key && !state.recap_text.is_empty() && !prose::planning(&state.recap_text) {
                 return Ok(Some(state.recap_text.clone()));
             }
         }
@@ -3495,7 +3597,8 @@ impl Ai {
         let bans = self.bans().await.clone();
         let mut body = profiles::prose(SLOT_MISC, &prompt, 300, 0.6, &bans);
         body["stop"] = json!(["<turn|>", "<|turn>"]);
-        let text = self.gpu.run(queue::DIRECTOR, "recap", || llama::complete(&self.http, &self.engine.narrator, body.clone())).await?;
+        let (text, cut) = self.gpu.run(queue::DIRECTOR, "recap", || llama::complete_full(&self.http, &self.engine.narrator, body.clone())).await?;
+        if cut { return Ok(None); }
         let text = sanitize::clean_text(&text).replace(['\u{2014}', '\u{2013}'], ", ");
         let text = text.trim().to_string();
         if text.is_empty() {
@@ -3690,17 +3793,24 @@ impl Ai {
                 let mut line = String::new();
                 let mut send = |out: String| {
                     if !out.is_empty() {
-                        told.push_str(&out);
+                        // What was shown was a draft: the page clears it (narrator.ts).
+                        if out == prose::RESTARTED { told.clear() } else { told.push_str(&out) }
                         let _ = on_text.send(out);
                     }
                 };
+                if local_writes { self.slot0.dirty.store(true, std::sync::atomic::Ordering::Relaxed); }
                 let end = names::guarded_stream(&self.http, &self.engine.narrator, &first, prompt, limit, &bans,
                     banned.clone(), words.clone(), learned.clone(), &mut cancel, |safe| {
-                        if isolated { line.push_str(safe); } else { send(filter.push(safe)); }
+                        if safe == prose::RESTARTED {
+                            line.clear();
+                            filter = sanitize::DashFilter::default();
+                            if !isolated { send(safe.to_string()); }
+                        } else if isolated { line.push_str(safe); } else { send(filter.push(safe)); }
                     }).await?;
                 if isolated {
                     // A cancelled receiver must not be polled by the next request.
                     if end.timings.is_none() {break}
+                    if line.trim().is_empty() || prose::planning(&line) { return Err("invalid narration".into()); }
                     let part = request.dialogue(&line);
                     let out = if told.is_empty() { part } else { format!("\n\n{part}") };
                     told.push_str(&out);
@@ -3720,6 +3830,11 @@ impl Ai {
                         t["predicted_per_second"].as_f64().unwrap_or(0.0)
                     );
                 }
+            }
+            if told.trim().is_empty() || prose::planning(&told) ||
+                (open == Open::Reply && prose::copied(&told, story.history.iter().rev()
+                    .filter(|m| m.role == "narrator").map(|m| m.text.as_str()))) {
+                return Err("invalid narration".into());
             }
             crate::logs::block(&format!("[chat] NARRATOR {what} (prompt built in {build_ms} ms, temperature {temperature:.2})"), &told);
             // Kept under the turn it answers, so once the story moves on, what the player rerolled
@@ -4188,17 +4303,17 @@ async fn prewarm_story(ai: Arc<Ai>, story: StoryIn) -> Result<Fate, String> {
     // reads, ahead of the places built ahead (a second or two each, where a place is half a
     // minute and a quick next turn would leave the slots cold behind it).
     if world_on && !ai.engine.narrator.is_offline() {
-        let warm: Vec<(u32, &str, String)> = [
-            (sys.tracker, engine::SLOT_TRACKER, "tracker warmup", compose::tracker_prefix(&story)),
-            (sys.performer, engine::PERFORMERS[0], "performer warmup", compose::performer_prefix(&story)),
-            // With company, several people may react to the next reply.
-            (sys.performer && company() == Some(true), engine::PERFORMERS[1], "performer warmup", compose::performer_prefix(&story)),
-            (sys.performer && company() == Some(true), engine::PERFORMERS[2], "performer warmup", compose::performer_prefix(&story)),
-        ]
-        .into_iter()
-        .filter(|w| w.0)
-        .map(|(_, slot, label, prefix)| (slot, label, prefix))
-        .collect();
+        let mut warm = Vec::new();
+        if sys.tracker && story.history.last().is_some_and(|m| m.role == "narrator") {
+            warm.push((engine::SLOT_TRACKER, "tracker warmup", compose::tracker_prefix(&story)));
+        }
+        let lanes = ai.reaction_lanes.swap(0, std::sync::atomic::Ordering::Relaxed);
+        if sys.performer && lanes != 0 {
+            let prefix = compose::performer_prefix(&story);
+            for (i, slot) in engine::PERFORMERS.into_iter().enumerate() {
+                if lanes & (1 << i) != 0 { warm.push((slot, "performer warmup", prefix.clone())); }
+            }
+        }
         let a = ai.clone();
         let warming = chat.clone();
         tauri::async_runtime::spawn(async move {
@@ -4467,45 +4582,9 @@ pub async fn ai_author(ai: State<'_, AiState>, story: StoryIn, passage: PassageI
     let budget = if shorter { (passage.selected.len() / 4).clamp(8, 1400) as u32 } else { (passage.selected.len() / 3 + 40).clamp(32, 1400) as u32 };
     let mut body = profiles::prose(SLOT_MISC, &prompt, budget, 0.8, &bans);
     body["stop"] = json!(["<turn|>", "<|turn>", "</rewrite>", "<rewrite>"]);
-    let text = llama::complete(&ai.http, &ai.engine.narrator, body).await?;
-    let mut out = sanitize::clean_text(&text);
-    let sel = passage.selected.trim();
-    // Cut off by the budget mid-sentence: back to the last whole sentence, when the original
-    // ended on one.
-    let ends = |s: &str| s.trim_end().ends_with(['.', '!', '?', '"', '\u{201D}']);
-    if ends(sel) && !ends(&out) && let Some(i) = out.rfind(['.', '!', '?']) {
-        let keep = out[..=i].trim().to_string();
-        if !keep.is_empty() {
-            out = keep;
-        }
-    }
-    // Still not shorter: the whole sentences that fit in most of the original's length.
-    if shorter && out.chars().count() * 10 > sel.chars().count() * 9 {
-        let room = sel.chars().count() * 4 / 5;
-        let cut = out.char_indices().filter(|(i, c)| ['.', '!', '?'].contains(c) && out[..*i].chars().count() < room).map(|(i, c)| i + c.len_utf8()).next_back();
-        if let Some(end) = cut {
-            out = out[..end].trim().to_string();
-        }
-    }
-    // Not asked for more: about the same length. Playtest 4's three plain rewrites each grew the
-    // passage by about a fifth.
-    let longer = crate::world::words::any(&instructions, &["longer", "expand", "more detail", "elaborate", "extend", "flesh", "add", "more", "describe", "lengthen"]);
-    if !shorter && !longer && out.chars().count() * 5 > sel.chars().count() * 6 {
-        let room = sel.chars().count() * 23 / 20;
-        let cut = out.char_indices().filter(|(i, c)| ['.', '!', '?'].contains(c) && out[..*i].chars().count() < room).map(|(i, c)| i + c.len_utf8()).next_back();
-        if let Some(end) = cut {
-            out = out[..end].trim().to_string();
-        }
-    }
-    // The model sometimes wraps the answer in quotes the original didn't have.
-    let quoted = |s: &str| (s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\u{201C}') && s.ends_with('\u{201D}'));
-    if quoted(&out) && !quoted(sel) && out.chars().count() > 2 {
-        let mut c = out.chars();
-        c.next();
-        c.next_back();
-        out = c.as_str().trim().to_string();
-    }
-    Ok(if out.is_empty() { passage.selected } else { out })
+    let (text, cut) = llama::complete_full(&ai.http, &ai.engine.narrator, body).await?;
+    prose::replacement(&passage.selected, &text, cut)
+        .ok_or_else(|| "No complete rewrite was returned. The original passage is unchanged.".to_string())
 }
 
 /// Embeds texts for memory and Codex search. `kind` is "query" or "document".

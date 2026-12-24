@@ -48,6 +48,9 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_Storage_FileSystem",
+  # Opening WUPI twice brings the open window forward (single.rs).
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 
 

@@ -52,6 +52,52 @@ pub(crate) fn some_of(name: &str, n: i64, have: i64) -> String {
 }
 
 impl World {
+    /// Mends what older versions wrote into a save by mistake, once: things the player carries
+    /// that a small tracker renamed or invented as someone in the story ("Token", three times),
+    /// and the "gutting knife" of its own worked example (friend's logs, Dec 2026). A renamed
+    /// thing gets its name back, and only a thing with nothing to it but a person's name goes.
+    /// `told`: whether the story itself uses a word.
+    pub fn mend_items(&self, told: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+        const MENDED: &str = "items_mended";
+        const EXAMPLE: &str = "gutting knife";
+        let Some(player) = self.player()? else { return Ok(Vec::new()) };
+        if self.meta(MENDED)?.is_some() {
+            return Ok(Vec::new());
+        }
+        let odd: Vec<(i64, String, String, bool)> = {
+            let mut stmt = self.db.prepare(
+                "SELECT id, name, detail, type_id IS NULL AND category = '' AND value = 0 AND tier = 0 AND equipped = 0 AND for_sale = 0
+                 FROM items WHERE owner_id = ?1 AND (lower(name) = ?2 OR name IN (SELECT name FROM entities WHERE kind IN ('npc', 'creature')))").map_err(err)?;
+            let rows = stmt.query_map(params![player, EXAMPLE], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(err)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(err)?
+        };
+        self.untracked(|w| {
+            let tx = w.tx()?;
+            let mut notes = Vec::new();
+            for (id, name, detail, bare) in odd {
+                let example = name.eq_ignore_ascii_case(EXAMPLE);
+                if example && told("gutting") {
+                    continue;
+                }
+                // What "identify" noted down when it renamed it.
+                let was = detail.strip_prefix("First found as ").and_then(|d| d.strip_suffix('.')).filter(|d| !d.trim().is_empty() && *d != name);
+                if let Some(was) = was {
+                    w.db.execute("UPDATE items SET name = ?2, detail = '' WHERE id = ?1", params![id, was]).map_err(err)?;
+                    notes.push(format!("{name} is {was} again"));
+                } else if bare && example {
+                    w.db.execute("UPDATE items SET name = 'knife' WHERE id = ?1", params![id]).map_err(err)?;
+                    notes.push(format!("{name} is a knife"));
+                } else if bare && detail.is_empty() {
+                    w.db.execute("DELETE FROM items WHERE id = ?1", params![id]).map_err(err)?;
+                    notes.push(format!("{name} is a person, not a thing carried"));
+                }
+            }
+            w.set_meta(MENDED, "1")?;
+            tx.commit().map_err(err)?;
+            Ok(notes)
+        })
+    }
+
     pub(crate) fn count_of(&self, item: i64) -> Result<i64> {
         Ok(self.db.query_row("SELECT quantity FROM items WHERE id = ?1", params![item], |r| r.get::<_, i64>(0)).optional().map_err(err)?.unwrap_or(1).max(1))
     }
@@ -128,6 +174,35 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_save_gets_its_things_back_once() {
+        let w = World::in_memory().unwrap();
+        let p = w.ensure_player("Wren", "Ashford").unwrap();
+        let here = w.entity_location(p).unwrap();
+        w.add_entity("npc", "Token", here, 2).unwrap();
+        w.add_entity("npc", "Rose", here, 2).unwrap();
+        for (id, name, category, detail) in [(1, "Token", "clothing", "First found as Visor Helmet."), (2, "Token", "", ""), (3, "Token", "", ""), (4, "gutting knife", "", ""),
+            (5, "rose", "", ""), (6, "Rose", "", "A gift."), (7, "Rose", "jewelry", ""), (8, "Encrypted Radio", "", "")] {
+            w.db.execute("INSERT INTO items (id, name, owner_id, category, detail) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, name, p, category, detail]).unwrap();
+        }
+        let names = || {
+            let mut q = w.db.prepare("SELECT id, name FROM items ORDER BY id").unwrap();
+            q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).unwrap().map(|r| r.unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(w.mend_items(|_| false).unwrap().len(), 4);
+        let left = [(1, "Visor Helmet"), (4, "knife"), (5, "rose"), (6, "Rose"), (7, "Rose"), (8, "Encrypted Radio")].map(|(i, n)| (i, n.to_string()));
+        assert_eq!(names(), left);
+        // Once: what's named so from here on is the player's own doing.
+        w.db.execute("INSERT INTO items (id, name, owner_id) VALUES (9, 'Token', ?1)", params![p]).unwrap();
+        assert!(w.mend_items(|_| false).unwrap().is_empty());
+        assert_eq!(names().len(), 7);
+        // A story that really has one keeps it.
+        let w = World::in_memory().unwrap();
+        let p = w.ensure_player("Wren", "Ashford").unwrap();
+        w.db.execute("INSERT INTO items (name, owner_id) VALUES ('gutting knife', ?1)", params![p]).unwrap();
+        assert!(w.mend_items(|word| word == "gutting").unwrap().is_empty());
+    }
 
     #[test]
     fn stacks_split_and_join_and_are_named_by_how_many() {

@@ -13,6 +13,7 @@ mod ai;
 mod backup;
 mod folder;
 mod setup;
+mod single;
 mod store;
 mod update;
 mod world;
@@ -228,6 +229,8 @@ fn start_ai(app: &AppHandle) -> ai::AiState {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before migration, a cache restore or the engine: two of them in one folder would fight.
+    let Some(_instance) = single::enter(folder::root()) else { return };
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -260,6 +263,9 @@ pub fn run() {
                 std::thread::sleep(std::time::Duration::from_secs(6));
                 show_first(&handle);
             });
+
+            let handle = app.handle().clone();
+            single::listen(move || wake(&handle));
 
             let wake_item = MenuItem::with_id(app, "wake", "Wake", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Shutdown", true, None::<&str>)?;
@@ -383,6 +389,7 @@ pub fn run() {
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
+            single::leaving();
             tauri::async_runtime::block_on(stop_ai(app));
             // An update the player asked to have installed on closing goes in now (WUPI doesn't
             // open again after it).

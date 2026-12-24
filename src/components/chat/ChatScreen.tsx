@@ -59,6 +59,7 @@ import {
   devKill,
   epilogue,
   narrate,
+  RESTART,
   newLife,
   opening,
   prewarm,
@@ -920,7 +921,8 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
         opts.job === "epilogue" ? epilogue(ctx, ctrl.signal) : opts.job === "opening" ? opening(ctx, ctrl.signal) : narrate(ctx, ctrl.signal, (f) => setFate(f));
       try {
         for await (const chunk of gen) {
-          text += chunk;
+          text = chunk === RESTART ? "" : text + chunk;
+          if (!text) setThinking(true);
           if (text.trim()) {
             setThinking(false);
             setQueued(false);
@@ -935,6 +937,8 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
         }
       } catch (e) {
         text = "";
+        // Retry invalid prose once. Never commit the incomplete version.
+        if (String(e).includes("invalid narration") && attempt >= 2) break;
         // The tracker has already exhausted its retries. Keep the player's
         // message and offer a manual retry without another round of model calls.
         if (String(e).includes("world update pending")) {
@@ -967,14 +971,9 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
       const m = cur[i];
       if (!final) {
         if (target.fresh) next = cur.filter((x) => x.id !== target.id);
-        else {
-          const versions = m.versions.filter((_, j) => j !== m.current);
-          next = cur.slice();
-          next[i] = { ...m, versions, current: Math.max(0, versions.length - 1) };
-        }
       } else {
         next = cur.slice();
-        next[i] = withText(m, final);
+        next[i] = target.fresh ? withText(m, final) : { ...m, versions: [...m.versions, final], current: m.versions.length };
       }
     }
     setChat((c) => ({ ...c, messages: next }));
@@ -1207,10 +1206,7 @@ export function ChatScreen({ initial, card, player, onPlay }: ChatScreenProps) {
     if (last.intro) return;
     act(`rerolled the newest reply (${last.id}), now version ${last.versions.length + 1}`);
     const history = messages.slice(0, -1);
-    setChat((c) => ({
-      ...c,
-      messages: c.messages.map((m) => (m.id === last.id ? { ...m, versions: [...m.versions, ""], current: m.versions.length } : m)),
-    }));
+    // Stream separately. Leave the selected version intact until a valid reply arrives.
     stopMimic();
     setPicked(-1);
     clearTransient();

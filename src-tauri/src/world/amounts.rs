@@ -10,12 +10,12 @@ pub fn tokens(text: &str) -> Vec<String> {
     let digit = |i: usize| c.get(i).is_some_and(|x| x.is_ascii_digit());
     let mut out = Vec::new();
     let mut word = String::new();
-    for i in 0..c.len() {
+    for (i, &ch) in c.iter().enumerate() {
         // Digits before and after: a thousands comma has exactly three after it.
         let inside = i > 0 && digit(i - 1) && digit(i + 1);
-        if c[i].is_alphanumeric() || (c[i] == '.' && inside && !word.contains('.')) {
-            word.push(c[i]);
-        } else if c[i] == ',' && inside && digit(i + 2) && digit(i + 3) && !digit(i + 4) {
+        if ch.is_alphanumeric() || (ch == '.' && inside && !word.contains('.')) {
+            word.push(ch);
+        } else if ch == ',' && inside && digit(i + 2) && digit(i + 3) && !digit(i + 4) {
             // Left out: "1,500" is 1500.
         } else if !word.is_empty() {
             out.push(std::mem::take(&mut word));

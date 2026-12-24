@@ -150,11 +150,20 @@ pub enum Family {
 pub struct Meta {
     pub arch: String,
     pub experts: u64,
+    /// The size of its per-layer embeddings: only Gemma's small models (E2B, E4B) have them.
+    pub per_layer: u64,
 }
 
 impl Meta {
     pub fn family(&self) -> Family {
         if self.arch.to_lowercase().starts_with("qwen") { Family::Qwen } else { Family::Gemma }
+    }
+
+    /// Whether a reply with thinking off opens on an empty thought block. Google adds one for the
+    /// 26B and 31B Gemma 4 models only. An E4B reads it as a thought still going: it drafted the
+    /// reply, closed the thought and only then wrote it, in 26 of 41 replies (friend's log, Dec 2026).
+    pub fn empty_thought(&self) -> bool {
+        self.per_layer == 0
     }
 
     pub fn moe(&self) -> bool {
@@ -208,6 +217,10 @@ pub fn read_meta(path: &Path) -> io::Result<Meta> {
         }
         if key.ends_with(".expert_count") && scalar_size(ty).is_some() && let Some(n) = read_int(&mut r, ty)? {
             meta.experts = n;
+            continue;
+        }
+        if key.ends_with(".embedding_length_per_layer_input") && scalar_size(ty).is_some() && let Some(n) = read_int(&mut r, ty)? {
+            meta.per_layer = n;
             continue;
         }
         skip_value(&mut r, ty)?;
@@ -322,6 +335,32 @@ pub fn layout_token_ids(tokens: &[String]) -> Vec<u32> {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn a_small_gemma_is_told_from_a_large_one_by_its_file() {
+        let key = |out: &mut Vec<u8>, k: &str, ty: u32, value: &[u8]| {
+            out.extend((k.len() as u64).to_le_bytes());
+            out.extend(k.as_bytes());
+            out.extend(ty.to_le_bytes());
+            out.extend(value);
+        };
+        for (size, empty) in [(Some(256u32), false), (Some(0), true), (None, true)] {
+            let mut f: Vec<u8> = b"GGUF".to_vec();
+            f.extend(3u32.to_le_bytes());
+            f.extend(0u64.to_le_bytes());
+            f.extend((1 + u64::from(size.is_some())).to_le_bytes());
+            let arch: Vec<u8> = 6u64.to_le_bytes().into_iter().chain(*b"gemma4").collect();
+            key(&mut f, "general.architecture", 8, &arch);
+            if let Some(n) = size {
+                key(&mut f, "gemma4.embedding_length_per_layer_input", 4, &n.to_le_bytes());
+            }
+            let path = std::env::temp_dir().join(format!("wupi-meta-{}-{size:?}.gguf", std::process::id()));
+            std::fs::write(&path, &f).unwrap();
+            let meta = read_meta(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!((meta.arch.as_str(), meta.empty_thought()), ("gemma4", empty), "{size:?}");
+        }
+    }
 
     #[test]
     fn line_breaks_and_tabs_are_found_in_either_kind_of_vocab() {

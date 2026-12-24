@@ -274,14 +274,26 @@ pub async fn guarded_stream(
             Push::Hit { safe, name } => hit = Some((safe, name)),
         }
         if hit.is_none() {
-            end = llama::stream(http, server, body, cancel, |t| match guard.push(t) {
-                Push::Text(s) => {
-                    keep(&s, &mut kept);
-                    true
-                }
-                Push::Hit { safe, name } => {
-                    hit = Some((safe, name));
-                    false
+            end = llama::stream(http, server, body, cancel, |t| {
+                // What came before was a draft: the reply starts over.
+                let t = match super::prose::restarted(t) {
+                    Some(rest) => {
+                        guard = NameGuard::guard(banned.clone(), words.clone(), phrases.clone());
+                        keep(super::prose::RESTARTED, &mut kept);
+                        kept.clear();
+                        rest
+                    }
+                    None => t,
+                };
+                match guard.push(t) {
+                    Push::Text(s) => {
+                        keep(&s, &mut kept);
+                        true
+                    }
+                    Push::Hit { safe, name } => {
+                        hit = Some((safe, name));
+                        false
+                    }
                 }
             })
             .await?;
@@ -320,6 +332,88 @@ pub async fn guarded_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand in for llama-server that streams each script in turn: its pieces, then why it
+    /// stopped. Returns the requests it got.
+    fn scripted(scripts: Vec<(Vec<&'static str>, &'static str)>) -> (u16, std::thread::JoinHandle<Vec<serde_json::Value>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let run = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            let mut scripts = scripts.into_iter();
+            while scripts.len() > 0 {
+                let (mut c, _) = l.accept().unwrap();
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let (mut path, mut len) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    if path.is_empty() {
+                        path = line.clone();
+                    }
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                        len = n.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let out = if path.contains("/completion") {
+                    let (pieces, stop) = scripts.next().unwrap();
+                    asked.push(body);
+                    let mut out = String::new();
+                    for p in pieces {
+                        out += &format!("data: {}\n\n", serde_json::json!({ "content": p, "stop": false }));
+                    }
+                    out + &format!("data: {}\n\n", serde_json::json!({ "content": "", "stop": true, "stop_type": stop, "timings": { "predicted_n": 1 } }))
+                } else {
+                    serde_json::json!({ "tokens": [] }).to_string()
+                };
+                write!(c, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{out}", out.len()).unwrap();
+            }
+            asked
+        });
+        (port, run)
+    }
+
+    #[tokio::test]
+    async fn a_draft_is_taken_back_and_its_room_given_to_the_reply() {
+        let prompt = format!("{}{}", super::super::compose::turn("user", "I knock."), super::super::compose::MODEL_OPEN);
+        let (port, run) = scripted(vec![
+            (vec!["The bell", " rings. ", "Rain.", "<channel|>", "She waves. ", "“Come"], "limit"),
+            (vec![" in.”", " She steps aside."], "eos"),
+        ]);
+        for _ in 0..3 {
+            super::super::format::note_reply(false);
+        }
+        let http = reqwest::Client::new();
+        let server = super::super::engine::Server::at(port);
+        let (_keep, mut cancel) = tokio::sync::oneshot::channel();
+        let first = serde_json::json!({ "prompt": prompt, "n_predict": 6 });
+        let (mut screen, mut back) = (String::new(), 0);
+        guarded_stream(&http, &server, &first, &prompt, 6, &[], vec!["elara".into()], Vec::new(), Vec::new(), &mut cancel, |s| {
+            if s == super::super::prose::RESTARTED {
+                assert!(screen.starts_with("The bell rings."), "the draft was on screen: {screen:?}");
+                back += 1;
+                screen.clear();
+            } else {
+                screen.push_str(s);
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!((screen.as_str(), back), ("She waves. “Come in.” She steps aside.", 1));
+        let asked = run.join().unwrap();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[1]["prompt"], format!("{prompt}The bell rings. Rain.<channel|>She waves. “Come"));
+        assert_eq!(asked[1]["n_predict"], 4, "the four tokens the draft took");
+        // It writes drafts: the next replies are held until it's shown it stopped.
+        assert!(super::super::format::hold_reply());
+    }
 
     fn run(chunks: &[&str]) -> (String, Option<String>) {
         let mut g = NameGuard::new(vec!["kaelen".into(), "elara".into()]);

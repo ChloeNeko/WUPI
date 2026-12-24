@@ -201,6 +201,10 @@ function story(ctx: NarratorContext) {
   };
 }
 
+/** Sent in place of text when what was streamed so far was a draft: the reply starts over
+ *  after it (ai/prose.rs RESTART). */
+export const RESTART = "\u0001";
+
 const jobId = () => crypto.randomUUID();
 
 function onAbort(signal: AbortSignal | undefined, job: string) {
@@ -312,6 +316,7 @@ export async function withRetries<T>(job: () => Promise<T>, signal?: AbortSignal
       return await job();
     } catch (e) {
       last = e;
+      if (attempt >= 2 && String(e).includes("No complete rewrite")) break;
       if (attempt < 3) await new Promise((r) => setTimeout(r, 400 * attempt));
     }
   }

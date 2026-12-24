@@ -8,7 +8,7 @@
 //! every assistant turn holds one tight think block: `<think></think>` when it didn't think. With
 //! thinking off, the reply opens on that empty block; with thinking on, on `<think>` alone.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use serde_json::{json, Value};
 
@@ -17,9 +17,33 @@ use super::gguf::Family;
 /// The running narrator model's family: 0 Gemma, 1 Qwen.
 static FAMILY: AtomicU8 = AtomicU8::new(0);
 
+/// Whether the running Gemma opens a reply on an empty thought block (gguf::Meta::empty_thought).
+static EMPTY_THOUGHT: AtomicBool = AtomicBool::new(true);
+
+/// Local replies in a row that came without a stray draft (prose::Gate::drafted).
+static CLEAN: AtomicU8 = AtomicU8::new(0);
+
 /// Set when the engine starts on a model (engine.rs).
-pub fn set(f: Family) {
+pub fn set(f: Family, empty_thought: bool) {
     FAMILY.store(if f == Family::Qwen { 1 } else { 0 }, Ordering::SeqCst);
+    EMPTY_THOUGHT.store(empty_thought, Ordering::SeqCst);
+    // One clean reply shows the model can be read as it writes.
+    CLEAN.store(CLEAN_REPLIES - 1, Ordering::SeqCst);
+}
+
+/// How many clean replies it takes, after a stray draft, to show words as they're written again.
+const CLEAN_REPLIES: u8 = 3;
+
+/// Whether a reply has to be held until it's clear it isn't a draft. A draft that reads like prose
+/// can't be told from the reply until the marker after it, so a model that has just written one is
+/// held; any other streams.
+pub fn hold_reply() -> bool {
+    !qwen() && CLEAN.load(Ordering::SeqCst) < CLEAN_REPLIES
+}
+
+pub fn note_reply(drafted: bool) {
+    let n = if drafted { 0 } else { CLEAN.load(Ordering::SeqCst).saturating_add(1).min(CLEAN_REPLIES) };
+    CLEAN.store(n, Ordering::SeqCst);
 }
 
 pub fn family() -> Family {
@@ -97,9 +121,19 @@ fn stop_to_qwen(stop: &Value) -> Value {
     json!(out)
 }
 
-/// A local request in the running model's format: unchanged for Gemma, turned into ChatML for Qwen.
+/// A prompt for Gemma's small models: their replies open with nothing after the turn's own marker.
+fn to_small_gemma(prompt: &str) -> String {
+    prompt.replace(super::compose::MODEL_OPEN, "<|turn>model\n")
+}
+
+/// A local request in the running model's format: ChatML for Qwen, no empty thoughts for a small
+/// Gemma, unchanged for the others.
 pub fn local_body(body: &mut Value) {
     if !qwen() {
+        // The interpreter's adapter learned the prompts as compose.rs writes them.
+        if !EMPTY_THOUGHT.load(Ordering::SeqCst) && body.get("lora").is_none() && let Some(p) = body.get("prompt").and_then(Value::as_str) {
+            body["prompt"] = json!(to_small_gemma(p));
+        }
         return;
     }
     if let Some(p) = body.get("prompt").and_then(Value::as_str) {
@@ -112,7 +146,13 @@ pub fn local_body(body: &mut Value) {
 
 /// Text to count tokens of, in the running model's format.
 pub fn local_text(text: &str) -> String {
-    if qwen() { to_qwen(text) } else { text.to_string() }
+    if qwen() {
+        to_qwen(text)
+    } else if !EMPTY_THOUGHT.load(Ordering::SeqCst) {
+        to_small_gemma(text)
+    } else {
+        text.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -145,6 +185,14 @@ mod tests {
             to_qwen(p),
             "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nYou are WUPI<|im_end|>\n<|im_start|>assistant\n<think>new plan</think>{\"b\":2}<|im_end|>\n<|im_start|>assistant\n<think>"
         );
+    }
+
+    #[test]
+    fn a_small_gemma_gets_no_empty_thoughts_but_keeps_the_assistants_thinking() {
+        let p = format!("{BOS}{}{MODEL_OPEN}The door creaks.<turn|>\n{}{MODEL_OPEN}", turn("user", "a"), turn("user", "b"));
+        assert_eq!(to_small_gemma(&p), format!("{BOS}<|turn>user\na<turn|>\n<|turn>model\nThe door creaks.<turn|>\n<|turn>user\nb<turn|>\n<|turn>model\n"));
+        let thinking = "<|turn>model\n<|channel>thought\nnew plan\n<channel|>{}<turn|>\n<|turn>model\n<|channel>thought\n";
+        assert_eq!(to_small_gemma(thinking), thinking);
     }
 
     #[test]

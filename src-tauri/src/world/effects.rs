@@ -73,6 +73,21 @@ pub fn is_alcohol(name: &str) -> bool {
     n.split(|c: char| !c.is_alphanumeric()).any(|w| ALCOHOL.contains(&w))
 }
 
+/// A passing pose is not a lasting condition. Do not hide named magical
+/// effects, injuries, or any condition carrying additional evidence.
+pub(super) fn transient_pose(kind: &str, name: &str) -> bool {
+    if kind != "other" { return false; }
+    let mut pose = false;
+    for word in name.split_whitespace() {
+        match word.to_ascii_lowercase().as_str() {
+            "silent" | "quiet" | "motionless" | "still" | "smiling" | "frowning" => pose = true,
+            "very" | "and" | "perfectly" | "completely" => (),
+            _ => return false,
+        }
+    }
+    pose
+}
+
 fn effect_word(kind: &str, name: &str) -> String {
     match kind {
         "poison" => "poisoned".into(),
@@ -151,7 +166,7 @@ impl World {
     pub fn effect_words(&self, id: i64) -> Result<Vec<String>> {
         let mut stmt = self.db.prepare("SELECT kind, name FROM effects WHERE entity_id = ?1 ORDER BY id").map_err(err)?;
         let rows = stmt.query_map(params![id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(err)?;
-        let mut words: Vec<String> = rows.filter_map(|r| r.ok()).map(|(k, n)| effect_word(&k, &n)).collect();
+        let mut words: Vec<String> = rows.filter_map(|r| r.ok()).filter(|(k,n)| !transient_pose(k, n)).map(|(k, n)| effect_word(&k, &n)).collect();
         if Some(id) == self.player()? {
             words.extend(self.hunger_words()?);
         }
@@ -394,6 +409,18 @@ impl World {
 mod tests {
     use super::*;
     use crate::world::clock::HOUR;
+
+    #[test]
+    fn poses_are_not_conditions_and_legacy_rows_are_preserved() {
+        let w = World::in_memory().unwrap();
+        let p = w.ensure_player("Wren", "Ashford").unwrap();
+        w.add_effect(p, "still and very silent", "other", 0).unwrap();
+        w.add_effect(p, "silent", "curse", 0).unwrap();
+        let status = w.effect_words(p).unwrap();
+        assert!(!status.iter().any(|s| s.contains("still")));
+        assert!(status.contains(&"cursed".to_string()));
+        assert_eq!(w.db.query_row("SELECT COUNT(*) FROM effects WHERE entity_id=?1", [p], |r| r.get::<_,i64>(0)).unwrap(), 2);
+    }
 
     #[test]
     fn poison_hurts_then_fades_and_drink_stacks() {

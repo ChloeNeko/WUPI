@@ -89,7 +89,8 @@ impl World {
     pub fn knowledge(&self, subject: &str, id: i64) -> Result<Option<String>> {
         use rusqlite::OptionalExtension;
         self.db
-            .query_row("SELECT state FROM knowledge WHERE subject = ?1 AND subject_id = ?2", params![subject, id], |r| r.get(0))
+            .prepare_cached("SELECT state FROM knowledge WHERE subject = ?1 AND subject_id = ?2").map_err(err)?
+            .query_row(params![subject, id], |r| r.get(0))
             .optional()
             .map_err(err)
     }

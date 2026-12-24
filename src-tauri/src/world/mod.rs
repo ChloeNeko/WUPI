@@ -32,6 +32,7 @@ pub mod pressure;
 pub mod referee;
 pub mod resolve;
 pub mod scenario;
+pub(crate) mod scene_change;
 pub mod sim;
 pub mod speech;
 pub mod tactics;

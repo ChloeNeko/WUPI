@@ -128,6 +128,25 @@ fn words(t: &str) -> HashSet<String> {
         .collect()
 }
 
+/// An inferred inner state cannot become a standing instruction to the
+/// narrator. Keep old entries recoverable in the journal without resurfacing them.
+fn invented_objective(kind: &str, text: &str) -> bool {
+    if !kind.trim().eq_ignore_ascii_case("objective") { return false; }
+    let text = text.trim().to_lowercase();
+    ["react to ", "write a response ", "narrate ", "continue the scene", "decide what to order",
+        "choose what to order", "respond to the player", "respond to the narrator",
+        "continue the discussion", "continue the conversation", "continue the exchange", "continue the intense", "continue the intimate",
+        "continue talking", "continue discussing", "engage in physical", "engage in intima", "fulfill the current thread"]
+        .iter().any(|prefix| text.starts_with(prefix)) ||
+        ((text.starts_with("admit that ") || text.starts_with("confess that ")) &&
+            super::words::any(&text, &["feel", "fear", "secretly", "emotion"])) ||
+        (["respond to ", "reply to ", "answer "].iter().any(|p| text.starts_with(p)) && super::words::any(&text, &["utterance", "trailing words", "text message", "texts"])) ||
+        // What someone makes of their dinner is small talk. Poison in it isn't.
+        (["determine ", "confirm ", "figure out ", "decide "].iter().any(|p| text.starts_with(p)) &&
+            super::words::any(&text, &["drink", "drinks", "meal", "flavor", "flavour", "taste", "dish", "dessert", "snack"]) &&
+            !super::words::any(&text, &["poison", "poisoned", "drugged", "spiked", "who", "whose", "cure", "antidote", "stolen", "missing", "source", "recipe", "cursed"]))
+}
+
 /// Two threads saying the same thing in other words.
 fn same_thread(a: &str, b: &str) -> bool {
     let (wa, wb) = (words(a), words(b));
@@ -255,7 +274,7 @@ impl World {
         }
         let Some(t) = self.open_threads()?.into_iter().find(|t| t.id == u.id) else { return Ok(false) };
         let note = tidy(&u.note, NOTE_MAX);
-        if status == "open" && (note.is_empty() || note == t.note) {
+        if note.is_empty() || note.eq_ignore_ascii_case(&t.note) || note.eq_ignore_ascii_case(&t.text) {
             return Ok(false);
         }
         let rev = self.next_thread_rev()?;
@@ -316,13 +335,7 @@ impl World {
         for (i, t) in k.open.iter().enumerate().take(MAX_NEW) {
             // The Archivist sometimes turns the narrator's assignment or
             // the next conversational beat into a lasting player goal.
-            if t.kind.trim().eq_ignore_ascii_case("objective") {
-                let text = tidy(&t.text, TEXT_MAX).to_lowercase();
-                if ["react to ", "write a response ", "narrate ", "continue the scene", "decide what to order", "choose what to order"]
-                    .iter().any(|prefix| text.starts_with(prefix)) {
-                    continue;
-                }
-            }
+            if invented_objective(&t.kind, &t.text) { continue; }
             if self.open_thread_at(t, at)?.is_some() {
                 opened.push(i);
             }
@@ -333,7 +346,8 @@ impl World {
     /// The Archivist's view: every open thread by id, with deadlines in words.
     pub fn threads_for_keeper(&self) -> Result<(Vec<i64>, String)> {
         let now = self.now()?;
-        let open = self.open_threads()?;
+        let mut open = self.open_threads()?;
+        open.retain(|t| !invented_objective(&t.kind, &t.text));
         if open.is_empty() {
             return Ok((vec![], "<threads>\nnone yet\n</threads>".into()));
         }
@@ -345,7 +359,8 @@ impl World {
     /// Empty when nothing is open.
     pub fn threads_block(&self) -> Result<String> {
         let now = self.now()?;
-        let open = self.open_threads()?;
+        let mut open = self.open_threads()?;
+        open.retain(|t| !invented_objective(&t.kind, &t.text));
         if open.is_empty() {
             return Ok(String::new());
         }
@@ -378,7 +393,7 @@ impl World {
             }
         }
         let told = self.meta("threads_told")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-        let changed: Vec<Thread> = self.all_threads()?.into_iter().filter(|t| t.rev > told).collect();
+        let changed: Vec<Thread> = self.all_threads()?.into_iter().filter(|t| t.rev > told && !invented_objective(&t.kind, &t.text)).collect();
         if changed.is_empty() {
             return Ok(None);
         }
@@ -435,6 +450,7 @@ impl World {
         let ts: Vec<String> = self
             .all_threads()?
             .iter()
+            .filter(|t| !invented_objective(&t.kind, &t.text))
             .filter(|t| t.status == "open" || t.closed_at.is_some_and(|c| c >= recent))
             .map(|t| line(t, now))
             .collect();
@@ -504,6 +520,27 @@ mod tests {
     }
 
     #[test]
+    fn repeated_progress_is_not_fresh_evidence_of_completion() {
+        let w = World::in_memory().unwrap();
+        let id = w.open_thread(&t("promise", "Bring Mira the herbs", 0)).unwrap().unwrap();
+        let mut update = UpdateIn { id, status: "open".into(), note: "The search began.".into() };
+        assert!(w.update_thread(&update, &[id]).unwrap());
+        update.status = "done".into();
+        assert!(!w.update_thread(&update, &[id]).unwrap());
+        assert!(invented_objective("objective", "Admit that Wren feels a tremor of fear."));
+        assert!(!invented_objective("promise", "Admit that the mayor fears the sea."));
+        // Filler the Architect kept opening (friend's logs, Dec 2026), and goals that look like it.
+        for text in ["Continue the discussion about the tolls Mira is dodging.", "Continue the conversation about her rank and the mood of the town.", "Respond to Mira's text message asking if Wren slept well.",
+            "Determine the nature of the 'smoky' drink.", "Confirm if the current meal is proof enough of the theory.", "Continue the intense bond formed on the road."] {
+            assert!(invented_objective("objective", text), "{text}");
+        }
+        for text in ["Figure out the real reason Pell is here.", "Navigate to the Gilded Eel and order a smoky drink for Mira.", "Take Mira to dinner and discuss the tolls she is dodging.", "Respond to the Duke's letter before the feast.",
+            "Determine who poisoned the drink.", "Continue the search for Mira's brother.", "Determine the nature of the curse.", "Discuss the treaty with the ambassador."] {
+            assert!(!invented_objective("objective", text), "{text}");
+        }
+    }
+
+    #[test]
     fn threads_open_dedupe_and_cap() {
         let w = World::in_memory().unwrap();
         assert!(w.open_thread(&t("promise", "Bring Mira's brother's sword back from the barrow", 0)).unwrap().is_some());
@@ -537,6 +574,8 @@ mod tests {
         assert_eq!(all.iter().find(|x| x.id == b).unwrap().status, "open");
         // A settled thread can't be moved again.
         assert!(!w.update_thread(&UpdateIn { id: a, status: "failed".into(), note: "x".into() }, &[a]).unwrap());
+        assert!(!w.update_thread(&UpdateIn { id: b, status: "done".into(), note: String::new() }, &[b]).unwrap());
+        assert!(!w.update_thread(&UpdateIn { id: b, status: "done".into(), note: "The Gray Tide is hunting the courier".into() }, &[b]).unwrap());
         // Progress needs a note.
         assert!(!w.update_thread(&UpdateIn { id: b, status: "open".into(), note: String::new() }, &[b]).unwrap());
         assert!(w.update_thread(&UpdateIn { id: b, status: "open".into(), note: "Spotted two of them at the docks.".into() }, &[b]).unwrap());

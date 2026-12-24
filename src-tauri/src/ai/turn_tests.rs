@@ -627,6 +627,65 @@ async fn a_half_built_opening_is_finished_for_the_turn_or_dropped() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[tokio::test]
+async fn plans_are_not_indexed_or_tracked_and_edits_clear_old_vectors() {
+    let fake = Fake::new(model);
+    let (ai, dir) = start("private-plans", &fake);
+    let mut s = story(json!([
+        {"id":"p","role":"player","text":"I ask about the bell."},
+        {"id":"n","role":"narrator","text":"She answers. The sapphire bell is missing."}
+    ]));
+    let world = ai.world("turns").unwrap();
+    lock(&world).ensure_player("Wren","Westport").unwrap();
+    ai.sync_memory(&s).unwrap();
+    assert!(!lock(&world).pending_passages(8).unwrap().is_empty());
+    s.history[1].text = "She answers.\nThe user wants me to rewrite the specified passage.".into();
+    ai.sync_memory(&s).unwrap();
+    assert!(lock(&world).pending_passages(8).unwrap().is_empty());
+    assert!(ai.track(&s).await.unwrap().is_none());
+    ai.perform(&s).await.unwrap();
+    assert!(compose::exchange(&s, 0..2, 2500).is_empty());
+    drop(world);
+    drop(ai);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn long_history_preserves_valid_recall_and_drops_superseded_private_and_planning_text() {
+    let fake = Fake::new(model);
+    let (ai, dir) = start("legacy-history", &fake);
+    let mut s = story(json!([
+        {"id":"p","role":"player","text":"I ask about the sign."},
+        {"id":"n","role":"narrator","text":"The player is Rowan Grey. The violet star marks the trail to Amberwick."},
+        {"id":"p1","role":"player","text":"I text Oda, “Find the hidden quartzstone.”"},
+        {"id":"n1","role":"narrator","text":"She sends back the location of the quartzstone."},
+        {"id":"p2","role":"player","text":"I wait."},
+        {"id":"n2","role":"narrator","text":"The user wants me to rewrite the alabaster passage."}
+    ]));
+    for i in 3..=1004 {
+        s.history.push(message(&format!("p{i}"), "player", "I walk down the street."));
+        s.history.push(message(&format!("n{i}"), "narrator", "Another house comes into view."));
+    }
+    let world = ai.world("turns").unwrap();
+    lock(&world).ensure_player("Wren","Westport").unwrap();
+    ai.sync_memory(&s).unwrap();
+    let indexed = || lock(&world).pending_passages(3000).unwrap().into_iter().map(|(_,t)| t).collect::<Vec<_>>().join("\n");
+    let text = indexed();
+    assert!(text.contains("Amberwick"));
+    for private in ["Rowan Grey", "quartzstone", "alabaster"] { assert!(!text.contains(private)); }
+    s.history.push(message("ask", "player", "Where is Amberwick?"));
+    let recalled = ai.recall_for(&s, 1980, &[], &Query::default());
+    assert!(recalled.memories.iter().any(|m| m.text.contains("violet star")));
+    s.history[1].text = "A copper arrow marks the trail to Amberwick.".into();
+    ai.sync_memory(&s).unwrap();
+    let recalled = ai.recall_for(&s, 1980, &[], &Query::default());
+    assert!(recalled.memories.iter().any(|m| m.text.contains("copper arrow")));
+    assert!(!indexed().contains("violet star"));
+    drop(world);
+    drop(ai);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn only_a_set_scene_is_built_before_the_answer() {
     assert!(compose::opening_sets_scene(&opened("o", SQUARE)));
@@ -644,7 +703,7 @@ fn only_a_set_scene_is_built_before_the_answer() {
         s.history.push(message("p", "player", answer));
         compose::answer_keeps_start(&s)
     };
-    for yes in ["I walk to the cafe.", "I walk over to the boy.", "\"Who are you?\"", "Wren pulls her hood up and heads for the customs house.", "I check my satchel for the letter, then cross East Square.", "*I wave at him.* \"Atlanta? Never heard of it.\"", ""] {
+    for yes in ["“Hello?” I look around at the scene before us", "I walk to the cafe.", "I walk over to the boy.", "\"Who are you?\"", "Wren pulls her hood up and heads for the customs house.", "I check my satchel for the letter, then cross East Square.", "*I wave at him.* \"Atlanta? Never heard of it.\"", ""] {
         assert!(keeps(yes), "{yes}");
     }
     for no in [

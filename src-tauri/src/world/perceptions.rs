@@ -182,9 +182,12 @@ fn address(room: &Roster, line: &str, player: Option<&str>, spoken: &str) -> Opt
         let ids = named_list(room, &name)?;
         (!ids.iter().any(|&id| Some(id) == speaker_id)).then_some(ids)
     };
+    let called = spoken.trim_start();
+    let called = called.split_once(' ').filter(|(word, _)| matches!(word.to_ascii_lowercase().as_str(), "so" | "hey" | "oh"))
+        .map_or(called, |(_, rest)| rest);
     let recipients = if !target.is_empty() {
         audience(target)?
-    } else if let Some((vocative, _)) = spoken.split_once([',', ':', '!', '?'])
+    } else if let Some((vocative, _)) = called.split_once([',', ':', '!', '?'])
         && let Some(ids) = audience(vocative)
     {
         ids
@@ -287,10 +290,26 @@ fn observed(room: &Roster, line: &str) -> Option<Vec<i64>> {
 }
 
 fn delivered(room: &Roster, text: &str, player: Option<&str>) -> Vec<(i64, String)> {
+    let mut out = Vec::new();
+    if let Some(sender) = player.filter(|_| speech::written_exchange(text)) {
+        // Only an explicit sender and recipient can deliver a typed line.
+        let parts = speech::pieces(text);
+        for pair in parts.windows(2) {
+            if let [(false, intro), (true, quote)] = pair {
+                let action = words(intro.trim().rsplit(['.', '!', '?', '\n']).next().unwrap_or(""));
+                if let Some(target) = action.strip_prefix("i text ").or_else(|| action.strip_prefix("i message "))
+                    && let Some(id) = named(room, target)
+                    && let Some(line) = speech::spoken(quote).first() {
+                    out.push((id, format!("Heard {sender} say (written claim): “{line}”")));
+                }
+            }
+        }
+    }
+    // Whatever else was said in the same turn was said aloud.
+    let text = &*speech::without_messages(text);
     if player.is_none() && text.contains('[') {
         // The narrator uses [Name] headers. A header identifies the speaker,
         // never an audience. A new part cannot attribute the prior quote.
-        let mut out = Vec::new();
         let mut speaker = None;
         let mut start = 0;
         let mut offset = 0;
@@ -305,7 +324,118 @@ fn delivered(room: &Roster, text: &str, player: Option<&str>) -> Vec<(i64, Strin
         out.extend(deliver_part(room, &text[start..], None, speaker));
         return out;
     }
-    deliver_part(room, text, player, None)
+    out.extend(deliver_part(room, text, player, None));
+    out
+}
+
+/// The player's lines that name nobody, for the one person they can only be meant for: whoever
+/// they turn to in the same breath ("I smile at Oda. “You came.”"), the character the story is with
+/// (`partner`), or the only person here. How it's said doesn't matter ("I say trying to sound kind,
+/// as best I could"), only that it's said aloud, and to nobody else. Lines `delivered` already
+/// placed are left alone.
+fn meant_for(room: &Roster, text: &str, player: &str, partner: Option<&str>) -> Vec<(i64, String)> {
+    let mut out = Vec::new();
+    let partner = match room {
+        [only] => Some(only.0),
+        _ => partner.and_then(|name| named(room, name)),
+    };
+    let text = &*speech::without_messages(text);
+    let pieces = speech::pieces(text);
+    let mut before = None;
+    for (i, (quoted, raw)) in pieces.iter().enumerate() {
+        if !quoted {
+            continue;
+        }
+        if let Some((ids, ..)) = quote_delivery(room, &pieces, i, Some(player), None) {
+            before = <[i64; 1]>::try_from(ids).ok().map(|[id]| id);
+            continue;
+        }
+        let lead = i.checked_sub(1).map(|j| pieces[j].1.trim_end()).unwrap_or("");
+        let ended = lead.ends_with(['.', '!', '?', ';']);
+        let lead = lead.trim_end_matches(['.', '!', '?', ';', ':', ',']).rsplit(['.', '!', '?', ';', '\n']).next().unwrap_or("");
+        // What follows on a line of its own is the next thing that happens.
+        let tail = pieces.get(i + 1).map(|p| p.1).unwrap_or("");
+        let own_line = tail.starts_with(['\n', '\r']);
+        let tail = tail.trim_start().split(['.', '!', '?', ';', '\n']).next().unwrap_or("");
+        let attributed = !own_line || words(tail).starts_with("i say");
+        let around = [lead, if attributed { tail } else { "" }];
+        if around.iter().any(|s| speech::confided(s) || speech::offscreen(s) || to_nobody(&words(s))) {
+            before = None;
+            continue;
+        }
+        // "Oda says" makes it Oda's line. A sentence that ended can't attribute this one.
+        let someone_else = |s: &str| voice(&words(s)).is_some_and(|by| by != "i" && !by.starts_with("i ") && !by.is_empty());
+        // "The bell calls to her as we sit" is no line of anyone's: what counts is what the player
+        // does last, unless it's a person who says it.
+        let theirs = |s: &str| {
+            let s = words(s);
+            let someone = voice(&s).is_some_and(|by| ["she", "he", "they"].contains(&by.split_whitespace().next().unwrap_or("")) || room.iter().any(|(_, name)| minds::mentioned(&by, name)));
+            let at = [" i ", " we "].iter().filter_map(|w| s.rfind(w).map(|at| at + w.len())).max().unwrap_or(0);
+            someone_else(if someone { &s } else { &s[at..] })
+        };
+        if (!ended && theirs(lead)) || (attributed && someone_else(tail)) {
+            before = None;
+            continue;
+        }
+        let spoken = speech::spoken(raw).join(" ");
+        if !spoken.contains(char::is_alphanumeric) {
+            continue;
+        }
+        let toward: Vec<i64> = around.iter().flat_map(|s| turned_to(room, s)).collect();
+        let told = around.iter().any(|s| speech::told_someone(s));
+        let id = called(room, &spoken).or(match toward[..] {
+            [] if told => None,
+            // “One.” I pour. “Two.” goes to whoever the first was for.
+            [] => before.or(partner),
+            [first, ref rest @ ..] => rest.iter().all(|id| *id == first).then_some(first),
+        });
+        before = id;
+        let Some(id) = id else { continue };
+        let kind = if spoken.contains('?') { "question" } else { "claim" };
+        out.push((id, format!("Heard {player} say ({kind}): “{spoken}”")));
+    }
+    // "I admit that the ledger is mine": said, only not word for word.
+    if let Some(id) = partner {
+        for (_, prose) in pieces.iter().filter(|p| !p.0) {
+            for line in prose.split_inclusive(['.', '!', '?', ';', '\n']).map(str::trim) {
+                if let Some(c) = REPORTED.captures(line) && !guarded(&words(&c[1])) && address(room, line.split(" that ").next().unwrap_or(""), Some(player), "").is_none() {
+                    out.push((id, format!("Heard {player} say (claim): {}.", c[2].trim())));
+                }
+            }
+        }
+    }
+    out
+}
+
+static REPORTED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+    regex::Regex::new(r"(?i)^i ((?:\p{L}+ly )?(?:say|state|explain|admit|confess|insist|argue|warn|promise|suggest|declare|reveal|mention|tell (?:her|him|them))(?: \p{L}+ly)?) that ([^,;.!?\n]{3,})").unwrap());
+
+/// Thought, written, or said where nobody here is meant to catch it.
+fn to_nobody(s: &str) -> bool {
+    unspoken(s) || crate::world::words::any(s, &["to myself", "under my breath", "in my head", "into the phone", "on the phone", "into my phone", "into the radio", "to nobody", "to no one"])
+}
+
+/// Everyone here a sentence turns to: "I smile at Oda", "I look over to Pell".
+fn turned_to(room: &Roster, sentence: &str) -> Vec<i64> {
+    let s = format!(" {} ", words(sentence));
+    room.iter()
+        .filter(|(_, name)| {
+            let name = words(name);
+            let first = name.split_whitespace().next().unwrap_or("");
+            [name.as_str(), first].iter().filter(|n| n.chars().count() >= 3).any(|n| {
+                ["at", "to", "toward", "towards", "facing", "tell", "ask", "hug", "kiss"].iter().any(|v| s.contains(&format!(" {v} {n} ")) || s.contains(&format!(" {v} the {n} ")))
+            })
+        })
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// Who a line calls by name: “So Oda? Sit down.” or “Sit down, Oda.”
+fn called(room: &Roster, spoken: &str) -> Option<i64> {
+    let start = spoken.trim_start();
+    let start = start.split_once([' ', ',']).filter(|(w, _)| matches!(w.to_ascii_lowercase().as_str(), "so" | "hey" | "oh" | "well" | "okay" | "ok" | "listen")).map_or(start, |(_, rest)| rest.trim_start());
+    start.split_once([',', ':', '!', '?', '.']).and_then(|(name, _)| named(room, name))
+        .or_else(|| spoken.trim_end_matches(['.', '?', '!', '…']).rsplit_once(',').and_then(|(_, name)| named(room, name)))
 }
 
 fn quote_delivery(room: &Roster, pieces: &[(bool, &str)], i: usize, player: Option<&str>, speaker: Option<i64>) -> Option<(Vec<i64>, String, String)> {
@@ -325,12 +455,20 @@ fn quote_delivery(room: &Roster, pieces: &[(bool, &str)], i: usize, player: Opti
     }
     let prefix = address(room, before, player, &spoken);
     let suffix = (!after.is_empty()).then(|| address(room, after, player, &spoken)).flatten();
-    if !before.is_empty() && !after.is_empty() && prefix.is_some() && suffix.is_some() && prefix != suffix {
+    if prefix.is_some() && suffix.is_some() && prefix != suffix {
         return None;
     }
     let trailing_action = speaker.is_some_and(|id| observed(room, after).is_some_and(|ids| ids == [id]));
     let recipient = if before.is_empty() && !after.is_empty() && !trailing_action {
-        suffix
+        // A trailing player action can follow a direct vocative. Never
+        // override a conflicting attribution, unknown speaker or a thought.
+        let action = words(after);
+        if suffix.is_none() && player.is_some() && !unspoken(&action) && !guarded(&action)
+            && ["i say trying ", "i say smiling", "i say as i ", "i say with a "].iter().any(|p| action.starts_with(p))
+            && !room.iter().any(|(_, name)| minds::mentioned(&action, name))
+            && spoken.contains([',', ':', '?', '!']) {
+            prefix
+        } else { suffix }
     } else if before.is_empty()
         && let Some((_, name)) = room.iter().find(|x| Some(x.0) == speaker)
     {
@@ -387,9 +525,11 @@ fn deliver_part(room: &Roster, text: &str, player: Option<&str>, speaker: Option
 /// the player's message a reply answers.
 fn aloud(room: &Roster, text: &str, player: Option<&str>, before: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    if speech::private_exchange(text) || speech::private_exchange(before) || speech::is_ooc(text) {
+    if speech::confided(text) || speech::confided(before) || speech::is_ooc(text) {
         return out;
     }
+    // What was typed or came in on a screen was never said.
+    let text = &*if player.is_some() { speech::without_messages(text) } else { speech::without_message_reply(before, text) };
     let told = speech::told_someone(&speech::around(before));
     let mut header = None;
     for line in text.lines().map(str::trim) {
@@ -654,6 +794,7 @@ impl World {
         let room = self.minded_at(loc)?;
         let time = clock::describe(self.now()?);
         let mut jobs = Vec::new();
+        let (mut direct, mut witnessed) = (0usize, 0usize);
         for (id, name) in &room {
             let mut evidence = self.perceived_turn(*id, player_turn, reply)?;
             let mut stmt = self
@@ -670,6 +811,8 @@ impl World {
             if evidence.is_empty() {
                 continue;
             }
+            direct += evidence.iter().filter(|line| line.starts_with("Heard ")).count();
+            witnessed += evidence.iter().filter(|line| line.starts_with("Witnessed")).count();
             let mut peers = Vec::new();
             let mut participants = String::new();
             for (other, who) in &room {
@@ -704,12 +847,23 @@ impl World {
                 break;
             }
         }
+        eprintln!("[ai] performer evidence: {} present, {direct} direct, {witnessed} witnessed, {} without personal evidence", room.len(), room.len() - jobs.len());
         Ok(jobs)
     }
 
     /// Player dialogue is captured before travel. Narrated evidence is captured
     /// under the reply variant, so cycling it leaves the player's words in place.
     pub(crate) fn record_perceptions(&self, text: &str, speaker: Option<&str>) -> Result<()> {
+        self.perceive(text, speaker, None)
+    }
+
+    /// The player's words, for whoever they were meant for even when no name says so. `partner` is
+    /// the character the story is with, when it's with one.
+    pub(crate) fn record_words(&self, text: &str, player: &str, partner: Option<&str>) -> Result<()> {
+        self.perceive(text, Some(player), Some(partner))
+    }
+
+    fn perceive(&self, text: &str, speaker: Option<&str>, partner: Option<Option<&str>>) -> Result<()> {
         if self.turn.is_empty() || speech::is_ooc(text) {
             return Ok(());
         }
@@ -722,6 +876,9 @@ impl World {
         let disguised = self.disguise()?.is_some();
         let speaker = if speaker.is_some() && disguised { Some("a disguised stranger") } else { speaker };
         let mut rows = delivered(&room, text, speaker);
+        if let (Some(player), Some(partner)) = (speaker, partner) {
+            rows.extend(meant_for(&room, text, player, partner));
+        }
         if disguised && speaker.is_none() {
             // The referee applies disguise recognition to observed actions.
             rows.retain(|(_, body)| !body.starts_with("Witnessed:"));
@@ -765,6 +922,13 @@ impl World {
         for (who, line) in lines {
             let body = format!("Aloud, {who} said: “{line}”");
             for (id, _) in &room {
+                // Told it in person already, and that's how they remember it.
+                let heard: String = self.db.query_row(
+                    "SELECT COALESCE(group_concat(text,char(10)),'') FROM npc_memories WHERE entity_id=?1 AND source_turn=?2 AND text LIKE 'Heard %'",
+                    params![id, self.turn], |r| r.get(0)).map_err(err)?;
+                if !heard.is_empty() && line.split_inclusive(['.', '!', '?']).all(|s| heard.contains(s.trim())) {
+                    continue;
+                }
                 self.db
                     .execute(
                         "INSERT INTO npc_memories(entity_id,at,source_turn,text)
@@ -983,6 +1147,28 @@ mod tests {
     }
 
     #[test]
+    fn casual_address_reaches_only_the_named_listener() {
+        let (mut w, _, oda, pell) = room();
+        w.set_turn("turn", "").unwrap();
+        let text = "“So Oda? Thank you for coming.” I say trying to smile.";
+        w.record_perceptions(text, Some("Wren")).unwrap();
+        w.record_aloud(text, Some("Wren"), "").unwrap();
+        let jobs = w.reaction_jobs("turn", "reply", "Wren").unwrap();
+        assert_eq!(jobs.iter().map(|j| j.id).collect::<Vec<_>>(), [oda]);
+        assert!(jobs[0].involves_player);
+        assert!(w.perceived_turn(pell, "turn", "reply").unwrap().is_empty());
+        let r = vec![(oda, "Oda".into()), (pell, "Pell".into())];
+        assert!(aloud(&r, text, Some("Wren"), "").is_empty());
+        for conflict in ["“Oda, listen.” I say to Pell.", "“Oda, listen.” I say to an unseen stranger.", "“Oda, listen.” I say in my head."] {
+            assert!(delivered(&r, conflict, Some("Wren")).is_empty(), "{conflict}");
+        }
+        let typed = "I text Oda, “Meet at dawn.”";
+        assert!(aloud(&r, typed, Some("Wren"), "").is_empty());
+        assert_eq!(delivered(&r, typed, Some("Wren"))[0].0, oda);
+        assert!(delivered(&r, "I type back: “Pell, meet at dawn.”", Some("Wren")).is_empty());
+    }
+
+    #[test]
     fn an_explicit_audience_differs_from_an_uninvolved_bystander() {
         let (mut w, p, oda, pell) = room();
         let nia = w.add_entity("npc", "Nia", w.entity_location(p).unwrap(), 2).unwrap();
@@ -1001,6 +1187,45 @@ mod tests {
             assert_eq!(seen.contains("coin"), id == nia);
             assert_eq!(seen.contains("rose"), id == pell);
         }
+    }
+
+    #[test]
+    fn words_that_name_nobody_reach_whoever_they_are_meant_for() {
+        let (mut w, _, oda, pell) = room();
+        let mut n = 0;
+        let mut heard = |text: &str, partner: Option<&str>| {
+            n += 1;
+            let turn = format!("t{n}");
+            w.set_turn(&turn, "").unwrap();
+            w.record_words(text, "Wren", partner).unwrap();
+            w.record_aloud(text, Some("Wren"), "").unwrap();
+            w.set_turn("", "").unwrap();
+            [oda, pell].map(|id| w.perceived_turn(id, &turn, "").unwrap().len())
+        };
+        // The way players write: the line, and then how they said it.
+        for text in [
+            "“So Oda? Ill be plain you are the first smith ive met who likes the rain. I bet your proud” \nI say trying to cheer her up a bit as best I could",
+            "I look at her grinning saying\n“This is such a bad idea”\nDespite saying this I keep rowing",
+            "I look amazed at her ledger.\n“You must have counted it all twice.”\nThe market closes as I have Pell come back to weigh the fish",
+            "I settle down and light the lamp\n“You are staying for supper now right?”\nI pour the tea",
+            "“Well this looks fresh.”",
+            "I watch Pell leave. “What a fool.”",
+            "The bell calls to her as we both start to get tired “Gosh I forgot how far it was”",
+            "I admit clearly that the ledger is mine, and wait.",
+        ] {
+            assert_eq!(heard(text, Some("Oda")), [1, 0], "{text}");
+        }
+        // Someone else is meant, or nobody.
+        assert_eq!(heard("I turn to Pell. “Another ale.”", Some("Oda")), [0, 1]);
+        assert_eq!(heard("“Pell, another ale,” I say as loud as I could.", Some("Oda")), [0, 1]);
+        assert_eq!(heard("I text my sister, “The key is copper.” “One minute,” I tell Pell.", Some("Oda")), [0, 1]);
+        for text in ["I think, “What a fool.”", "I mutter under my breath, “What a fool.”", "I whisper to a stranger, “Copper.”", "I tell the guard, “Copper.”", "“Copper,” Pell says.", "Pell says as I sit “Copper.”", "The guard says “Copper.”", "OOC: “Copper.”",
+            "I text my sister, “The key is copper.”", "I read the note. “Copper.”"] {
+            assert_eq!(heard(text, Some("Oda")), [0, 0], "{text}");
+        }
+        // With nobody the story is about, only what the words themselves show.
+        assert_eq!(heard("“Well this looks fresh.”", None), [0, 0]);
+        assert_eq!(heard("I smile at Pell. “You came.”", None), [0, 1]);
     }
 
     #[test]
