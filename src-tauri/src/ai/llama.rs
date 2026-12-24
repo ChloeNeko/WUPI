@@ -190,6 +190,9 @@ async fn completion_raw(http: &reqwest::Client, s: &Server, body: &Value) -> Res
         for n in 1..=API_TRIES {
             if n > 1 {
                 tokio::time::sleep(backoff(n)).await;
+                if super::api::switched_off() {
+                    break;
+                }
             }
             tries = n;
             let started = std::time::Instant::now();
@@ -215,7 +218,8 @@ async fn completion_raw(http: &reqwest::Client, s: &Server, body: &Value) -> Res
             // Online Only (from before 0.2.1): there's no local model to take over.
             return Err(last);
         }
-        if wanted {
+        // Switched to the local model meanwhile: that already answers what the popup would ask.
+        if wanted && !super::api::switched_off() {
             super::api::notify("turn", &last, false);
             return Err(gave_up(&last, tries));
         }
@@ -359,6 +363,9 @@ pub async fn stream(
                     _ = tokio::time::sleep(backoff(n)) => {}
                     _ = &mut *cancel => return Ok(StreamEnd { timings: None }),
                 }
+                if super::api::switched_off() {
+                    break;
+                }
             }
             tries = n;
             let started = std::time::Instant::now();
@@ -454,7 +461,7 @@ pub async fn stream(
         if refused {
             crate::logs::line("[api] the online model refused this turn in its reply; the local model writes it");
         } else if !partial.is_empty() {
-            if wanted {
+            if wanted && !super::api::switched_off() {
                 super::api::notify("turn", &last, true);
             }
             crate::logs::line("[api] the local model carries on from where the API stopped");
@@ -463,7 +470,7 @@ pub async fn stream(
             body["prompt"] = json!(format!("{prompt}{partial}"));
             let left = body["n_predict"].as_u64().unwrap_or(512).saturating_sub((partial.chars().count() / 4) as u64).max(32);
             body["n_predict"] = json!(left);
-        } else if wanted {
+        } else if wanted && !super::api::switched_off() {
             super::api::notify("turn", &last, false);
             return Err(gave_up(&last, tries));
         } else {

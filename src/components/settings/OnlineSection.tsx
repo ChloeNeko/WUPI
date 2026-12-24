@@ -13,6 +13,7 @@ import {
   PROVIDERS,
   SAMPLERS,
   SAMPLER_DEFAULTS,
+  STORYTELLER_CHANGED,
   apiStatus,
   checkApi,
   deleteProfile,
@@ -27,6 +28,7 @@ import {
   type ApiStatus,
   type Provider,
 } from "@/lib/api";
+import { isGemma, setupStatus } from "@/lib/setup";
 
 const API_STATE: Record<ApiStatus["state"], { label: string; color: string }> = {
   off: { label: "Using Local Model", color: "var(--muted-foreground)" },
@@ -35,51 +37,72 @@ const API_STATE: Record<ApiStatus["state"], { label: string; color: string }> = 
   failed: { label: "Not Connected", color: "var(--destructive)" },
 };
 
-/** The Storyteller dropdown's choice for no profile: the local model tells the story. */
-const NONE = "none";
+type Where = "local" | "online";
 
 /**
- * The online storyteller. The local model always keeps track of everything and holds the memory;
- * an online model can take over the story. Its settings are kept as profiles, each named, so
- * several can be set up and switched between: the one picked tells the story, None leaves it to
- * the local model. If the one picked can't answer after its tries, the turn isn't written and a
- * popup asks whether the local model takes over (ApiNotice). Edits save as you go and reconnect
- * after a change.
+ * Who tells the story. The local model always keeps track of everything and holds the memory; an
+ * online model can take over the story. The switch at the top goes between them at any time: on
+ * Local nothing is sent to a provider, and the profiles (each a named connection, key and all)
+ * stay for later, so Online picks up on the one last used. If the online storyteller can't answer
+ * after its tries, the turn isn't written and a popup asks whether the local model takes over
+ * (ApiNotice). Edits save as you go and reconnect after a change.
  */
 export function OnlineSection({ color }: { color: string }) {
   const [list, setList] = useState<ApiProfiles | null>(null);
+  /** The profile on screen: the one in use, or on Local the one Online would go back to. */
   const [draft, setDraft] = useState<ApiConfig | null>(null);
   const [status, setStatus] = useState<ApiStatus | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The local model is Gemma 4 (E4B), made for keeping track. */
+  const [small, setSmall] = useState(false);
   const dirty = useRef(false);
+  const latest = useRef(draft);
+  latest.current = draft;
 
   const load = useCallback(async () => {
     const [p, c] = await Promise.all([getProfiles(), getApi()]);
     setList(p);
-    setDraft(p?.active && c ? c : null);
+    const id = p?.active ?? c?.id;
+    setDraft(p?.profiles.find((x) => x.id === id) ?? p?.profiles[0] ?? null);
+  }, []);
+
+  /** Saves the profile on screen now, if it has changes still waiting. `narration`: in use. */
+  const flush = useCallback(async (narration: boolean) => {
+    if (!latest.current || !dirty.current) return;
+    dirty.current = false;
+    await setApi({ ...latest.current, narration }).catch(() => {});
   }, []);
 
   useEffect(() => {
     void load();
+    void setupStatus().then((s) => setSmall(!!s && isGemma(s)));
     let live = true;
     const poll = () => void apiStatus().then((s) => live && setStatus(s));
     poll();
     const t = window.setInterval(poll, 1500);
+    // The popup's Use Local Model, answered with this page open.
+    const changed = () => void flush(false).then(load);
+    window.addEventListener(STORYTELLER_CHANGED, changed);
     return () => {
       live = false;
       window.clearInterval(t);
+      window.removeEventListener(STORYTELLER_CHANGED, changed);
+      // Left before the last change was saved. (Only a profile in use can be edited.)
+      void flush(true);
     };
-  }, [load]);
+  }, [load, flush]);
 
   // The profile being edited saves a moment after the last change, so typing a key doesn't
   // reconnect on every letter.
   useEffect(() => {
     if (!draft || !dirty.current) return;
     const t = window.setTimeout(() => {
+      // Already saved by a switch made meanwhile: saving again would put it back in use.
+      if (!dirty.current) return;
       dirty.current = false;
       void setApi({ ...draft, narration: true })
         .then((saved) =>
-          setList((l) => (l ? { active: saved.id, profiles: l.profiles.some((p) => p.id === saved.id) ? l.profiles.map((p) => (p.id === saved.id ? saved : p)) : [...l.profiles, saved] } : l)),
+          setList((l) => (l ? { ...l, profiles: l.profiles.some((p) => p.id === saved.id) ? l.profiles.map((p) => (p.id === saved.id ? saved : p)) : [...l.profiles, saved] } : l)),
         )
         .catch(() => {});
     }, 600);
@@ -88,70 +111,116 @@ export function OnlineSection({ color }: { color: string }) {
 
   if (!list) return <Note>Only in the WUPI App</Note>;
 
+  const online = list.active !== null;
+
   const set = (patch: Partial<ApiConfig>) => {
     if (!draft) return;
     dirty.current = true;
     setDraft({ ...draft, ...patch, tracking: false, localBackup: true });
   };
 
-  /** Saves the profile being edited now, if it has changes still waiting. */
-  const flush = async () => {
-    if (draft && dirty.current) {
-      dirty.current = false;
-      await setApi({ ...draft, narration: true }).catch(() => {});
-    }
-  };
-
-  /** Switches to another profile, or none. */
-  const choose = async (id: string) => {
+  /** Runs a change of storyteller or profile, one at a time, then shows where things stand. */
+  const change = async (job: () => Promise<unknown>) => {
+    if (busy) return;
     setBusy(true);
     try {
-      await flush();
-      const next = await pickProfile(id === NONE ? null : id);
-      setList(next);
-      setDraft(next.active ? (next.profiles.find((p) => p.id === next.active) ?? null) : null);
+      await job();
+    } catch {
+      // Not switched: what's read next shows the storyteller still in use.
     } finally {
+      await load();
+      setStatus(await apiStatus());
       setBusy(false);
     }
   };
 
   /** A new profile, blank but for the first provider, in use at once. */
   const create = async () => {
-    setBusy(true);
-    try {
-      await flush();
-      const base = (await getApi()) ?? draft;
-      if (!base) return;
-      const first = PROVIDERS[0];
-      const saved = await setApi({ ...base, ...SAMPLER_DEFAULTS, id: "", name: "", provider: first.id, baseUrl: first.url, key: "", model: "", thinking: "off", narration: true, tracking: false, localBackup: true });
-      setDraft(saved);
-      setList((l) => ({ active: saved.id, profiles: [...(l?.profiles ?? []), saved] }));
-    } finally {
-      setBusy(false);
-    }
+    await flush(true);
+    const base = await getApi();
+    if (!base) return;
+    const first = PROVIDERS[0];
+    await setApi({ ...base, ...SAMPLER_DEFAULTS, id: "", name: "", provider: first.id, baseUrl: first.url, key: "", model: "", thinking: "off", narration: true, tracking: false, localBackup: true });
   };
 
-  const remove = async () => {
-    if (!draft) return;
-    setBusy(true);
-    try {
+  const turnTo = (where: Where) => {
+    if ((where === "online") === online) return;
+    void change(async () => {
+      if (where === "local") {
+        await flush(false);
+        await pickProfile(null);
+      } else if (draft) await pickProfile(draft.id);
+      else await create();
+    });
+  };
+
+  /** Another profile: in use at once on Online, only remembered as the next one on Local. */
+  const choose = (id: string) =>
+    void change(async () => {
+      await flush(online);
+      if (online) await pickProfile(id);
+      else {
+        const p = list.profiles.find((x) => x.id === id);
+        if (p) await setApi({ ...p, narration: false });
+      }
+    });
+
+  const remove = () =>
+    void change(async () => {
+      if (!draft) return;
       dirty.current = false;
-      setList(await deleteProfile(draft.id));
-      setDraft(null);
-    } finally {
-      setBusy(false);
-    }
-  };
+      await deleteProfile(draft.id);
+    });
 
-  const options = [{ id: NONE, label: "None (Local Model)" }, ...list.profiles.map((p) => ({ id: p.id, label: p.name || "Unnamed" }))];
+  const picker = draft && (
+    <Select
+      className="w-full max-w-md"
+      label="Profile"
+      value={draft.id}
+      options={list.profiles.map((p) => ({ id: p.id, label: (p.id === draft.id ? draft.name : p.name) || "Unnamed" }))}
+      color={color}
+      onChange={(id) => id !== draft.id && choose(id)}
+    />
+  );
 
   return (
     <>
       <Row label="Storyteller">
-        <Select className="w-full max-w-md" label="Storyteller" value={draft ? draft.id : NONE} options={options} color={color} onChange={(id) => void choose(id)} />
-        <BubblyPlus color={color} size={34} aria-label="New Profile" disabled={busy} onClick={() => void create()} />
+        <Segmented<Where>
+          value={online ? "online" : "local"}
+          onChange={turnTo}
+          options={[
+            { id: "local", label: "Local", color },
+            { id: "online", label: "Online", color },
+          ]}
+        />
       </Row>
-      {draft && <Profile draft={draft} set={set} status={status} color={color} busy={busy} onDelete={() => void remove()} />}
+      {!online && (
+        <>
+          <Note>
+            Your local model tells the story, and nothing is sent to an online provider.
+            {draft && " Your key stays saved on this PC, so Online connects it again in one click."}
+          </Note>
+          {small && <Note>Your local model, Gemma 4 (E4B), is made for keeping track, so the stories it tells are simpler.</Note>}
+          {draft && (
+            <Row label="Saved Profile">
+              {picker}
+              <ConfirmButton label="Delete Profile" confirmLabel="Delete This Profile?" disabled={busy} onConfirm={remove}>
+                <Trash2 />
+              </ConfirmButton>
+            </Row>
+          )}
+        </>
+      )}
+      {online && draft && (
+        <>
+          <Row label="Profile">
+            {picker}
+            <BubblyPlus color={color} size={34} aria-label="New Profile" disabled={busy} onClick={() => void change(create)} />
+          </Row>
+          <Profile draft={draft} set={set} status={status} color={color} busy={busy} onDelete={remove} />
+        </>
+      )}
     </>
   );
 }

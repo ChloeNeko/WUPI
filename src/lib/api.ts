@@ -158,7 +158,10 @@ export async function getProfiles(): Promise<ApiProfiles | null> {
   return invoke<ApiProfiles>("ai_api_profiles").catch(() => null);
 }
 
-/** Puts a profile in use, or none (null). */
+/** The storyteller was switched from outside Settings > Online, which reads it again. */
+export const STORYTELLER_CHANGED = "wupi:storyteller-changed";
+
+/** Puts a profile in use, or none (null): the local model tells the story. */
 export async function pickProfile(id: string | null): Promise<ApiProfiles> {
   return invoke<ApiProfiles>("ai_api_profile_use", { id });
 }

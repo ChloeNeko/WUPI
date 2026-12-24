@@ -840,3 +840,80 @@ async fn lab_blank_player_live() {
     assert!(out[1].contains("rapier") && !out[1].contains("destitute"), "{}", out[1]);
     assert!(!out[0].contains("destitute"), "{}", out[0]);
 }
+
+/// Narration switched to the local model (Settings > Online) while the online storyteller keeps
+/// failing: the local model takes the call at once, nobody is asked, and a connection check still
+/// under way doesn't light the status again. Alone, since the API settings are the whole
+/// process's: cargo test switching_to_local -- --ignored
+#[test]
+#[ignore = "changes the API settings every other test shares"]
+fn switching_to_local_mid_turn_hands_it_over_without_a_question() {
+    // An online provider that takes a moment, then is always out of order.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = hits.clone();
+    std::thread::spawn(move || {
+        for mut c in l.incoming().flatten() {
+            let counted = counted.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 65536];
+                let _ = c.read(&mut buf);
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = c.write_all(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 4\r\n\r\nbusy");
+            });
+        }
+    });
+    let hits = || hits.load(std::sync::atomic::Ordering::SeqCst);
+    let fake = Fake::new(|_| Some("The harbor bell rings.".into()));
+    let (ai, dir) = start("switch", &fake);
+    let profile = json!({ "id": "p1", "name": "Mine", "provider": "custom", "baseUrl": url, "key": "k", "model": "m", "narration": false });
+    fs::create_dir_all(dir.join("Settings")).unwrap();
+    fs::write(
+        dir.join("Settings").join("api.json"),
+        json!({ "config": profile, "profiles": [profile], "caps": { "target": format!("{url}|m"), "params": [], "thinking": [], "json": "none", "maxKey": "max_tokens" } }).to_string(),
+    )
+    .unwrap();
+    api::init(&dir);
+    assert_eq!((api::narrating(), api::active_profile()), (false, None), "it opens on the local model, its profile kept");
+    let body = json!({ "prompt": compose::turn("user", "What do I hear?"), "id_slot": SLOT_NARRATOR, "n_predict": 50 });
+
+    // On Local, nothing at all goes to the provider.
+    tauri::async_runtime::block_on(async {
+        assert_eq!(llama::complete(&ai.http, &ai.engine.narrator, body.clone()).await.unwrap(), "The harbor bell rings.");
+        assert_eq!(hits(), 0);
+
+        for streamed in [false, true] {
+            api::use_profile(Some("p1")).unwrap();
+            assert!(api::narrating(), "back online at once, with what the model takes already known");
+            let before = (hits(), fake.slot(SLOT_NARRATOR).len());
+            let (http, server, asked) = (ai.http.clone(), ai.clone(), body.clone());
+            let turn = tauri::async_runtime::spawn(async move {
+                if !streamed {
+                    return llama::complete(&http, &server.engine.narrator, asked).await;
+                }
+                let (_keep, mut cancel) = tokio::sync::oneshot::channel();
+                let mut told = String::new();
+                llama::stream(&http, &server.engine.narrator, asked, &mut cancel, |t| {
+                    told.push_str(t);
+                    true
+                })
+                .await
+                .map(|_| told)
+            });
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert!(hits() > before.0, "it was asking the provider");
+            api::use_profile(None).unwrap();
+            let r = tokio::time::timeout(Duration::from_secs(5), turn).await.expect("it didn't stop asking the provider").unwrap();
+            assert!(r.is_ok(), "{r:?}");
+            assert_eq!(fake.slot(SLOT_NARRATOR).len(), before.1 + 1, "the local model wrote it");
+            assert!(api::last_notice().is_none(), "the player was asked what they had just answered");
+            let after = hits();
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert_eq!((hits(), api::status().state.as_str()), (after, "off"), "nothing more goes to the provider");
+            assert_eq!((api::active_profile(), api::profiles().len()), (None, 1), "the profile stays for later");
+        }
+    });
+    let _ = fs::remove_dir_all(dir);
+}

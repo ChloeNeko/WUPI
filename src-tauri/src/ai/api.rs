@@ -411,12 +411,20 @@ pub fn status() -> ApiStatus {
 }
 
 fn set_status(state: &str, error: Option<String>) {
+    // A call that was still out when the player switched to the local model ends after it: how it
+    // went says nothing about now.
+    if state != "off" && switched_off() {
+        return;
+    }
     if let Some(a) = api() && let Ok(mut s) = a.status.lock() {
         *s = (state.into(), error);
     }
 }
 
 fn bench(why: &str) {
+    if switched_off() {
+        return;
+    }
     if let Some(a) = api() && let Ok(mut b) = a.benched.lock() {
         *b = Some(Instant::now() + BENCH);
     }
@@ -440,6 +448,12 @@ pub fn recheck_in_settings(fresh: bool) {
     check(fresh, false);
 }
 
+/// Whether a check started for `was` is still about the connection in use: the same address,
+/// model and key, and still switched on (Online Only counts as on).
+fn same_connection(was: &ApiConfig, now: &ApiConfig) -> bool {
+    now.target() == was.target() && now.key == was.key && (now.narration || now.tracking || online_only())
+}
+
 fn check(fresh: bool, tell: bool) {
     let c = config();
     if !c.ready() || !(c.narration || c.tracking || online_only()) {
@@ -457,8 +471,7 @@ fn check(fresh: bool, tell: bool) {
                 tokio::time::sleep(backoff(n)).await;
             }
             let now = config();
-            // The same test as the one above that started it, so Online Only isn't left "checking".
-            if now.target() != c.target() || now.key != c.key || !(now.narration || now.tracking || online_only()) {
+            if !same_connection(&c, &now) {
                 return;
             }
             r = match &known {
@@ -469,6 +482,11 @@ fn check(fresh: bool, tell: bool) {
                 Err(e) if retryable(e) && n < TRIES => crate::logs::line(&format!("[api] connecting, try {n} of {TRIES} failed: {e}")),
                 _ => break,
             }
+        }
+        // Switched off or changed while the last try was under way: its answer is about a
+        // connection that isn't in use, so it mustn't light the status or pop up a notice.
+        if !same_connection(&c, &config()) {
+            return;
         }
         match r {
             Ok(k) => {
@@ -591,6 +609,12 @@ pub fn plain(e: &str) -> String {
 pub fn wanted(body: &Value) -> bool {
     let c = config();
     c.ready() && c.narration && !online_only() && body["id_slot"].as_u64() == Some(0) && body["n_predict"].as_i64() != Some(0)
+}
+
+/// Whether the player switched narration to the local model (Settings > Online) since a call set
+/// out for the API: it stops asking there, and the local model takes it without a question.
+pub fn switched_off() -> bool {
+    !config().narration && !online_only()
 }
 
 /// Why `route` passed a call over: the last connection error, or that it isn't connected yet.
@@ -1244,6 +1268,16 @@ mod tests {
         assert!(all(2, 700) && all(1, 400) && all(9, 900) && !all(0, 0));
         assert_eq!(strip_fences("```json\n{\"a\":1}\n```"), "{\"a\":1}");
         assert!(schema_refused("400 Bad Request: response_format json_schema is not supported"));
+    }
+
+    #[test]
+    fn a_check_ends_when_its_connection_is_switched_off_or_changed() {
+        let c = ApiConfig { base_url: "https://x/".into(), key: "k".into(), model: "m".into(), narration: true, ..Default::default() };
+        // A setting, or a slash, is still the same connection.
+        assert!(same_connection(&c, &ApiConfig { base_url: "https://x".into(), temperature: 0.4, ..c.clone() }));
+        for now in [ApiConfig { narration: false, ..c.clone() }, ApiConfig { key: "other".into(), ..c.clone() }, ApiConfig { model: "n".into(), ..c.clone() }] {
+            assert!(!same_connection(&c, &now));
+        }
     }
 
     #[test]

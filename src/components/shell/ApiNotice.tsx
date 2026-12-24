@@ -1,7 +1,7 @@
 import { Cpu, CloudOff, Settings } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/common/Button";
-import { pickProfile, watchApiNotices, type ApiNotice as Notice } from "@/lib/api";
+import { STORYTELLER_CHANGED, pickProfile, watchApiNotices, type ApiNotice as Notice } from "@/lib/api";
 
 /** The same problem, once answered, stays quiet this long: every turn while it lasts would ask. */
 const QUIET_MS = 10 * 60 * 1000;
@@ -43,6 +43,7 @@ export function ApiNotice({ onSettings }: { onSettings: () => void }) {
     setBusy(true);
     try {
       await pickProfile(null).catch(() => {});
+      window.dispatchEvent(new Event(STORYTELLER_CHANGED));
       // A turn that wasn't written goes again, now on the local model.
       if (notice.kind === "turn" && !notice.local) window.dispatchEvent(new Event(RETRY_TURN));
     } finally {
