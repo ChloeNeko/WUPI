@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ExternalLink, LoaderCircle, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
+import { ExternalLink, LoaderCircle, Plug, RefreshCw, RotateCcw, Trash2, Unplug } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BubblyPlus } from "@/components/common/BubblyPlus";
 import { Button } from "@/components/common/Button";
@@ -7,7 +7,7 @@ import { Input } from "@/components/common/Field";
 import { ModelSelect } from "@/components/common/ModelSelect";
 import { Segmented } from "@/components/common/Segmented";
 import { Select } from "@/components/common/Select";
-import { KEY_PAGES } from "@/components/onboarding/Setup";
+import { KEY_PAGES, apiReady } from "@/components/onboarding/Setup";
 import { ConfirmButton, Light, Note, Reveal, Row, SliderRow } from "@/components/settings/parts";
 import {
   PROVIDERS,
@@ -28,33 +28,28 @@ import {
   type ApiStatus,
   type Provider,
 } from "@/lib/api";
-import { isGemma, setupStatus } from "@/lib/setup";
 
 const API_STATE: Record<ApiStatus["state"], { label: string; color: string }> = {
-  off: { label: "Using Local Model", color: "var(--muted-foreground)" },
+  off: { label: "Disconnected", color: "var(--muted-foreground)" },
   checking: { label: "Connecting", color: "var(--pastel-butter)" },
   connected: { label: "Connected", color: "var(--pastel-mint)" },
   failed: { label: "Not Connected", color: "var(--destructive)" },
 };
 
-type Where = "local" | "online";
-
 /**
- * Who tells the story. The local model always keeps track of everything and holds the memory; an
- * online model can take over the story. The switch at the top goes between them at any time: on
- * Local nothing is sent to a provider, and the profiles (each a named connection, key and all)
- * stay for later, so Online picks up on the one last used. If the online storyteller can't answer
- * after its tries, the turn isn't written and a popup asks whether the local model takes over
- * (ApiNotice). Edits save as you go and reconnect after a change.
+ * The online storyteller. The local model always keeps track of everything and holds the memory;
+ * an online model can take over the story. Disconnect hands the story to the local model at any
+ * time: nothing is sent to a provider, and the profiles (each a named connection, key and all)
+ * stay for later, so Connect picks up on the one last used. If the online storyteller can't
+ * answer after its tries, the turn isn't written and a popup asks whether the local model takes
+ * over (ApiNotice). Edits save as you go and reconnect after a change.
  */
 export function OnlineSection({ color }: { color: string }) {
   const [list, setList] = useState<ApiProfiles | null>(null);
-  /** The profile on screen: the one in use, or on Local the one Online would go back to. */
+  /** The profile on screen: the one in use, or while disconnected the one Connect goes back to. */
   const [draft, setDraft] = useState<ApiConfig | null>(null);
   const [status, setStatus] = useState<ApiStatus | null>(null);
   const [busy, setBusy] = useState(false);
-  /** The local model is Gemma 4 (E4B), made for keeping track. */
-  const [small, setSmall] = useState(false);
   const dirty = useRef(false);
   const latest = useRef(draft);
   latest.current = draft;
@@ -75,7 +70,6 @@ export function OnlineSection({ color }: { color: string }) {
 
   useEffect(() => {
     void load();
-    void setupStatus().then((s) => setSmall(!!s && isGemma(s)));
     let live = true;
     const poll = () => void apiStatus().then((s) => live && setStatus(s));
     poll();
@@ -143,18 +137,15 @@ export function OnlineSection({ color }: { color: string }) {
     await setApi({ ...base, ...SAMPLER_DEFAULTS, id: "", name: "", provider: first.id, baseUrl: first.url, key: "", model: "", thinking: "off", narration: true, tracking: false, localBackup: true });
   };
 
-  const turnTo = (where: Where) => {
-    if ((where === "online") === online) return;
-    void change(async () => {
-      if (where === "local") {
-        await flush(false);
-        await pickProfile(null);
-      } else if (draft) await pickProfile(draft.id);
-      else await create();
-    });
-  };
+  const connect = () => void change(async () => draft && (await pickProfile(draft.id)));
 
-  /** Another profile: in use at once on Online, only remembered as the next one on Local. */
+  const disconnect = () =>
+    void change(async () => {
+      await flush(false);
+      await pickProfile(null);
+    });
+
+  /** Another profile: in use at once, or while disconnected only remembered for Connect. */
   const choose = (id: string) =>
     void change(async () => {
       await flush(online);
@@ -185,48 +176,32 @@ export function OnlineSection({ color }: { color: string }) {
 
   return (
     <>
-      <Row label="Storyteller">
-        <Segmented<Where>
-          value={online ? "online" : "local"}
-          onChange={turnTo}
-          options={[
-            { id: "local", label: "Local", color },
-            { id: "online", label: "Online", color },
-          ]}
-        />
+      <Row label="Profile">
+        {picker}
+        {/* In use, the profile's own rows below have it. */}
+        {draft && !online && (
+          <ConfirmButton label="Delete Profile" confirmLabel="Delete This Profile?" disabled={busy} onConfirm={remove}>
+            <Trash2 />
+          </ConfirmButton>
+        )}
+        <BubblyPlus color={color} size={34} aria-label="New Profile" disabled={busy} onClick={() => void change(create)} />
       </Row>
-      {!online && (
-        <>
-          <Note>
-            Your local model tells the story, and nothing is sent to an online provider.
-            {draft && " Your key stays saved on this PC, so Online connects it again in one click."}
-          </Note>
-          {small && <Note>Your local model, Gemma 4 (E4B), is made for keeping track, so the stories it tells are simpler.</Note>}
-          {draft && (
-            <Row label="Saved Profile">
-              {picker}
-              <ConfirmButton label="Delete Profile" confirmLabel="Delete This Profile?" disabled={busy} onConfirm={remove}>
-                <Trash2 />
-              </ConfirmButton>
-            </Row>
-          )}
-        </>
+      {draft && !online && (
+        <Row label="Status">
+          <Light color={API_STATE.off.color} label={API_STATE.off.label} />
+          <Button variant="glass" disabled={busy} onClick={connect}>
+            <Plug />
+            Connect
+          </Button>
+        </Row>
       )}
-      {online && draft && (
-        <>
-          <Row label="Profile">
-            {picker}
-            <BubblyPlus color={color} size={34} aria-label="New Profile" disabled={busy} onClick={() => void change(create)} />
-          </Row>
-          <Profile draft={draft} set={set} status={status} color={color} busy={busy} onDelete={remove} />
-        </>
-      )}
+      {draft && online && <Profile draft={draft} set={set} status={status} color={color} busy={busy} onDisconnect={disconnect} onDelete={remove} />}
     </>
   );
 }
 
 /** The profile in use: its name, provider, address, key and model, and what the model takes. */
-function Profile({ draft, set, status, color, busy, onDelete }: { draft: ApiConfig; set: (p: Partial<ApiConfig>) => void; status: ApiStatus | null; color: string; busy: boolean; onDelete: () => void }) {
+function Profile({ draft, set, status, color, busy, onDisconnect, onDelete }: { draft: ApiConfig; set: (p: Partial<ApiConfig>) => void; status: ApiStatus | null; color: string; busy: boolean; onDisconnect: () => void; onDelete: () => void }) {
   const s = API_STATE[status?.state ?? "off"];
   const custom = draft.provider === "custom";
   const keyPage = KEY_PAGES[draft.provider];
@@ -241,9 +216,18 @@ function Profile({ draft, set, status, color, busy, onDelete }: { draft: ApiConf
     <>
       <Row label="Status">
         <Light color={s.color} label={s.label} pulse={status?.state === "checking"} />
-        <Button variant="glass" size="icon" aria-label="Reconnect" disabled={status?.state === "checking"} onClick={checkApi}>
-          {status?.state === "checking" ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
-        </Button>
+        {/* Nothing to connect or disconnect until the key and model are in. */}
+        {apiReady(draft) && (
+          <>
+            <Button variant="glass" size="icon" aria-label="Reconnect" disabled={status?.state === "checking"} onClick={checkApi}>
+              {status?.state === "checking" ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
+            </Button>
+            <Button variant="glass" disabled={busy} onClick={onDisconnect}>
+              <Unplug />
+              Disconnect
+            </Button>
+          </>
+        )}
       </Row>
       {status?.state === "failed" && status.error && <Note error>{status.error}</Note>}
       <Row label="Profile Name">
@@ -285,7 +269,6 @@ function Profile({ draft, set, status, color, busy, onDelete }: { draft: ApiConf
       <Row label="Model">
         <ModelSelect value={draft.model} onChange={(model) => set({ model })} baseUrl={draft.baseUrl} apiKey={draft.key} provider={draft.provider} color={color} />
       </Row>
-      <Note>If the online storyteller can't answer, you're asked whether your local model takes over.</Note>
       {(choices.length > 1 || samplers.length > 0) && (
         <Reveal label="Advanced">
           {choices.length > 1 && (
