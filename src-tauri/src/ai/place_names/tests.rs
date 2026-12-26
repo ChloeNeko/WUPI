@@ -129,7 +129,7 @@ async fn lab_place_names_live() {
     }))
     .unwrap();
     let slot = SLOT_BUILDER;
-    let budget = build::roll_budget(&mut Referee::seeded(2), "building", 0).hurried();
+    let budget = build::roll_budget(&mut Referee::seeded(2), "building", 0, 2).hurried();
     let p = compose::cartographer_build_prompt(&s, "<place>West Hall cafe</place>", &budget, "");
     let prompt = compose::cartographer_next(&p, r#"{"place":{"light":"bright","summary":"A harbor cafe serving coffee."},"exits":[]}"#, "<people/>");
     let mut cast = scene().people;

@@ -886,6 +886,29 @@ pub fn as_sent(body: &Value, stream: bool) -> Value {
     r
 }
 
+/// Claude on OpenRouter keeps the start of a request it's asked to, and reads it back at a tenth of
+/// the price; other models there do so by themselves. A story's start is the same from turn to turn
+/// but for the player's newest message, which loses its private notes once it's answered, so what's
+/// kept ends with the reply before it (OpenRouter's own automatic way would keep that message too,
+/// and never match). Kept for an hour: it costs a little more to store than five minutes, and far
+/// less than sending the story again because the player took their time. A request with no story in it (one
+/// line of someone's) isn't asked for twice, so it isn't kept.
+fn keep_start(r: &mut Value) {
+    let Some(msgs) = r["messages"].as_array_mut() else { return };
+    let Some(newest) = msgs.iter().rposition(|m| m["role"] == "user") else { return };
+    if newest == 0 || msgs[newest - 1]["role"] != "assistant" {
+        return;
+    }
+    let first = (msgs[0]["role"] == "system").then_some(0);
+    for i in first.into_iter().chain([newest - 1]) {
+        let text = msgs[i]["content"].take();
+        msgs[i]["content"] = json!([{ "type": "text", "text": text, "cache_control": { "type": "ephemeral", "ttl": "1h" } }]);
+    }
+    // The same provider each turn: another one doesn't have it.
+    let story = super::story::hash(&msgs[0].to_string());
+    r["session_id"] = json!(format!("wupi-{story:016x}"));
+}
+
 /// The chat request for a local request body, with only what the model takes.
 fn request(c: &ApiConfig, k: &Caps, body: &Value, stream: bool) -> Value {
     let narration = body["id_slot"].as_u64() == Some(0);
@@ -948,6 +971,9 @@ fn request(c: &ApiConfig, k: &Caps, body: &Value, stream: bool) -> Value {
         let mut reasoning = r.get("reasoning").cloned().unwrap_or_else(|| json!({}));
         reasoning["exclude"] = json!(true);
         r["reasoning"] = reasoning;
+    }
+    if narration && c.provider == "openrouter" && c.model.trim().trim_start_matches('~').starts_with("anthropic/") {
+        keep_start(&mut r);
     }
     r
 }
@@ -1153,13 +1179,13 @@ pub async fn complete(c: &ApiConfig, body: &Value) -> Result<Value, String> {
 }
 
 /// Streams an answer, calling `piece` with each chunk (false stops it). Returns what was
-/// written so far with an error, so the caller can carry on locally from there.
-pub async fn stream(c: &ApiConfig, body: &Value, cancel: &mut oneshot::Receiver<()>, mut piece: impl FnMut(&str) -> bool) -> Result<StreamEnd, (String, String)> {
+/// written so far with an error, so the caller can carry on locally from there. `limited` is set
+/// when the answer was cut off rather than finished.
+pub async fn stream(c: &ApiConfig, body: &Value, cancel: &mut oneshot::Receiver<()>, limited: &mut bool, piece: impl FnMut(&str) -> bool) -> Result<StreamEnd, (String, String)> {
     let Some(a) = api() else { return Err((String::new(), "not loaded".into())) };
     let Some(k) = caps() else { return Err((String::new(), "the API isn't connected".into())) };
     let started = Instant::now();
     let req = request(c, &k, body, true);
-    let mut written = String::new();
     let fail = |written: &str, e: String| {
         bench(&e);
         Err((written.to_string(), e))
@@ -1177,23 +1203,46 @@ pub async fn stream(c: &ApiConfig, body: &Value, cancel: &mut oneshot::Receiver<
         let text = r.text().await.unwrap_or_default();
         return fail("", format!("{status}: {}", text.chars().take(400).collect::<String>()));
     }
-    let mut bytes = r.bytes_stream();
+    let (written, usage) = match read(r.bytes_stream(), cancel, limited, piece).await {
+        Ok(Some(all)) => all,
+        Ok(None) => return Ok(StreamEnd { timings: None }),
+        Err((written, e)) => return fail(&written, e),
+    };
+    if written.trim().is_empty() {
+        return fail("", "the API's answer was empty".into());
+    }
+    set_status("connected", None);
+    Ok(StreamEnd { timings: Some(timings(usage.as_ref(), written.len(), started.elapsed().as_millis())) })
+}
+
+/// Reads a streamed answer to its end: all it wrote and its token counts, or None when the
+/// player or `piece` stopped it.
+async fn read<B: AsRef<[u8]>, E: std::fmt::Display>(
+    mut bytes: impl futures_util::Stream<Item = Result<B, E>> + Unpin,
+    cancel: &mut oneshot::Receiver<()>,
+    limited: &mut bool,
+    mut piece: impl FnMut(&str) -> bool,
+) -> Result<Option<(String, Option<Value>)>, (String, String)> {
+    let mut written = String::new();
     let mut buf: Vec<u8> = Vec::new();
     let mut usage: Option<Value> = None;
+    // Why it ended. A connection that closes without saying so broke off partway.
+    let mut done = false;
+    let mut cut = false;
     let mut wait = FIRST;
     loop {
         let chunk = tokio::select! {
             c = tokio::time::timeout(wait, bytes.next()) => match c {
-                Err(_) => return fail(&written, "the API stopped responding".into()),
+                Err(_) => return Err((written, "the API stopped responding".into())),
                 Ok(c) => c,
             },
-            _ = &mut *cancel => return Ok(StreamEnd { timings: None }),
+            _ = &mut *cancel => return Ok(None),
         };
         let Some(chunk) = chunk else { break };
         wait = QUIET;
         match chunk {
-            Ok(b) => buf.extend_from_slice(&b),
-            Err(e) => return fail(&written, e.to_string()),
+            Ok(b) => buf.extend_from_slice(b.as_ref()),
+            Err(e) => return Err((written, e.to_string())),
         }
         while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = buf.drain(..=nl).collect();
@@ -1201,11 +1250,16 @@ pub async fn stream(c: &ApiConfig, body: &Value, cancel: &mut oneshot::Receiver<
             let Some(data) = line.trim().strip_prefix("data:") else { continue };
             let data = data.trim();
             if data == "[DONE]" {
+                done = true;
                 continue;
             }
             let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
             if let Some(e) = v.get("error") {
-                return fail(&written, format!("the API: {e}"));
+                return Err((written, format!("the API: {e}")));
+            }
+            if let Some(why) = v.pointer("/choices/0/finish_reason").and_then(Value::as_str) {
+                done = true;
+                cut = why == "length";
             }
             if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
                 usage = Some(u.clone());
@@ -1213,16 +1267,13 @@ pub async fn stream(c: &ApiConfig, body: &Value, cancel: &mut oneshot::Receiver<
             if let Some(t) = v.pointer("/choices/0/delta/content").and_then(Value::as_str).filter(|t| !t.is_empty()) {
                 written.push_str(t);
                 if !piece(t) {
-                    return Ok(StreamEnd { timings: None });
+                    return Ok(None);
                 }
             }
         }
     }
-    if written.trim().is_empty() {
-        return fail("", "the API's answer was empty".into());
-    }
-    set_status("connected", None);
-    Ok(StreamEnd { timings: Some(timings(usage.as_ref(), written.len(), started.elapsed().as_millis())) })
+    *limited = cut || !done;
+    Ok(Some((written, usage)))
 }
 
 #[cfg(test)]
@@ -1241,6 +1292,31 @@ mod tests {
         let all = serde_json::to_string(&m).unwrap();
         for marker in ["<|turn>", "<turn|>", "<|channel>", "<channel|>", "<bos>", "thought"] {
             assert!(!all.contains(marker), "{marker} reached the API");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_cut_off_online_keeps_only_its_whole_sentences() {
+        let text = |t: &str| format!("data: {}\n\n", json!({ "choices": [{ "delta": { "content": t } }] }));
+        let end = |why: &str| format!("data: {}\n\n", json!({ "choices": [{ "delta": {}, "finish_reason": why }] }));
+        let last = "data: [DONE]\n\n".to_string();
+        for (ending, cut) in [(vec![end("stop"), last.clone()], false), (vec![last.clone()], false), (vec![end("length"), last], true), (vec![], true)] {
+            let mut sent = vec![text("The bell ri"), text("ngs twice. Then the do")];
+            sent.extend(ending);
+            let (_keep, mut cancel) = oneshot::channel();
+            let (mut limited, mut shown, mut sentences) = (false, String::new(), super::super::prose::Sentences::default());
+            let bytes = futures_util::stream::iter(sent.into_iter().map(Ok::<_, String>));
+            let (written, _) = read(bytes, &mut cancel, &mut limited, |t| {
+                shown += &sentences.push(t);
+                true
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            shown += &sentences.finish(limited);
+            assert_eq!(written, "The bell rings twice. Then the do");
+            assert_eq!(limited, cut);
+            assert_eq!(shown, if cut { "The bell rings twice." } else { &written });
         }
     }
 
@@ -1299,6 +1375,31 @@ mod tests {
         // Tracking keeps its own temperature and none of narration's sampler.
         let track = request(&c, &some, &json!({ "id_slot": 2, "n_predict": 700, "temperature": 0.1, "prompt": turn("user", "x") }), false);
         assert_eq!((track["temperature"].clone(), track.get("top_k").is_none()), (json!(0.1), true));
+    }
+
+    #[test]
+    fn claude_on_openrouter_keeps_the_story_up_to_the_newest_message() {
+        let c = |provider: &str, model: &str| ApiConfig { provider: provider.into(), base_url: "https://x".into(), key: "k".into(), model: model.into(), ..Default::default() };
+        let k = Caps { json: "none".into(), max_key: "max_tokens".into(), ..Default::default() };
+        let model = |t: &str| format!("{MODEL_OPEN}{t}<turn|>\n");
+        let so_far = format!("{BOS}{}{}{}", turn("system", "Be a narrator."), turn("user", "<story_start/>"), model("The door creaks."));
+        let ask = |c: &ApiConfig, prompt: String| request(c, &k, &json!({ "id_slot": 0, "n_predict": 500, "prompt": prompt }), true);
+        let claude = c("openrouter", "anthropic/claude-sonnet-5.6");
+        let one = ask(&claude, format!("{so_far}{}{MODEL_OPEN}", turn("user", "I enter. <views>secret</views>")));
+        let two = ask(&claude, format!("{so_far}{}{}{}{MODEL_OPEN}", turn("user", "I enter."), model("It is dark."), turn("user", "I wait.")));
+        let marked = |r: &Value| -> Vec<usize> { r["messages"].as_array().unwrap().iter().enumerate().filter(|(_, m)| m["content"].is_array()).map(|(i, _)| i).collect() };
+        assert_eq!((marked(&one), marked(&two)), (vec![0, 2], vec![0, 4]));
+        assert_eq!(one["messages"][2]["content"], json!([{ "type": "text", "text": "The door creaks.", "cache_control": { "type": "ephemeral", "ttl": "1h" } }]));
+        // What the first turn had kept is where the second begins.
+        let words = |m: &Value| m["content"].as_str().map(str::to_string).unwrap_or_else(|| m["content"][0]["text"].as_str().unwrap().to_string());
+        for i in 0..3 {
+            assert_eq!(words(&one["messages"][i]), words(&two["messages"][i]));
+        }
+        assert!(one["session_id"].as_str().unwrap().len() == 21 && one["session_id"] == two["session_id"]);
+        // Someone's single line, another model, or another provider: sent as it always was.
+        for r in [ask(&claude, format!("{BOS}{}{}{MODEL_OPEN}", turn("system", "One line."), turn("user", "Hello?"))), ask(&c("openrouter", "openai/gpt-5"), so_far.clone() + &turn("user", "I enter.")), ask(&c("claude", "claude-sonnet-5-6"), so_far.clone() + &turn("user", "I enter."))] {
+            assert!(marked(&r).is_empty() && r.get("session_id").is_none());
+        }
     }
 
     #[test]

@@ -1066,6 +1066,14 @@ html.reduce-motion *::after {
   transition: opacity 280ms var(--ease-out), filter 280ms var(--ease-out);
 }
 .chat-msg.is-settled { animation: none; }
+/* The message a search opened the story on. */
+.chat-msg.is-found { border-radius: 20px; animation: chat-found 2.6s var(--ease-out); }
+@keyframes chat-found {
+  0%, 55% {
+    background: color-mix(in oklch, var(--c) 12%, transparent);
+    box-shadow: 0 0 0 12px color-mix(in oklch, var(--c) 12%, transparent);
+  }
+}
 .chat-msg.is-doomed {
   opacity: 0.32;
   filter: saturate(0.35);
@@ -1077,6 +1085,18 @@ html.reduce-motion *::after {
 .chat-text p:last-child { margin-bottom: 0; }
 .chat-speech { color: var(--speech, color-mix(in oklch, var(--c) 75%, white)); }
 .chat-speech-p { color: color-mix(in oklch, var(--primary) 55%, white); }
+/* A name the player character knows: a click says what they know (People.tsx). */
+.has-names [data-who] {
+  --glow: color-mix(in oklch, currentcolor 11%, transparent);
+  cursor: pointer;
+  border-radius: 8px;
+  background: var(--glow);
+  box-shadow: 0 0 7px 2px var(--glow);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  transition: background 160ms var(--ease-out);
+}
+.has-names [data-who]:hover { --glow: color-mix(in oklch, currentcolor 22%, transparent); }
 .chat-act { color: var(--asterisk, oklch(0.74 0.02 290)); }
 .chat-selectable,
 .chat-selectable * {
@@ -1434,8 +1454,8 @@ html.reduce-motion *::after {
   40% { transform: translateY(-5px); opacity: 1; }
 }
 
-/* Message box with the choices drawer folded into its top, and the nudge button to its right.
-   The empty first column matches the nudge's, so the box stays centered. */
+/* Message box with the choices drawer folded into its top, the tools to its left and
+   the story's people to its right. The side columns match, so the box stays centered. */
 .chat-dock {
   position: relative;
   z-index: 2;
@@ -1721,30 +1741,43 @@ html.reduce-motion *::after {
 .chat-send:active:not(:disabled) { transform: scale(0.9); }
 .chat-send:disabled { opacity: 0.25; cursor: default; }
 
-/* Who answers (components/chat/CastRow): the story's people as small portraits left of the
-   message box, mirroring the nudge on its right. A folded stack until the cursor comes, then
-   fanned out with each name above, the way the hub's icons show theirs. Picked ones wear the
-   accent and their place in the order. */
+/* Who answers (components/chat/CastRow): the story's people as small portraits right of the
+   message box, across from the tools on its left. A stack folded behind the first until the
+   cursor comes, then they rise into a column, each with its name beside it. Picked ones wear the
+   accent and their place in the order, and stay out when the rest fold away. */
 .chat-cast {
-  justify-self: end;
+  position: relative;
+  justify-self: start;
+  width: 40px;
+  height: 40px;
+  margin: 0 0 14px 12px;
+}
+/* Rises over the story from the first face, so the message box keeps its height. */
+.chat-cast-stack {
+  /* As far apart as the window's height allows, for however many are here (--n). */
+  --fan: clamp(-14px, calc((100vh - 170px - 40px * var(--n)) / max(var(--n) - 1, 1)), 8px);
+
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  isolation: isolate;
   display: flex;
-  align-items: flex-end;
-  margin: 0 12px 13px 0;
+  flex-direction: column-reverse;
 }
 .chat-cast-face {
   position: relative;
+  z-index: calc(var(--n) - var(--i)); /* the first in front */
   flex: none;
   width: 40px;
   height: 40px;
-  margin-left: -14px;
+  margin-bottom: calc(clamp(0px, (4 - var(--i)) * 6px, 6px) - 40px); /* folded, three show behind the first */
   outline: none;
   border-radius: 14px;
-  transition: margin-left 420ms var(--ease-spring), transform 360ms var(--ease-spring), opacity 220ms var(--ease-out), filter 220ms var(--ease-out);
+  transition: margin-bottom 420ms var(--ease-spring), transform 360ms var(--ease-spring), opacity 220ms var(--ease-out), filter 220ms var(--ease-out);
 }
-.chat-cast-face:first-child { margin-left: 0; }
-.chat-cast:hover .chat-cast-face:not(:first-child),
-.chat-cast:focus-within .chat-cast-face:not(:first-child),
-.chat-cast.is-picking .chat-cast-face:not(:first-child) { margin-left: 8px; }
+.chat-cast-face.is-picked,
+.chat-cast-stack:is(:hover, :focus-within) .chat-cast-face { margin-bottom: var(--fan); }
+.chat-cast-stack .chat-cast-face:first-child { margin-bottom: 0; }
 .chat-cast-pic {
   width: 100%;
   height: 100%;
@@ -1766,8 +1799,8 @@ html.reduce-motion *::after {
   object-fit: cover;
   object-position: 50% 20%;
 }
-/* The World or Scenario itself, first in the row: its kind icon glowing in its own color on a
-   dark tile, set a little apart from the people once the row fans out. */
+/* The World or Scenario itself, first in the stack: its kind icon glowing in its own color on a
+   dark tile, set a little apart from the people once they rise. */
 .chat-cast-face.is-narrator .chat-cast-pic,
 .chat-cue-pic.is-narrator {
   color: var(--c);
@@ -1777,11 +1810,9 @@ html.reduce-motion *::after {
   box-shadow: 0 0 0 2px oklch(0.17 0.015 295), inset 0 0 0 1px color-mix(in oklch, var(--c) 45%, transparent), 0 12px 26px -14px oklch(0 0 0 / 75%);
 }
 .chat-cue-pic.is-narrator { box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--c) 45%, transparent); }
-.chat-cast:hover .chat-cast-face.is-narrator + .chat-cast-face,
-.chat-cast:focus-within .chat-cast-face.is-narrator + .chat-cast-face,
-.chat-cast.is-picking .chat-cast-face.is-narrator + .chat-cast-face { margin-left: 16px; }
+.chat-cast-stack:is(:hover, :focus-within) .chat-cast-face.is-narrator + .chat-cast-face { margin-bottom: calc(var(--fan) + 6px); }
 .chat-cast-face:hover:not(:disabled),
-.chat-cast-face:focus-visible { transform: translateY(-3px) scale(1.14); z-index: 1; }
+.chat-cast-face:focus-visible { transform: scale(1.12); z-index: 99; }
 .chat-cast-face:hover:not(:disabled) .chat-cast-pic,
 .chat-cast-face:focus-visible .chat-cast-pic {
   box-shadow: 0 0 0 2px oklch(0.17 0.015 295), inset 0 0 0 1px oklch(1 0 0 / 22%), 0 0 18px -3px var(--tint);
@@ -1795,25 +1826,29 @@ html.reduce-motion *::after {
 .chat-cast-face:disabled .chat-cast-pic { filter: grayscale(0.85) brightness(0.42); }
 .chat-cast-name {
   position: absolute;
-  bottom: calc(100% + 9px);
-  left: 50%;
-  transform: translate(-50%, 4px);
+  top: 50%;
+  right: calc(100% + 9px);
+  transform: translate(4px, -50%);
+  padding: 5px 9px;
+  border-radius: 10px;
   white-space: nowrap;
   pointer-events: none;
   opacity: 0;
+  background: oklch(0.21 0.018 295 / 94%);
+  box-shadow: inset 0 0 0 1px var(--border-strong), 0 10px 24px -12px oklch(0 0 0 / 75%);
   font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
   font-weight: 600;
   font-size: 10.5px;
   letter-spacing: 0.09em;
   text-transform: uppercase;
   color: var(--foreground);
-  text-shadow: 0 1px 6px oklch(0 0 0 / 80%);
   transition: opacity 200ms var(--ease-out), transform 300ms var(--ease-spring);
 }
 .chat-cast-face:hover:not(:disabled) .chat-cast-name,
-.chat-cast-face:focus-visible .chat-cast-name { opacity: 1; transform: translate(-50%, 0); }
+.chat-cast-face:focus-visible .chat-cast-name { opacity: 1; transform: translate(0, -50%); }
 .chat-cast-order {
   position: absolute;
+  z-index: 2; /* over the next face, where they overlap */
   top: -6px;
   right: -6px;
   min-width: 18px;
@@ -1885,51 +1920,46 @@ html.reduce-motion *::after {
   border: 1px solid color-mix(in oklch, var(--primary) 18%, transparent);
 }
 
-/* Nudges: a word to the story from outside it, beside the message box */
-.chat-nudge { position: relative; justify-self: start; margin: 0 0 12px 12px; }
-.chat-nudge-btn {
+/* The tools (components/chat/ToolsMenu): a sleepy cat left of the message box, and its menu. */
+.chat-tools-root { position: relative; justify-self: end; margin: 0 8px 9px 0; }
+.pop-menu[data-origin="below"][data-open="false"] { transform: translateY(8px) scale(0.92); }
+.chat-tools-btn {
   position: relative;
-  width: 44px;
-  height: 44px;
-  border-radius: 16px;
+  width: 50px;
+  height: 50px;
   display: grid;
   place-items: center;
   color: var(--muted-foreground);
-  background: linear-gradient(180deg, oklch(0.26 0.021 295 / 80%), oklch(0.2 0.017 295 / 80%));
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid var(--border-strong);
-  box-shadow: inset 0 1px 0 oklch(1 0 0 / 8%), 0 14px 32px -14px oklch(0 0 0 / 70%);
   outline: none;
-  transition: color 200ms var(--ease-out), border-color 220ms var(--ease-out), box-shadow 280ms var(--ease-out), transform 360ms var(--ease-spring), opacity 200ms;
+  transition: color 200ms var(--ease-out), transform 360ms var(--ease-spring), opacity 200ms;
 }
-.chat-nudge-btn svg { width: 23px; height: 23px; transition: transform 420ms var(--ease-spring); }
-/* The paw's sparkle twinkles as the paw leans in (NudgeIcon). */
-.chat-nudge-btn .nudge-spark {
-  transform-box: fill-box;
-  transform-origin: center;
-  transition: transform 460ms var(--ease-spring), opacity 260ms var(--ease-out);
-  opacity: 0.75;
+.chat-tools-btn svg {
+  --cat-ink: oklch(0.21 0.018 295);
+  width: 40px;
+  height: 40px;
+  filter: drop-shadow(0 4px 10px oklch(0 0 0 / 45%));
+  transition: filter 280ms var(--ease-out);
 }
-.chat-nudge-btn:hover:not(:disabled) .nudge-spark,
-.chat-nudge-btn.is-open .nudge-spark { transform: scale(1.4) rotate(45deg); opacity: 1; }
-.chat-nudge-btn:hover:not(:disabled),
-.chat-nudge-btn:focus-visible,
-.chat-nudge-btn.is-open {
-  color: var(--primary);
-  border-color: color-mix(in oklch, var(--primary) 45%, transparent);
-  box-shadow: inset 0 1px 0 oklch(1 0 0 / 8%), 0 14px 32px -14px oklch(0 0 0 / 70%), 0 0 18px -4px color-mix(in oklch, var(--primary) 55%, transparent);
-}
-.chat-nudge-btn:hover:not(:disabled) { transform: scale(1.08); }
-.chat-nudge-btn:hover:not(:disabled) svg,
-.chat-nudge-btn.is-open svg { transform: translate(1px, -1px) rotate(-8deg); }
-.chat-nudge-btn:active:not(:disabled) { transform: scale(0.94); }
-.chat-nudge-btn:disabled { opacity: 0.3; cursor: default; }
-.chat-nudge-btn.is-set { color: var(--primary); }
-.chat-nudge-count {
+/* It wakes when the cursor comes: the eyes open and the ears prick up (ToolsIcon). */
+.cat-ear, .cat-shut, .cat-open { transform-box: fill-box; transition: transform 380ms var(--ease-spring), opacity 140ms var(--ease-out); }
+.cat-ear { transform-origin: 50% 100%; }
+.cat-open { transform-origin: center; transform: scaleY(0.1); opacity: 0; }
+.chat-tools-btn:is(:hover:not(:disabled), :focus-visible, .is-open) .cat-shut { opacity: 0; }
+.chat-tools-btn:is(:hover:not(:disabled), :focus-visible, .is-open) .cat-open { transform: none; opacity: 1; }
+.chat-tools-btn:is(:hover:not(:disabled), :focus-visible, .is-open) .cat-ear.is-left { transform: rotate(-7deg) scaleY(1.08); }
+.chat-tools-btn:is(:hover:not(:disabled), :focus-visible, .is-open) .cat-ear.is-right { transform: rotate(7deg) scaleY(1.08); }
+.chat-tools-btn:hover:not(:disabled),
+.chat-tools-btn:focus-visible,
+.chat-tools-btn.is-open { color: var(--primary); }
+.chat-tools-btn:is(:hover:not(:disabled), :focus-visible, .is-open) svg { filter: drop-shadow(0 0 10px color-mix(in oklch, var(--primary) 50%, transparent)); }
+.chat-tools-btn:hover:not(:disabled) { transform: scale(1.08); }
+.chat-tools-btn:active:not(:disabled) { transform: scale(0.94); }
+.chat-tools-btn:disabled { opacity: 0.3; cursor: default; }
+.chat-tools-btn.is-set { color: var(--primary); }
+.chat-tools-count {
   position: absolute;
-  top: -6px;
-  right: -6px;
+  top: -1px;
+  right: -1px;
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
@@ -1942,14 +1972,15 @@ html.reduce-motion *::after {
   color: var(--primary-foreground);
   background: var(--primary);
   box-shadow: 0 0 10px -2px color-mix(in oklch, var(--primary) 70%, transparent);
-  animation: chat-nudge-count-in 380ms var(--ease-spring) backwards;
+  animation: chat-tools-count-in 380ms var(--ease-spring) backwards;
 }
-@keyframes chat-nudge-count-in {
+@keyframes chat-tools-count-in {
   from { transform: scale(0.4); opacity: 0; }
 }
+/* Nudges: a word to the story from outside it, written above the tools button */
 .chat-nudge-pop {
   position: absolute;
-  right: -4px;
+  left: -4px;
   bottom: calc(100% + 14px);
   z-index: 5;
   width: 340px;
@@ -1962,13 +1993,13 @@ html.reduce-motion *::after {
   background: linear-gradient(180deg, oklch(0.255 0.022 295), oklch(0.2 0.017 295));
   border: 1px solid var(--border-strong);
   box-shadow: inset 0 1px 0 oklch(1 0 0 / 8%), 0 18px 44px -14px oklch(0 0 0 / 75%);
-  transform-origin: calc(100% - 26px) 100%;
+  transform-origin: 26px 100%;
   animation: chat-nudge-in 420ms var(--ease-spring) backwards;
 }
 .chat-nudge-pop::after {
   content: "";
   position: absolute;
-  right: 20px;
+  left: 20px;
   bottom: -7px;
   width: 12px;
   height: 12px;
@@ -2099,6 +2130,7 @@ html.reduce-motion *::after {
   letter-spacing: 0.01em;
   text-align: center;
 }
+.chat-dialog-note { margin-top: -8px; font-size: 14px; color: var(--muted-foreground); }
 .chat-dialog-row { display: flex; gap: 10px; }
 .chat-db {
   width: 48px;
@@ -2259,6 +2291,65 @@ html.reduce-motion *::after {
 .chat-notice-row .chat-db:disabled { opacity: 0.4; pointer-events: none; }
 .chat-notice-note { margin-right: auto; font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif; font-size: 13px; color: var(--muted-foreground); }
 .reduce-motion .chat-notice { animation: none; }
+
+/* What the player character knows about someone whose name was clicked. */
+.chat-who {
+  position: fixed;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 22px;
+  background: linear-gradient(180deg, oklch(0.255 0.022 295), oklch(0.2 0.017 295));
+  border: 1px solid var(--border-strong);
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 8%), 0 18px 44px -14px oklch(0 0 0 / 75%);
+  animation: chat-who-in 260ms var(--ease-out) backwards;
+}
+@keyframes chat-who-in {
+  from { opacity: 0; transform: scale(0.97); }
+}
+.chat-who header { display: flex; align-items: center; gap: 12px; }
+.chat-who header > div { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.chat-who strong { font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.chat-who small { font-size: 12.5px; line-height: 1.45; color: var(--muted-foreground); }
+.chat-who header small { min-height: 1.45em; }
+.chat-who .chat-db { flex: none; align-self: flex-start; width: 32px; height: 32px; border-radius: 12px; }
+.chat-who .chat-db svg { width: 15px; height: 15px; }
+.chat-who-face {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  overflow: hidden;
+  border-radius: 15px;
+  font-family: "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif;
+  font-weight: 600;
+  color: var(--tint);
+  background: color-mix(in oklch, var(--tint) 18%, transparent);
+}
+.chat-who-face img { width: 100%; height: 100%; object-fit: cover; }
+.chat-who-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; font-size: 14px; line-height: 1.5; }
+.chat-who-body h3 { margin: 10px 8px 2px; font-size: 13px; font-weight: 600; color: var(--c); }
+.chat-who-body h3:first-child { margin-top: 0; }
+.chat-who-body :is(p, .chat-who-line) { display: block; width: 100%; padding: 5px 8px; border-radius: 10px; text-align: left; overflow-wrap: anywhere; }
+.chat-who-body small { display: block; }
+.chat-who-line:enabled:is(:hover, :focus-visible) { background: oklch(1 0 0 / 6%); outline: none; }
+.chat-who-more {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 12px;
+  font-size: 13.5px;
+  color: var(--c);
+  background: color-mix(in oklch, var(--c) 10%, transparent);
+}
+.chat-who-more:hover { background: color-mix(in oklch, var(--c) 18%, transparent); }
+.chat-who-more svg { width: 15px; height: 15px; }
 
 /* "Previously": the recap a returning player sees. Theirs only, never part of the story. */
 .chat-recap {
@@ -2765,6 +2856,7 @@ body.touring .cat-button {
 }
 .assist-btn:active:not(:disabled) { transform: scale(0.9); }
 .assist-btn:disabled { opacity: 0.3; pointer-events: none; }
+.meter-wand { position: absolute; right: 6px; top: 6px; --c: var(--primary); }
 .assist-btn.is-busy { color: var(--c); animation: chat-wiggle 900ms ease-in-out infinite; }
 .assist-pop {
   position: absolute;

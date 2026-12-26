@@ -22,7 +22,7 @@ use super::{err, Result, World};
 
 /// Every table that holds story state. Memory has its own cleanup (its search indexes are
 /// virtual tables, which can't carry triggers).
-const JOURNALED: [&str; 33] = [
+const JOURNALED: [&str; 34] = [
     "meta",
     "factions",
     "locations",
@@ -56,6 +56,7 @@ const JOURNALED: [&str; 33] = [
     "skills",
     "abilities",
     "vendors",
+    "episodes",
 ];
 
 /// (Re)creates the journal triggers, matching the current columns of every table.
@@ -246,7 +247,7 @@ impl World {
         for t in self.memory_turns("turn")? {
             self.forget_turn(&t)?;
         }
-        self.db.execute_batch("DELETE FROM memory_sources; DELETE FROM memory_edits;").map_err(err)?;
+        self.db.execute_batch("DELETE FROM memory_sources; DELETE FROM memory_edits; DELETE FROM story_settings; DELETE FROM personal_vectors; DELETE FROM evidence_notes; DELETE FROM episodes;").map_err(err)?;
         Ok(())
     }
 
@@ -323,6 +324,13 @@ impl World {
         })
     }
 
+    /// Takes back every turn but these: what a branch of the story keeps (ai_branch_story).
+    pub fn cut_to(&mut self, kept: &[String]) -> Result<Vec<String>> {
+        let kept: HashSet<&str> = kept.iter().map(String::as_str).collect();
+        let gone: Vec<String> = self.logged_turns()?.into_iter().filter(|t| !kept.contains(t.as_str())).collect();
+        if gone.is_empty() { Ok(Vec::new()) } else { self.undo(&gone) }
+    }
+
     /// Undoes the given turns and everything journaled after them. Returns every turn undone.
     pub fn undo(&mut self, turns: &[String]) -> Result<Vec<String>> {
         self.quietly(|w| {
@@ -388,6 +396,7 @@ impl World {
     /// What one wording of a message did, handed to its new wording: the journal, and the marks
     /// that say which version was tracked, performed and read for threads.
     fn reword(&self, turn: &str, from: &str, to: &str) -> Result<()> {
+        self.db.execute("UPDATE episodes SET variant=?3 WHERE turn=?1 AND variant=?2", params![turn, from, to]).map_err(err)?;
         self.db.execute("UPDATE undo_log SET variant = ?3 WHERE turn = ?1 AND variant = ?2", params![turn, from, to]).map_err(err)?;
         for key in [format!("tracked:{turn}"), format!("performed:{turn}")] {
             if self.meta(&key)?.as_deref() == Some(from) {
@@ -635,6 +644,12 @@ impl World {
                 .execute("INSERT INTO undo_log (turn, variant, sql, redo) VALUES (?1, ?2, ?3, ?4)", params![turn, variant, undo, redo])
                 .map_err(err)?;
         }
+        // A wording edit retains the original serialized redo. Reconcile
+        // its provenance and idempotency markers with the restored variant.
+        self.db.execute("UPDATE episodes SET variant=?2 WHERE turn=?1 AND variant<>?2",params![turn,variant]).map_err(err)?;
+        for key in [format!("tracked:{turn}"),format!("performed:{turn}")] {
+            if self.meta(&key)?.is_some_and(|v| v != variant) { self.set_meta(&key,variant)?; }
+        }
         self.db.execute("DELETE FROM undo_stash WHERE turn = ?1 AND variant = ?2", params![turn, variant]).map_err(err)?;
         Ok(true)
     }
@@ -824,6 +839,9 @@ mod tests {
         w.set_meta("tracked:n1", "A").unwrap();
         w.set_turn("", "").unwrap();
         w.set_meta("threads_upto", "n1:A").unwrap();
+        w.set_turn("n1", "A").unwrap();
+        w.episode(p, "item", "key", "Brass Key", true, None).unwrap();
+        w.set_turn("","").unwrap();
         // Fix Wording: the same reply, new words.
         let rep = w.sync_as(&live(&[("p1", ""), ("n1", "B")]), None, Some("n1")).unwrap();
         assert!(rep.reworded && rep.stashed.is_empty() && rep.undone.is_empty(), "{rep:?}");
@@ -831,6 +849,11 @@ mod tests {
         assert_eq!(w.meta("tracked:n1").unwrap().as_deref(), Some("B"), "and it isn't tracked again");
         assert_eq!(w.meta("threads_upto").unwrap().as_deref(), Some("n1:B"));
         assert_eq!(w.logged_variant("n1").unwrap().as_deref(), Some("B"));
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM episodes WHERE variant='B'"),1);
+        w.sync(&live(&[("p1",""),("n1","C")]), None).unwrap();
+        w.sync(&live(&[("p1",""),("n1","B")]), None).unwrap();
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM episodes WHERE variant='B'"),1);
+        assert_eq!(w.meta("tracked:n1").unwrap().as_deref(), Some("B"));
         // Deleting the reply later still takes the key back.
         w.sync(&live(&[("p1", "")]), None).unwrap();
         assert_eq!(count(&w, "SELECT COUNT(*) FROM items"), 0);

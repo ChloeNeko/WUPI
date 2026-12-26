@@ -105,7 +105,7 @@ async fn long_campaign_survives_reopen_edits_resets_and_deletion() {
     assert!(lock(&world).recall("", Some(&[0.3; 768]), 1, &Default::default()).unwrap().is_empty());
     drop(world);
     drop(ai);
-    std::fs::remove_dir_all(dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
@@ -150,7 +150,7 @@ async fn replay_and_ooc_keep_time_consistent() {
     assert!(!story::scan_text(&s, 3).contains("dragon"));
     drop(db);
     drop(ai);
-    std::fs::remove_dir_all(dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn long_notebook_preserves_outcomes_and_pending_corrections_across_reopen() {
     assert_eq!(notes["p0"].text, "outcome 0");
     assert!(!notes["p0"].refresh_memory);
     assert!(notes["p4099"].refresh_memory);
-    std::fs::remove_dir_all(dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -285,7 +285,7 @@ async fn inner_life_is_absent_from_every_story_job_and_from_memory() {
         assert!(w.recall("Heliotrope", None, 5, &Default::default()).unwrap().is_empty());
     }
     drop(ai);
-    std::fs::remove_dir_all(dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
@@ -298,7 +298,7 @@ async fn listeners_keep_different_accounts_after_reopen() {
         ask_listener(&ai, &s, name).await;
     }
     drop(ai);
-    std::fs::remove_dir_all(dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 async fn group_exchange(ai: &Ai, s: &StoryIn) -> Vec<cast::Request> {
@@ -384,7 +384,7 @@ async fn private_speech_stays_personal_in_groups_and_on_later_turns() {
     assert!(!compose::exchange(&s, 0..s.history.len(), 1000).contains("Cinnabar"));
     assert!(lock(&ai.world(&s.chat_id).unwrap()).recall("Cinnabar", None, 5, &Default::default()).unwrap().is_empty());
     drop(ai);
-    std::fs::remove_dir_all(dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -496,7 +496,7 @@ async fn lab_confidences_live() {
     }
     drop(stop);
     drop(ai);
-    std::fs::remove_dir_all(dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Run separately with the same WUPI_LAB_* variables as lab_cast_live.
@@ -600,7 +600,7 @@ async fn lab_campaign_memory_live() {
     .await;
     drop(shutdown);
     drop(ai);
-    std::fs::remove_dir_all(dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
     run.unwrap();
 }
 

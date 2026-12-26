@@ -59,6 +59,14 @@ pub const ACTABLE: [&str; 19] = [
     "attack", "search", "treat", "sneak", "hide", "steal", "pick", "climb", "jump", "swim", "force", "persuade", "deceive", "intimidate", "track", "study", "craft", "take", "look",
 ];
 
+/// Attempts that don't get easier by asking for the dice again.
+const RETRIED: [&str; 7] = ["persuade", "deceive", "intimidate", "bargain", "pick", "force", "climb"];
+
+/// The words in how something is done that say what's different about it.
+fn telling_words(how: &str) -> std::collections::HashSet<String> {
+    super::words::normalize(how).split_whitespace().filter(|w| w.chars().count() >= 4 && !["with", "again", "into", "that", "this", "them", "their", "using", "from", "then", "more", "harder", "once", "very", "trying"].contains(w)).map(String::from).collect()
+}
+
 /// The only kinds a turn made of nothing but dialogue can be: words are never a deed.
 pub const SOCIAL: [&str; 5] = ["talk", "persuade", "deceive", "intimidate", "bargain"];
 
@@ -1135,6 +1143,11 @@ impl World {
             Some(p) => self.entity_location(p)? == Some(at),
             None => false,
         };
+        // Where someone fell is remembered: coming back there brings it up (observe_turn).
+        let fallen: Option<String> = self.db.query_row("SELECT name FROM entities WHERE id = ?1 AND kind <> 'player'", params![id], |r| r.get(0)).optional().map_err(err)?;
+        if let Some(name) = fallen {
+            self.episode(id, "death", "here", &format!("{name} died here"), player_here, None)?;
+        }
         if player_here {
             let dropped: Vec<i64> = {
                 let mut stmt = self.db.prepare("SELECT id FROM items WHERE location_id = ?1 AND owner_id IS NULL AND dropped_at = ?2").map_err(err)?;
@@ -1420,6 +1433,31 @@ impl World {
         Ok(out.into_iter().take(PLACES_MAX).map(|(_, id, name, town)| (id, name, town)).collect())
     }
 
+    /// How often this has failed within the last day. Coming at it another way, in words that share
+    /// nothing with the last try, is a fresh attempt. The very same action resolved over (`roll` is
+    /// the key of its dice) counts what came before it, never itself.
+    fn tries_before(&self, key: &str, roll: &str, how: &str) -> Result<i64> {
+        let Some(last) = self.meta(key)? else { return Ok(0) };
+        let mut parts = last.splitn(5, '|');
+        let mut number = || parts.next().and_then(|p| p.parse::<i64>().ok()).unwrap_or(0);
+        let (fails, at, before) = (number(), number(), number());
+        if parts.next() == Some(format!("{}:{roll}", self.turn).as_str()) {
+            return Ok(before);
+        }
+        if self.now()? - at > super::clock::DAY {
+            return Ok(0);
+        }
+        let (was, now) = (telling_words(parts.next().unwrap_or("")), telling_words(how));
+        Ok(if !was.is_empty() && !now.is_empty() && was.is_disjoint(&now) { 0 } else { fails })
+    }
+
+    fn note_try(&self, key: &str, roll: &str, how: &str, before: i64, fails: i64) -> Result<()> {
+        if fails == 0 && self.meta(key)?.is_none() {
+            return Ok(());
+        }
+        self.set_meta(key, &format!("{fails}|{}|{before}|{}:{roll}|{how}", self.now()?, self.turn))
+    }
+
     /// Resolves the player's turn against the world. Call with the turn set to the player's
     /// message, so every change and roll is journaled under it.
     pub fn resolve_turn(&self, referee: &mut Referee, scene: &Scene, intent: &Intent) -> Result<Resolution> {
@@ -1530,6 +1568,12 @@ impl World {
             let cover = stealthy && here.map(|l| self.location_kind(l).map(|k| matches!(k.as_str(), "wilds" | "road" | "waypoint" | "region" | "settlement" | "district" | "street" | "square" | "market" | "dock" | "yard")).unwrap_or(false)).unwrap_or(false) && self.weather_cover()?;
             let bonus = if surprise { 3.0 } else { 0.0 } + if unseen && stealthy { 2.0 } else { 0.0 } + if claims("darkness") && dark && stealthy { 2.0 } else { 0.0 } + if cover { 1.5 } else { 0.0 };
             let key = if first { format!("a{i}") } else { format!("p{pass}a{i}") };
+
+            // Someone held captive goes nowhere until they're out.
+            if let Some(b) = person && let Some(line) = self.with_captive(referee, &key, &me, (me.tier * 3) as f64 + self.skill_bonus(pid, "sneak")? + bonus, b, &a.kind, &asked(a))? {
+                out.lines.push(line);
+                continue;
+            }
 
             match a.kind.as_str() {
                 "move" => {
@@ -2382,7 +2426,17 @@ impl World {
                         _ => Some(6.0),
                     };
                     let Some(difficulty) = difficulty else { continue };
+                    // The same try at the same thing again is harder each time it has failed.
+                    let trying = target.filter(|_| RETRIED.contains(&kind)).map(|t| format!("tried:{kind}:{pid}:{}", t.id));
+                    let before = match &trying {
+                        Some(k) => self.tries_before(k, &key, &a.how)?,
+                        None => 0,
+                    };
+                    let difficulty = difficulty + 2.0 * before.min(3) as f64;
                     let c = self.check_once(referee, &key, ability + bonus, difficulty)?;
+                    if let Some(k) = &trying {
+                        self.note_try(k, &key, &a.how, before, if c.degree.succeeded() { 0 } else { before + 1 })?;
+                    }
                     self.exert(
                         pid,
                         match kind {
@@ -2400,7 +2454,12 @@ impl World {
                         ("steal", None, None) => "tries to steal something",
                         _ => attempt,
                     };
-                    out.lines.push(format!("{pname} {}{how}: {}", fill(attempt, tn), verdict(c.degree, &fill(ok, tn), &fill(partial, tn), &fill(bad, tn))));
+                    let again = match (before, person.is_some()) {
+                        (0, _) => "",
+                        (_, true) => ", after being turned down already",
+                        (_, false) => ", the same way that failed before",
+                    };
+                    out.lines.push(format!("{pname} {}{how}{again}: {}", fill(attempt, tn), verdict(c.degree, &fill(ok, tn), &fill(partial, tn), &fill(bad, tn))));
                     // What the people who saw it now know. Getting away with it leaves no witness.
                     let place = self.place_name(here)?;
                     let everyone: Vec<i64> = observers.iter().map(|x| x.id).collect();
@@ -2435,6 +2494,9 @@ impl World {
                         // A haggle moves the price of the next deal with them, this turn or the next.
                         if kind == "bargain" {
                             self.set_meta(&format!("haggle:{}", b.id), c.degree.as_str())?;
+                        }
+                        if c.degree.succeeded() && SOCIAL.contains(&kind) {
+                            out.lines.extend(self.released_by(b.id, &asked(a), &pname)?);
                         }
                     }
                     if matches!(kind, "sneak" | "hide" | "steal") && !c.degree.succeeded() {
@@ -3213,6 +3275,30 @@ mod tests {
             }
         }
         assert!(caught > 0 && clean > 0, "caught {caught}, clean {clean}");
+    }
+
+    #[test]
+    fn asking_for_the_dice_again_gets_harder_and_another_way_starts_fresh() {
+        let mut w = World::in_memory().unwrap();
+        w.ensure_player("Wren", "Inn").unwrap();
+        let k = "tried:persuade:1:2";
+        w.set_turn("m1", "").unwrap();
+        assert_eq!(w.tries_before(k, "a0", "").unwrap(), 0);
+        w.note_try(k, "a0", "by offering ten silver", 0, 1).unwrap();
+        assert_eq!(w.tries_before(k, "a0", "by offering ten silver").unwrap(), 0, "the same action resolved over doesn't count itself");
+        assert_eq!(w.tries_before(k, "a1", "").unwrap(), 1, "twice in one turn does");
+        w.set_turn("m2", "").unwrap();
+        assert_eq!(w.tries_before(k, "a0", "").unwrap(), 1, "the same thing asked again");
+        assert_eq!(w.tries_before(k, "a0", "offering the silver once more").unwrap(), 1);
+        assert_eq!(w.tries_before(k, "a0", "by swearing on her brother's grave").unwrap(), 0, "another way");
+        w.note_try(k, "a0", "", 1, 0).unwrap();
+        w.set_turn("m3", "").unwrap();
+        assert_eq!(w.tries_before(k, "a0", "").unwrap(), 0, "it worked, so nothing is held against it");
+        w.set_turn("", "").unwrap();
+        w.undo(&["m2".to_string()]).unwrap();
+        assert_eq!(w.tries_before(k, "a0", "").unwrap(), 1, "and undoing the turn takes that back");
+        w.advance(25 * 60).unwrap();
+        assert_eq!(w.tries_before(k, "a0", "").unwrap(), 0, "a day later it can be brought up again");
     }
 
     #[test]

@@ -12,7 +12,7 @@
 //!   what someone is really up to, a delivered item changes hands and a message becomes what
 //!   the recipient was told, a theft moves the goods, a fight is fought blow by blow. A
 //!   disaster can get them hurt, caught or killed, and a caught spy or thief can give away who
-//!   sent them.
+//!   sent them. Someone caught may be kept there, for the player to get out (captives.rs).
 //! - **The report** reaches the player when the one sent is back in front of them (companions
 //!   find the player wherever they are). Someone long overdue is noticed once.
 
@@ -182,7 +182,7 @@ impl World {
         for id in due {
             self.resolve_errand(referee, id)?;
         }
-        Ok(())
+        self.captivity_goes_on(referee)
     }
 
     fn resolve_errand(&self, referee: &mut Referee, id: i64) -> Result<()> {
@@ -229,6 +229,7 @@ impl World {
             };
         }
         let mut report;
+        let mut held = false;
         let mut degree = Degree::Success;
         if e.kind == "fight" {
             // A fight is fought, blow by blow.
@@ -294,7 +295,7 @@ impl World {
                     Some(t) if ok => {
                         let (activity, intent, goals): (String, String, String) = self
                             .db
-                            .query_row("SELECT activity, intent, goals FROM npc_minds WHERE entity_id = ?1", params![t.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                            .query_row("SELECT doing, intent, goals FROM current_minds WHERE entity_id = ?1", params![t.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                             .optional()
                             .map_err(err)?
                             .unwrap_or_default();
@@ -418,13 +419,22 @@ impl World {
                     Harm::Dead => ", and it got them killed".to_string(),
                     _ => ", and they got badly hurt".to_string(),
                 };
+                // Whoever caught them may not let them go.
+                let sent_after = target.as_ref().filter(|_| matches!(e.kind.as_str(), "spy" | "steal")).map(|t| t.id);
+                if hurt != Harm::Dead
+                    && let Some(by) = place.map(|p| self.captor_for(e.agent, p, sent_after)).transpose()?.flatten()
+                    && self.happens_once(referee, &format!("{key}:held"), 0.6)?
+                {
+                    report = format!("was caught, and is held captive by {}", self.hold_captive(e.agent, by)?);
+                    held = true;
+                }
             }
         }
         if e.kind != "fight" && degree == Degree::Partial {
             report += ", though it took more out of them than expected";
             self.exert(e.agent, 30)?;
         }
-        let status = if self.body(e.agent)?.health <= 0 { "lost" } else { "back" };
+        let status = if self.body(e.agent)?.health <= 0 { "lost" } else if held { "held" } else { "back" };
         self.db.execute("UPDATE errands SET status = ?2, degree = ?3, report = ?4 WHERE id = ?1", params![id, status, degree.as_str(), report]).map_err(err)?;
         if status == "back" {
             // Back where they set out from; companions come to find the player.
@@ -434,7 +444,7 @@ impl World {
             }
             self.db.execute("UPDATE party SET status = 'with' WHERE entity_id = ?1", params![e.agent]).map_err(err)?;
             self.db.execute("UPDATE npc_minds SET activity = 'back from an errand' WHERE entity_id = ?1", params![e.agent]).map_err(err)?;
-        } else {
+        } else if status == "lost" {
             self.db.execute("DELETE FROM party WHERE entity_id = ?1", params![e.agent]).map_err(err)?;
         }
         Ok(())
@@ -475,7 +485,10 @@ impl World {
     pub fn errand_reports(&self, pid: i64, pname: &str) -> Result<Vec<String>> {
         let now = self.now()?;
         let here = self.entity_location(pid)?;
-        let mut lines = Vec::new();
+        let mut lines = match here {
+            Some(h) => self.free_unguarded(h, pname)?,
+            None => Vec::new(),
+        };
         let back: Vec<(i64, i64, String, String, String)> = {
             let mut stmt = self.db.prepare("SELECT r.id, r.agent_id, e.name, r.task, r.report FROM errands r JOIN entities e ON e.id = r.agent_id WHERE r.status = 'back' AND r.told = 0").map_err(err)?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(err)?;
@@ -504,11 +517,20 @@ impl World {
             self.db.execute("UPDATE errands SET overdue_told = 1 WHERE id = ?1", params![id]).map_err(err)?;
             lines.push(format!("{name} should have been back from the errand ({task}) by now, and there's been no word."));
         }
+        lines.extend(self.captive_news(pname)?);
         Ok(lines)
+    }
+
+    /// When someone sent off was expected back, whatever has become of them since.
+    pub(super) fn errand_due(&self, id: i64) -> Result<Option<i64>> {
+        self.db.query_row("SELECT due_at FROM errands WHERE agent_id = ?1 AND status <> 'back' ORDER BY id DESC LIMIT 1", params![id], |r| r.get(0)).optional().map_err(err)
     }
 
     /// One line for someone out on an errand for the player.
     pub fn errand_line(&self, id: i64, player: &str) -> Result<Option<String>> {
+        if let Some(by) = self.captor_of(id)? {
+            return Ok(Some(format!("Caught on an errand for {player}, and held captive by {}.", self.body_name(by).unwrap_or_else(|_| "someone".into()))));
+        }
         let row: Option<(String, i64)> = self
             .db
             .query_row("SELECT task, due_at FROM errands WHERE agent_id = ?1 AND status = 'out' ORDER BY id DESC LIMIT 1", params![id], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -549,6 +571,9 @@ impl World {
         let Some(task) = task.or(if kind == "send" { Some("other") } else { None }) else {
             return Ok(vec![self.hire_member(referee, key, pid, pname, b, here, words)?]);
         };
+        if self.captor_of(b.id)?.is_some() {
+            return Ok(vec![format!("{} is held captive and can't go anywhere.", b.name)]);
+        }
         if b.hostile || b.kind == "creature" {
             return Ok(vec![format!("{pname} tries to send {} on an errand; that's not going to happen.", b.name)]);
         }

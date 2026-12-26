@@ -49,10 +49,9 @@ pub struct Reaction {
     pub affection: i32,
     #[serde(default)]
     pub fear: i32,
-    /// Asked for so the shifts follow from a reason; the whole answer is in the session log, and
-    /// nothing keeps it.
     #[serde(default)]
-    #[allow(dead_code)]
+    pub facet: String,
+    #[serde(default)]
     pub why: String,
     #[serde(default)]
     pub intent: String,
@@ -260,7 +259,6 @@ pub fn allowed_shift(current: i32, shift: i32) -> i32 {
 /// Whether a name comes up in the text: the full name, or any part of it of 3 letters or more
 /// that isn't a title, as a whole word.
 pub fn mentioned(text: &str, name: &str) -> bool {
-    const TITLES: [&str; 12] = ["the", "old", "young", "lady", "lord", "sir", "watchman", "captain", "master", "mistress", "father", "mother"];
     let lower = text.to_lowercase();
     let whole = |w: &str| {
         let mut from = 0;
@@ -280,9 +278,15 @@ pub fn mentioned(text: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
     }
+    whole(&name) || name.split_whitespace().filter(|p| names_someone(p)).any(whole)
+}
+
+/// Whether one word of a name, in lower case, can stand for the whole of it.
+pub(super) fn names_someone(part: &str) -> bool {
+    const TITLES: [&str; 12] = ["the", "old", "young", "lady", "lord", "sir", "watchman", "captain", "master", "mistress", "father", "mother"];
     // Small words in a described name ("Scavenger and former monk") name nobody.
     const SMALL: [&str; 12] = ["and", "with", "from", "for", "who", "her", "his", "their", "its", "one", "two", "former"];
-    whole(&name) || name.split_whitespace().filter(|p| p.chars().count() >= 3 && !TITLES.contains(p) && !SMALL.contains(p)).any(whole)
+    part.chars().count() >= 3 && !TITLES.contains(&part) && !SMALL.contains(&part)
 }
 
 /// "3 days", "2 weeks"...
@@ -340,6 +344,7 @@ pub fn react_schema(ids: &[i64]) -> Value {
         "properties": {
             "id": ids_schema(ids), "feels": s(200), "trust": shift(), "affection": shift(), "fear": shift(),
             "why": s(100), "intent": s(160),
+            "facet": { "enum": ["", "familiarity", "respect", "attraction", "resentment", "obligation", "vulnerability", "repair", "boundary"] },
             "secret": { "enum": SECRET },
             "deceiving": { "type": "boolean" },
             "others": { "type": "array", "maxItems": ids.len().saturating_sub(1), "items": {
@@ -399,8 +404,8 @@ impl World {
     fn mind(&self, id: i64) -> Result<Option<Mind>> {
         self.db
             .query_row(
-                "SELECT e.name, m.personality, m.goals, m.activity, m.thoughts, m.intent, m.trust, m.affection, m.fear, m.updated_at, m.deceiving
-                 FROM entities e JOIN npc_minds m ON m.entity_id = e.id WHERE e.id = ?1",
+                "SELECT e.name, m.personality, m.goals, m.doing, m.feeling, m.intent, m.trust, m.affection, m.fear, m.updated_at, m.deceiving
+                 FROM entities e JOIN current_minds m ON m.entity_id = e.id WHERE e.id = ?1",
                 params![id],
                 |r| {
                     Ok(Mind {
@@ -425,7 +430,7 @@ impl World {
     fn memories_of(&self, id: i64, n: usize) -> Result<Vec<String>> {
         let mut stmt = self
             .db
-            .prepare_cached(&format!("SELECT text FROM npc_memories WHERE entity_id = ?1 AND text NOT LIKE 'Heard % say (question):%' AND {} ORDER BY id DESC LIMIT ?2", super::perceptions::personal("text")))
+            .prepare_cached(&format!("SELECT text FROM npc_memories m WHERE entity_id = ?1 AND NOT EXISTS(SELECT 1 FROM evidence_notes x WHERE x.owner=m.entity_id AND x.source=m.source_turn AND x.original=m.text) AND text NOT LIKE 'Heard % say (question):%' AND {} ORDER BY id DESC LIMIT ?2", super::perceptions::personal("text")))
             .map_err(err)?;
         let rows = stmt.query_map(params![id, n as i64], |r| Ok(super::perceptions::excerpt(&r.get::<_, String>(0)?))).map_err(err)?;
         let mut v: Vec<String> = rows.collect::<std::result::Result<_, _>>().map_err(err)?;
@@ -696,6 +701,20 @@ impl World {
             let f = (m.fear + allowed_shift(m.fear, r.fear)).clamp(0, FEELING_MAX);
             let feels = tidy(&r.feels, 200);
             let intent = tidy(&r.intent, 160);
+            if !feels.is_empty() && feels != m.thoughts {
+                self.episode(r.id, "emotion", "mood", &feels, false, Some(now + 180))?;
+            }
+            if let Some(p) = player && !r.peer_only {
+                let facet = match r.facet.as_str() {
+                    "familiarity" | "respect" | "attraction" | "resentment" | "obligation" | "vulnerability" | "repair" | "boundary" => r.facet.as_str(),
+                    _ => "",
+                };
+                let why = tidy(&r.why, 100);
+                if !why.is_empty() && (!facet.is_empty() || (t,a,f) != (m.trust,m.affection,m.fear)) {
+                    let detail = format!("{facet} (trust {:+}, affection {:+}, fear {:+}) — {why}", t-m.trust, a-m.affection, f-m.fear);
+                    self.episode(r.id, "bond", &p.to_string(), detail.trim(), false, None)?;
+                }
+            }
             self.db
                 .execute(
                     "UPDATE npc_minds SET trust = ?2, affection = ?3, fear = ?4, thoughts = ?5, intent = ?6, attitude = ?7, updated_at = ?8, deceiving = ?9 WHERE entity_id = ?1",
@@ -719,6 +738,7 @@ impl World {
             for o in r.others.iter().filter(|o| o.id != r.id && allowed.contains(&o.id)) {
                 let feels = tidy(&o.feels, 40);
                 if !feels.is_empty() {
+                    self.episode(r.id, "bond", &o.id.to_string(), &feels, false, None)?;
                     self.db
                         .execute("INSERT INTO relationships (a, b, state) VALUES (?1, ?2, ?3) ON CONFLICT(a, b) DO UPDATE SET state = excluded.state", params![r.id, o.id, feels])
                         .map_err(err)?;
@@ -770,13 +790,25 @@ impl World {
 
     /// One listener's evidence. The caller supplies only words delivered to that
     /// listener. Never use unfiltered recent memories to fill a gap in a question.
-    pub(super) fn speaker_view(&self, person:(i64,&str), player:&str, query:&str, turn:&str, question:bool, recent:bool) -> Result<String> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn speaker_view(&self, person:(i64,&str), player:&str, query:&str, turn:&str, question:bool, recent:bool, semantic:Option<(&[f32],f32)>) -> Result<String> {
         let (id,name)=person;
         let Some(m) = self.mind(id)? else { return Ok(String::new()) };
         let rel = self.relations_of(id)?.join("; ");
         let mut line = format!("{} toward {player}: {}, {}, {}.",name,trust_word(m.trust),affection_word(m.affection),fear_word(m.fear));
         if !rel.is_empty(){line+=&format!(" Other relationships: {}.",rel.trim_end_matches('.'))}
+        // Allow only speech descriptors, never biography or a private goal,
+        // to travel with a speaker into an isolated dialogue request.
+        let traits = ["terse", "formal", "soft-spoken", "blunt", "wry", "reserved", "polite", "hesitant", "sarcastic", "plainspoken", "playful", "softly"];
+        let voice = traits.iter().filter(|word| super::words::affirms(&m.personality, &[*word])).copied().take(2).collect::<Vec<_>>();
+        if !voice.is_empty() { line += &format!(" Voice: {}.", voice.join(", ")); }
         let mut evidence=self.earlier_evidence(id,name,query,turn,"")?;
+        if question && let Some((q,threshold))=semantic {
+            for related in self.semantic_evidence(id,turn,q,threshold)? {
+                if !evidence.contains(&related){evidence.push(related);}
+            }
+            evidence.sort_by_key(|s| s.split_once(" — ").and_then(|(stamp,_)|stamp.split_once(", ")).map(|(d,t)|(d.trim_start_matches("Day ").parse::<i64>().unwrap_or(0),t.to_string())));
+        }
         let aloud = if question { self.aloud_evidence(id,name,query,turn)? } else { Vec::new() };
         if question {
             let reports_only = !evidence.is_empty() && evidence.iter().all(|s| s.contains(" — Heard ") || s.contains(" — Told (claim):"));
@@ -832,6 +864,9 @@ impl World {
     /// Re-anchor active speakers after a window cut or a long absence. A shared
     /// narrator may know the whole story, but each row belongs to one person.
     pub(crate) fn viewpoints(&self, player: &str, query: &str, cues: &[String], turn: &str) -> Result<String> {
+        self.viewpoints_for(player,query,cues,turn,None)
+    }
+    pub(crate) fn viewpoints_for(&self, player: &str, query: &str, cues: &[String], turn: &str, semantic:Option<(&[f32],f32)>) -> Result<String> {
         let Some(pid) = self.player()? else {return Ok(String::new())};
         let Some(loc) = self.entity_location(pid)? else {return Ok(String::new())};
         let mut people = self.minded_at(loc)?;
@@ -849,8 +884,10 @@ impl World {
         for (id,name) in people {
             if self.knowledge("entity",id)?.is_none_or(|k| k==SENSED) {continue}
             let question = listener.is_some() && (query.contains('?') || query.to_lowercase().starts_with("i ask "));
-            let row = self.speaker_view((id,&name),player,query,turn,question,focus(&name) || count==0)?;
-            if block.len()+row.len()>4200 { continue }
+            let row = self.speaker_view((id,&name),player,query,turn,question,focus(&name) || count==0,semantic.filter(|_|listener==Some(id)))?;
+            // Never discard the selected witness and fall through to a
+            // transcript containing other characters' private knowledge.
+            if listener.is_none() && block.len()+row.len()>4200 { continue }
             block+=&row;
             count+=1;
             if count==6 {break}
@@ -897,12 +934,14 @@ impl World {
                 "SELECT e.id FROM entities e JOIN npc_minds m ON m.entity_id = e.id
                  WHERE e.alive = 1 AND e.kind = 'npc' AND m.personality <> '' AND m.updated_at > 0 AND m.updated_at <= ?1
                  AND (e.location_id IS NULL OR e.location_id <> ?2)
-                 AND e.id NOT IN (SELECT entity_id FROM party) AND e.id NOT IN (SELECT agent_id FROM errands WHERE status = 'out')
-                 AND e.id NOT IN (SELECT worker_id FROM jobs WHERE status = 'active' AND holding_id IS NOT NULL)
-                 ORDER BY m.updated_at LIMIT ?3",
+                 AND e.id NOT IN (SELECT entity_id FROM party) AND e.id NOT IN (SELECT agent_id FROM errands WHERE status IN ('out', 'held'))
+                 AND e.id NOT IN (SELECT worker_id FROM jobs WHERE status = 'active')
+                 AND NOT EXISTS (SELECT 1 FROM episodes x WHERE x.actor=e.id AND x.kind='routine' AND x.subject='activity'
+                    AND x.place=e.location_id AND x.until_at>?4)
+                 ORDER BY m.updated_at, e.id LIMIT ?3",
             )
             .map_err(err)?;
-        let rows = stmt.query_map(params![now - DAY, player_loc.unwrap_or(-1), limit as i64], |r| r.get(0)).map_err(err)?;
+        let rows = stmt.query_map(params![now - DAY, player_loc.unwrap_or(-1), limit as i64, now], |r| r.get(0)).map_err(err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(err)
     }
 
@@ -921,11 +960,11 @@ impl World {
                 .query_row("SELECT e.location_id, m.home_id FROM entities e JOIN npc_minds m ON m.entity_id = e.id WHERE e.id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(err)?;
             add(loc, &mut places);
-            add(home, &mut places);
+            if let (Some(l),Some(h)) = (loc,home) && self.can_cross(l,h)? { add(home, &mut places); }
             if let Some(l) = loc {
                 let parent: Option<i64> = self.db.query_row("SELECT parent_id FROM locations WHERE id = ?1", params![l], |r| r.get(0)).optional().map_err(err)?.flatten();
-                add(parent, &mut places);
-                let mut stmt = self.db.prepare("SELECT CASE WHEN a = ?1 THEN b ELSE a END FROM routes WHERE a = ?1 OR b = ?1 LIMIT 8").map_err(err)?;
+                if let Some(p) = parent && self.can_cross(l,p)? { add(parent, &mut places); }
+                let mut stmt = self.db.prepare("SELECT CASE WHEN a = ?1 THEN b ELSE a END FROM routes WHERE blocked=0 AND requires IS NULL AND concealment=0 AND (a=?1 OR (b=?1 AND one_way=0)) LIMIT 8").map_err(err)?;
                 let next: Vec<i64> = stmt.query_map(params![l], |r| r.get(0)).map_err(err)?.collect::<std::result::Result<_, _>>().map_err(err)?;
                 for n in next {
                     add(Some(n), &mut places);
@@ -952,6 +991,11 @@ impl World {
                 continue;
             }
             let Some(m) = self.mind(o.id)? else { continue };
+            if self.state_detail(o.id,"routine","activity")?.is_some()
+                || self.entity_location(o.id)?.is_some_and(|l|Some(l)==player_loc)
+                || self.db.prepare_cached("SELECT 1 FROM party WHERE entity_id=?1 UNION ALL SELECT 1 FROM errands WHERE agent_id=?1 AND status IN('out','held') UNION ALL SELECT 1 FROM jobs WHERE worker_id=?1 AND status='active'").map_err(err)?.exists([o.id]).map_err(err)? {
+                continue;
+            }
             let mut goals = m.goals.clone();
             if let Some(g) = goals.iter_mut().find(|(_, s)| s != "done" && s != "abandoned") {
                 match o.goal.as_str() {
@@ -970,7 +1014,8 @@ impl World {
                     params![o.id, goals_json(&goals), if did.is_empty() { m.activity } else { did }, if intent.is_empty() { m.intent } else { intent }, now],
                 )
                 .map_err(err)?;
-            if let Some(p) = o.moved_to.filter(|p| places.contains(p) && Some(*p) != player_loc) {
+            if let Some(p) = o.moved_to.filter(|p| places.contains(p) && Some(*p) != player_loc)
+                && let Some(from) = self.entity_location(o.id)? && Some(from) != player_loc && self.can_cross(from,p)? {
                 self.db.execute("UPDATE entities SET location_id = ?2 WHERE id = ?1", params![o.id, p]).map_err(err)?;
             }
             if let Some(pl) = self.player()? {

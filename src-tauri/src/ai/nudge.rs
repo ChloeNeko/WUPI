@@ -393,6 +393,7 @@ mod tests {
             carrying: vec![(40, "notched sword".into(), 1)],
             items_here: vec![],
             coins: vec!["copper".into(), "silver".into()],
+            meters: vec![],
         };
         let prompt = super::super::compose::tracker_prompt(&s, &serde_json::to_string(&view).unwrap(), &reply, None, true, false);
         let started = std::time::Instant::now();

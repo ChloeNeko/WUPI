@@ -1,9 +1,16 @@
 //! Personal evidence is journaled with the message that delivered it. Never infer a
 //! listener from a name inside a story, an internal thought, or a global memory hit.
 use super::{Result, World, clock, err, memory, minds, speech};
-use rusqlite::params;
+use rusqlite::{params,OptionalExtension};
 
 type Roster = [(i64, String)];
+
+#[derive(Default)]
+pub(super) struct Barriers {
+    pub(super) sight: std::collections::HashSet<i64>,
+    sound: std::collections::HashSet<i64>,
+    distant: std::collections::HashSet<i64>,
+}
 
 /// Talk everyone present overheard is kept beside personal evidence, but never counts as knowing
 /// someone, never crowds out what a person remembers, and asks for no reaction of its own.
@@ -38,6 +45,7 @@ impl ReactionJob {
             reaction.fear = 0;
             reaction.secret.clear();
             reaction.peer_only = true;
+            reaction.facet.clear();
         }
     }
 }
@@ -650,7 +658,7 @@ pub(super) fn listener(room: &Roster, text: &str) -> Option<i64> {
 impl World {
     /// Only split a turn that can be answered by the named listeners alone.
     /// Actions and transactions still need the shared scene and referee.
-    pub(crate) fn dialogue_parts(&self, player: &str, text: &str, cues: &[String], turn: &str) -> Result<Vec<DialoguePart>> {
+    pub(crate) fn dialogue_parts(&self, player: &str, text: &str, cues: &[String], turn: &str, semantic:Option<(&[f32],f32)>) -> Result<Vec<DialoguePart>> {
         let skip = || Ok(Vec::new());
         if speech::is_ooc(text) || !speech::has_speech(text) || self.disguise()?.is_some() {
             return skip();
@@ -658,6 +666,7 @@ impl World {
         let Some(pid) = self.player()? else { return skip() };
         let Some(loc) = self.entity_location(pid)? else { return skip() };
         let room = self.audience(loc)?;
+        let blocked=self.barriers(&room,text)?;
         if room.is_empty() {
             return skip();
         }
@@ -678,8 +687,11 @@ impl World {
             if words(&line).split_whitespace().any(|word| matches!(word, "buy" | "sell" | "cost" | "pay" | "price" | "give" | "hire" | "trade" | "attack")) {
                 return skip();
             }
+            let shared = ids.len()>1;
+            let ids:Vec<_>=ids.into_iter().filter(|id|!blocked.sound.contains(id)).collect();
+            if ids.is_empty(){return skip()}
             quotes += 1;
-            if ids.len() > 1 && line.contains('?') {
+            if shared && line.contains('?') {
                 shared_questions.push((ids.clone(), line.clone()));
             }
             for id in ids {
@@ -701,6 +713,7 @@ impl World {
         }
         heard.sort_by_key(|(who, _)| order.iter().position(|id| id == who).unwrap_or(usize::MAX));
         let mut parts = Vec::new();
+        let semantic=semantic.filter(|_|heard.len()==1 && quotes==1);
         for (id, mut line) in heard {
             if self.knowledge("entity", id)?.is_none_or(|k| k == super::fog::SENSED) {
                 continue;
@@ -712,7 +725,7 @@ impl World {
             if !questions.is_empty() {
                 line = questions.join("\n");
             }
-            let mut view = self.speaker_view((id, name), player, &line, turn, line.contains('?'), false)?;
+            let mut view = self.speaker_view((id, name), player, &line, turn, line.contains('?'), false, semantic)?;
             if view.is_empty() {
                 continue;
             }
@@ -727,7 +740,7 @@ impl World {
         Ok(parts)
     }
 
-    fn audience(&self, loc: i64) -> Result<Vec<(i64, String)>> {
+    pub(crate) fn audience(&self, loc: i64) -> Result<Vec<(i64, String)>> {
         let mut q = self.db.prepare_cached("SELECT id,name FROM entities WHERE location_id=?1 AND kind='npc' AND alive=1 AND health>5 ORDER BY id").map_err(err)?;
         q.query_map([loc], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)
     }
@@ -777,13 +790,14 @@ impl World {
         let Some(pid) = self.player()? else { return Ok(None) };
         let Some(loc) = self.entity_location(pid)? else { return Ok(None) };
         let room = self.audience(loc)?;
-        let recipient = listener(&room, text);
+        let blocked=self.barriers(&room,text)?;
+        let recipient = listener(&room, text).filter(|id|!blocked.sound.contains(id));
         if cues.len() == 1 {
             let cue = named(&room, &cues[0]);
             if speech::has_speech(text) || words(text).starts_with("i ask ") {
                 return Ok(recipient.filter(|id| Some(*id) == cue));
             }
-            return Ok(cue);
+            return Ok(cue.filter(|id|!blocked.sound.contains(id)));
         }
         Ok(recipient)
     }
@@ -826,7 +840,11 @@ impl World {
                     participants += &format!("id {other}: {}\n", excerpt(who));
                 }
             }
-            let cast = self.cast_block(&[*id], player, false)?;
+            let mut cast = self.cast_block(&[*id], player, false)?;
+            let history = self.bond_history(*id, p)?;
+            if !history.is_empty() {
+                cast += &format!("\n<prior_reactions>Past feelings toward the player, subjective and possibly outdated.\n{history}</prior_reactions>");
+            }
             let happened = evidence.iter().take(8).map(|s| excerpt(s)).collect::<Vec<_>>().join("\n");
             let prior = self.earlier_evidence(*id, name, &happened, player_turn, reply)?.join("\n");
             let involves_player = evidence.iter().any(|line| {
@@ -851,33 +869,230 @@ impl World {
         Ok(jobs)
     }
 
+    // Resolve addresses against the full roster first. Filtering it early
+    // turns a blocked listener's namesake into an unambiguous addressee.
+    fn barriers(&self,room:&Roster,text:&str)->Result<Barriers> {
+        let mut barriers=self.active_barriers()?;
+        if room.is_empty(){return Ok(barriers)}
+        let scene=speech::without(text);
+        if !barriers.distant.is_empty() && !(speech::spoken(text).len()==1 && super::words::affirms(&scene,&["shout","yell","scream"])) {
+            barriers.sound.extend(&barriers.distant);
+        }
+        if super::words::any(&scene,&["asleep","headphones","earshot","closed door","cannot hear","can't hear"]){
+            for (id,name) in room {
+                let has=|phrases:&[&str]|phrases.iter().any(|s|super::words::affirms(&scene,&[&format!("{name} {s}")]));
+                if has(&["is asleep","falls asleep","is behind a closed door"]){
+                    barriers.sight.insert(*id);
+                    barriers.sound.insert(*id);
+                }else if has(&["puts on headphones","is wearing headphones","is out of earshot","cannot hear","can't hear"]){
+                    barriers.sound.insert(*id);
+                }
+            }
+        }
+        Ok(barriers)
+    }
+
+    pub(super) fn active_barriers(&self)->Result<Barriers>{
+        let mut barriers=Barriers::default();
+        let mut q=self.db.prepare_cached("SELECT x.actor,x.detail FROM episodes x INDEXED BY episode_active
+          WHERE x.kind='physical' AND x.until_at>?1 AND x.subject IN ('hearing','sleep','distance')
+          AND (x.subject<>'distance' OR x.place=(SELECT location_id FROM entities WHERE id=x.actor))
+          AND x.id=(SELECT max(id) FROM episodes WHERE actor=x.actor AND kind=x.kind AND subject=x.subject)").map_err(err)?;
+        for row in q.query_map([self.now()?],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).map_err(err)?{
+            let (id,detail)=row.map_err(err)?;
+            match detail.as_str(){
+                "asleep"|"behind a closed door"=>{barriers.sight.insert(id);barriers.sound.insert(id);}
+                "distant"=>{barriers.distant.insert(id);}
+                "clear"=>{}
+                _=>{barriers.sound.insert(id);}
+            }
+        }
+        Ok(barriers)
+    }
+
+    fn hear_reply_slice(&self, text:&str, before:&str, room:Option<&Roster>)->Result<()>{
+        if text.trim().is_empty(){return Ok(())}
+        let record=|chunk:&str|->Result<()>{
+            if chunk.trim().is_empty(){return Ok(())}
+            if room.is_some(){self.perceive(chunk,None,None,room)?}else{self.record_perceptions(chunk,None)?}
+            self.aloud_for(chunk,None,before,room)?;
+            self.physical(chunk,false)
+        };
+        // A change of hearing between quotes affects only subsequent lines.
+        // Keep private, written and attributed multi-speaker blocks intact.
+        if text.contains('[') || speech::private_exchange(text) || !speech::has_speech(text) ||
+            !super::words::any(text,&["headphones","asleep","wakes up","woke up","earshot","closed door","across the room","comes closer"]) {
+            return record(text)
+        }
+        let (mut start,mut offset)=(0,0);
+        for (said,part) in speech::pieces(text){
+            if said {offset+=part.len();continue}
+            for clause in part.split_inclusive(['.','!',';','\n']){
+                if super::words::any(clause,&["headphones","asleep","wakes up","woke up","earshot","closed door","across the room","comes closer"]){
+                    record(&text[start..offset])?;
+                    record(clause)?;
+                    start=offset+clause.len();
+                }
+                offset+=clause.len();
+            }
+        }
+        record(&text[start..])
+    }
+
+    pub(crate) fn hear_reply(&self,visible:&str,reply:&str,before:&str)->Result<()> {
+        let Some(pid)=self.player()? else{return Ok(())};
+        let Some(loc)=self.entity_location(pid)? else{return Ok(())};
+        let tx=self.tx()?;
+        let snapshot=self.db.prepare_cached("SELECT detail FROM episodes WHERE turn=?1 AND kind='audience' LIMIT 1").map_err(err)?
+            .query_row([&self.turn],|r|r.get::<_,String>(0)).optional().map_err(err)?;
+        if let Some(snapshot)=snapshot {
+            let (quote,old):(String,Vec<(i64,String)>)=serde_json::from_str(&snapshot).map_err(err)?;
+            let now=self.audience(loc)?;
+            let common=old.iter().filter(|p|now.contains(p)).cloned().collect::<Vec<_>>();
+            let record=|slice:&str,room:&Roster| self.hear_reply_slice(slice,before,Some(room));
+            // Only a unique, unspoken anchor can put an utterance on one
+            // side of the move. Ambiguous changes retain continuous witnesses.
+            let anchor=if quote.is_empty(){None}else{
+                let mut offset=0;
+                let mut hits=Vec::new();
+                for (spoken,part) in speech::pieces(visible) {
+                    if !spoken {hits.extend(part.match_indices(&quote).map(|(i,_)|offset+i));}
+                    offset+=part.len();
+                }
+                if hits.len()==1 { Some(hits[0]) } else { None }
+            };
+            if let Some(i)=anchor {
+                record(&visible[..i],&old)?;
+                record(&visible[i..],&now)?;
+            }else{record(visible,&common)?;}
+            if let Some(extra)=reply.strip_prefix(visible){self.aloud_for(extra,None,before,Some(&now))?;}
+        }else{
+            self.hear_reply_slice(visible,before,None)?;
+            if let Some(extra)=reply.strip_prefix(visible).filter(|s|!s.is_empty()){
+                self.record_aloud(extra,None,before)?;
+            }
+        }
+        tx.commit().map_err(err)
+    }
+
+    // Travel dialogue is heard only by confirmed companions until an explicit
+    // arrival. A quote about the road does not establish travel.
+    pub(crate) fn hear_journey(&self,text:&str,player:&str,focus:Option<&str>,companions:&[i64])->Result<()>{
+        static TRANSIT:std::sync::LazyLock<regex::Regex>=std::sync::LazyLock::new(||regex::Regex::new(r"(?i)\b(?:on (?:the|our|my) way|en route|during the (?:trip|drive|ride)|while (?:we |i )?(?:walk|drive|ride|travel)(?:ing)?|as (?:we|i) (?:walk|drive|ride|travel))\b").unwrap());
+        static ARRIVE:std::sync::LazyLock<regex::Regex>=std::sync::LazyLock::new(||regex::Regex::new(r"(?i)\b(?:upon arrival|after arriving|(?:we|i) (?:arrive|reach|enter|step inside|get there)|once (?:inside|there))\b").unwrap());
+        let mut offset=0;
+        let mut moving=false;
+        let mut arrival=text.len();
+        for (said,part) in speech::pieces(text){
+            if !said {
+                let start=if moving {Some(0)} else {TRANSIT.find(part).map(|m|m.end())};
+                if let Some(i)=start{
+                    moving=true;
+                    if let Some(m)=ARRIVE.find(&part[i..]){arrival=offset+i+m.start();break;}
+                }
+            }
+            offset+=part.len();
+        }
+        if !moving{return self.hear_segment(text,player,focus)}
+        let Some(pid)=self.player()? else{return Ok(())};
+        let Some(loc)=self.entity_location(pid)? else{return Ok(())};
+        let mut walking=self.audience(loc)?;
+        walking.retain(|(id,_)|companions.contains(id));
+        let tx=self.tx()?;
+        let road=&text[..arrival];
+        self.perceive(road,Some(player),Some(focus),Some(&walking))?;
+        self.aloud_for(road,Some(player),"",Some(&walking))?;
+        self.hear_segment(&text[arrival..],player,focus)?;
+        tx.commit().map_err(err)
+    }
+
+    /// The rest of what the player said on a turn that took them somewhere: everything after
+    /// `boundary` (see `continuity::crossing`), or the whole turn when their words don't show where
+    /// they set off. `left` is who was with them before. Then it's known only by those it can't have
+    /// missed: whoever made the trip too, whoever it names, and the one the story is with.
+    pub(crate) fn hear_crossing(&self, text: &str, boundary: Option<usize>, player: &str, focus: Option<&str>, left: &Roster) -> Result<()> {
+        let Some(pid) = self.player()? else { return Ok(()) };
+        let Some(loc) = self.entity_location(pid)? else { return Ok(()) };
+        let here = self.audience(loc)?;
+        let behind: Vec<(i64, String)> = left.iter().filter(|p| !here.contains(p)).cloned().collect();
+        let tx = self.tx()?;
+        if let Some(at) = boundary {
+            let came: Vec<i64> = left.iter().filter(|p| here.contains(p)).map(|p| p.0).collect();
+            self.hear_journey(&text[at..], player, focus, &came)?;
+            // “Good night, Oda!” called back from the door still reaches Oda.
+            let farewells: Vec<(i64, String)> = speech::spoken(&speech::without_messages(&text[at..]))
+                .into_iter()
+                .filter(|said| called(&here, said).is_none())
+                .filter_map(|said| Some((called(&behind, &said)?, said)))
+                .collect();
+            for (id, said) in farewells {
+                if let Some(person) = behind.iter().find(|p| p.0 == id) {
+                    self.perceive(&format!("“{said}”"), Some(player), Some(None), Some(std::slice::from_ref(person)))?;
+                }
+            }
+        } else {
+            let everyone: Vec<(i64, String)> = here.iter().chain(&behind).cloned().collect();
+            let partner = focus.and_then(|name| named(&everyone, name));
+            // Named in the telling or called by name; someone only talked about is neither.
+            let telling = speech::around(text);
+            let spoken: Vec<i64> = speech::spoken(text).iter().filter_map(|said| called(&everyone, said)).collect();
+            let sure = |p: &(i64, String)| left.contains(p) && here.contains(p) || Some(p.0) == partner || spoken.contains(&p.0) || minds::mentioned(&telling, &p.1);
+            let mut sure: Vec<(i64, String)> = everyone.iter().filter(|p| sure(p)).cloned().collect();
+            if sure.is_empty() && (here.is_empty() || behind.is_empty()) {
+                sure = everyone;
+            }
+            self.perceive(text, Some(player), Some(focus), Some(&sure))?;
+            self.aloud_for(text, Some(player), "", Some(&sure))?;
+        }
+        tx.commit().map_err(err)
+    }
+
+    pub(crate) fn hear_segment(&self,text:&str,player:&str,focus:Option<&str>)->Result<()>{
+        if text.trim().is_empty() || speech::is_ooc(text){return Ok(())}
+        let tx=self.tx()?;
+        self.record_words(text,player,focus)?;
+        self.record_aloud(text,Some(player),"")?;
+        tx.commit().map_err(err)
+    }
+
     /// Player dialogue is captured before travel. Narrated evidence is captured
     /// under the reply variant, so cycling it leaves the player's words in place.
     pub(crate) fn record_perceptions(&self, text: &str, speaker: Option<&str>) -> Result<()> {
-        self.perceive(text, speaker, None)
+        self.perceive(text, speaker, None, None)
     }
 
     /// The player's words, for whoever they were meant for even when no name says so. `partner` is
     /// the character the story is with, when it's with one.
     pub(crate) fn record_words(&self, text: &str, player: &str, partner: Option<&str>) -> Result<()> {
-        self.perceive(text, Some(player), Some(partner))
+        self.perceive(text, Some(player), Some(partner), None)
     }
 
-    fn perceive(&self, text: &str, speaker: Option<&str>, partner: Option<Option<&str>>) -> Result<()> {
+    fn perceive(&self, text: &str, speaker: Option<&str>, partner: Option<Option<&str>>, roster: Option<&Roster>) -> Result<()> {
         if self.turn.is_empty() || speech::is_ooc(text) {
             return Ok(());
         }
         let Some(pid) = self.player()? else { return Ok(()) };
         let Some(loc) = self.entity_location(pid)? else { return Ok(()) };
-        let room = self.audience(loc)?;
-        if room.is_empty() {
-            return Ok(());
-        }
+        let local;
+        let room = match roster { Some(list)=>list, None=>{local=self.audience(loc)?; &local} };
         let disguised = self.disguise()?.is_some();
         let speaker = if speaker.is_some() && disguised { Some("a disguised stranger") } else { speaker };
-        let mut rows = delivered(&room, text, speaker);
+        let mut rows = delivered(room, text, speaker);
         if let (Some(player), Some(partner)) = (speaker, partner) {
-            rows.extend(meant_for(&room, text, player, partner));
+            rows.extend(meant_for(room, text, player, partner));
+        }
+        if !rows.is_empty(){
+            let blocked=self.barriers(room,text)?;
+            rows.retain(|(id,line)|if line.starts_with("Witnessed:"){!blocked.sight.contains(id)}else{!blocked.sound.contains(id)});
+        }
+        if speaker.is_some() && speech::written_exchange(text) {
+            // A recipient may be elsewhere. Resolve against all identified
+            // contacts, refusing names that collide across locations.
+            let mut stmt=self.db.prepare_cached("SELECT e.id,e.name FROM entities e JOIN knowledge k ON k.subject='entity' AND k.subject_id=e.id
+              WHERE e.kind='npc' AND e.alive=1 AND k.state IN ('noticed','known')").map_err(err)?;
+            let contacts=stmt.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+            rows.retain(|(_,s)| !s.contains(" say (written claim):"));
+            rows.extend(delivered(&contacts,text,speaker).into_iter().filter(|(_,s)|s.contains(" say (written claim):")));
         }
         if disguised && speaker.is_none() {
             // The referee applies disguise recognition to observed actions.
@@ -906,22 +1121,29 @@ impl World {
     /// What was said out loud in front of everyone, kept for each person who was there, the
     /// speaker included, so anyone can be asked about it later.
     pub(crate) fn record_aloud(&self, text: &str, player: Option<&str>, before: &str) -> Result<()> {
+        self.aloud_for(text,player,before,None)
+    }
+
+    fn aloud_for(&self, text: &str, player: Option<&str>, before: &str, roster:Option<&Roster>) -> Result<()> {
         if self.turn.is_empty() || !speech::has_speech(text) {
             return Ok(());
         }
         let Some(pid) = self.player()? else { return Ok(()) };
         let Some(loc) = self.entity_location(pid)? else { return Ok(()) };
-        let room = self.audience(loc)?;
+        let local;
+        let room = match roster { Some(list)=>list, None=>{local=self.audience(loc)?; &local} };
         let player = if player.is_some() && self.disguise()?.is_some() { Some("a disguised stranger") } else { player };
-        let lines = if room.is_empty() { Vec::new() } else { aloud(&room, text, player, before) };
+        let lines = if room.is_empty() { Vec::new() } else { aloud(room, text, player, before) };
         if lines.is_empty() {
             return Ok(());
         }
         let tx = self.tx()?;
         let now = self.now()?;
+        let blocked=self.barriers(room,text)?;
         for (who, line) in lines {
             let body = format!("Aloud, {who} said: “{line}”");
-            for (id, _) in &room {
+            for (id, _) in room {
+                if blocked.sound.contains(id){continue}
                 // Told it in person already, and that's how they remember it.
                 let heard: String = self.db.query_row(
                     "SELECT COALESCE(group_concat(text,char(10)),'') FROM npc_memories WHERE entity_id=?1 AND source_turn=?2 AND text LIKE 'Heard %'",
@@ -945,16 +1167,17 @@ impl World {
     /// that match the question. "What ship?" shares no word with "The Nautilus, at dawn".
     pub(super) fn aloud_evidence(&self, id: i64, name: &str, query: &str, player_turn: &str) -> Result<Vec<String>> {
         let row = |r: &rusqlite::Row| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?));
-        let mut rows: Vec<(i64, i64, String)> = Vec::new();
+        let mut recent: Vec<(i64, i64, String)> = Vec::new();
         {
             let mut q = self
                 .db
                 .prepare_cached(&format!("SELECT id,at,text FROM npc_memories WHERE entity_id=?1 AND source_turn IS NOT ?2 AND NOT {} ORDER BY id DESC LIMIT 8", personal("text")))
                 .map_err(err)?;
             for hit in q.query_map(params![id, player_turn], row).map_err(err)? {
-                rows.push(hit.map_err(err)?);
+                recent.push(hit.map_err(err)?);
             }
         }
+        let mut rows = Vec::new();
         if let Some(search) = memory::fts_query(&asked(query, name)) {
             let mut q = self
                 .db
@@ -968,13 +1191,25 @@ impl World {
                 rows.push(hit.map_err(err)?);
             }
         }
-        rows.sort();
-        rows.dedup();
-        Ok(rows.into_iter().map(|(_, at, s)| format!("{} — {}", clock::describe(at), excerpt(&s))).collect())
+        // Matching dialogue has priority over filler, even if it is old.
+        // Fill remaining room with recent talk, then restore delivery order.
+        let mut budget = 1600_usize;
+        let mut seen = std::collections::HashSet::new();
+        let mut chosen = Vec::new();
+        for (id, at, s) in rows.into_iter().chain(recent) {
+            if !seen.insert(id) { continue; }
+            let line = format!("{} — {}", clock::describe(at), excerpt(&s));
+            if let Some(left) = budget.checked_sub(line.len()+1) {
+                chosen.push((at,id,line));
+                budget = left;
+            }
+        }
+        chosen.sort_by_key(|&(at,id,_)| (at,id));
+        Ok(chosen.into_iter().map(|(_,_,s)|s).collect())
     }
 
     pub(crate) fn perceived_turn(&self, id: i64, player_turn: &str, reply: &str) -> Result<Vec<String>> {
-        let mut q = self.db.prepare_cached(&format!("SELECT text FROM npc_memories WHERE entity_id=?1 AND source_turn IN (?2,?3) AND {} ORDER BY id", personal("text"))).map_err(err)?;
+        let mut q = self.db.prepare_cached(&format!("SELECT text FROM npc_memories m WHERE entity_id=?1 AND source_turn IN (?2,?3) AND NOT EXISTS(SELECT 1 FROM evidence_notes x WHERE x.owner=m.entity_id AND x.source=m.source_turn AND x.original=m.text) AND {} ORDER BY id", personal("text"))).map_err(err)?;
         q.query_map(params![id, player_turn, reply], |r| r.get(0)).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)
     }
 
@@ -990,15 +1225,18 @@ impl World {
         let mut rows = Vec::new();
         let mine = format!(
             "SELECT m.at,m.id,m.text,rank FROM npc_memory_fts JOIN npc_memories m ON m.id=npc_memory_fts.rowid
-                WHERE npc_memory_fts MATCH ?1 AND m.entity_id=?2 AND m.source_turn IS NOT ?3 AND m.source_turn IS NOT ?4
+                WHERE NOT EXISTS(SELECT 1 FROM evidence_notes x WHERE x.owner=m.entity_id AND x.source=m.source_turn AND x.original=m.text) AND npc_memory_fts MATCH ?1 AND m.entity_id=?2 AND m.source_turn IS NOT ?3 AND m.source_turn IS NOT ?4
                 AND m.text NOT LIKE 'Heard % say (question):%' AND {}",
             personal("m.text")
         );
         for (sql, kind) in [
             (mine.as_str(), 0),
             (
-                "SELECT b.at,b.fact_id,CASE WHEN b.how='saw' THEN 'Witnessed: ' ELSE 'Told (claim): ' END || f.summary,rank
+                "SELECT b.at,b.fact_id,CASE WHEN b.how='saw' THEN 'Witnessed: ' ELSE 'Told (claim): ' ||
+                CASE WHEN b.confidence<50 THEN '(uncertain) ' ELSE '' END ||
+                CASE WHEN src.name IS NOT NULL THEN 'via '||src.name||' — ' ELSE '' END END || f.summary,rank
                 FROM fact_fts JOIN facts f ON f.id=fact_fts.rowid JOIN beliefs b ON b.fact_id=f.id
+                LEFT JOIN entities src ON src.id=b.from_id AND (src.kind='player' OR EXISTS(SELECT 1 FROM knowledge k WHERE k.subject='entity' AND k.subject_id=src.id AND k.state='known'))
                 WHERE fact_fts MATCH ?1 AND b.entity_id=?2 AND b.source_turn IS NOT ?3 AND b.source_turn IS NOT ?4",
                 1,
             ),

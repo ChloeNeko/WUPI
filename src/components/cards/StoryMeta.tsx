@@ -21,7 +21,7 @@ export function useGlances(chatIds: string[]): Record<string, Glance> {
 }
 
 /** Who a story is played as: its Player Card, or the profile name. */
-export function playedAs(chat: Chat, players: PlayerCard[], callName: string): string {
+export function playedAs(chat: Pick<Chat, "playerId">, players: PlayerCard[], callName: string): string {
   const pc = chat.playerId ? players.find((p) => p.id === chat.playerId) : undefined;
   return pc?.name.trim() || callName.trim() || "Traveler";
 }

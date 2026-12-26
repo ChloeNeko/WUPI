@@ -373,8 +373,10 @@ async fn a_reading_overtaken_by_the_story_is_done_again_for_the_newest() {
     exchanges(&mut s, 0, 1);
     let first = tokio::spawn(ai.clone().keep_threads(Arc::new(s.clone()), ai.bump("turns")));
     // Two more turns come in while the first is read: the last one's reading counts.
+    while read(&fake).is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     for i in 1..3 {
-        tokio::time::sleep(Duration::from_millis(60)).await;
         exchanges(&mut s, i, 1);
         ai.clone().keep_threads(Arc::new(s.clone()), ai.bump("turns")).await;
     }
@@ -587,6 +589,92 @@ async fn a_story_goes_on_in_the_setting_it_is_brought_into() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A branch stands where the story stood at the message it was made at, and the story it came
+/// from never notices.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_branch_goes_on_from_an_earlier_moment_and_the_story_stays() {
+    let fake = Fake::new(model);
+    let (ai, dir) = start("branch", &fake);
+    let mut s = opened("trunk", SQUARE);
+    s.history.push(message("p1", "player", "I look at the boy."));
+    ai.resolve_turn(&s).await.unwrap().unwrap();
+    s.history.push(message("n1", "narrator", "The boy waves back."));
+    ai.sync_world(&s).unwrap();
+    let trunk = ai.world("trunk").unwrap();
+    let then = lock(&trunk).now().unwrap();
+    // What two later messages did.
+    {
+        let mut w = lock(&trunk);
+        w.set_turn("p2", "").unwrap();
+        w.advance(600).unwrap();
+        w.set_meta("later", "1").unwrap();
+        w.set_turn("n2", "v").unwrap();
+        w.record_death().unwrap();
+        w.set_turn("", "").unwrap();
+    }
+    let kept: Vec<String> = s.history.iter().map(|m| m.id.clone()).collect();
+    ai.new_save("limb", || {
+        ai.copy_story("trunk", "limb", false)?;
+        lock(&*ai.world("limb")?).cut_to(&kept).map(|_| ())
+    })
+    .unwrap();
+    let at = glance_at(&ai.paths, "limb").unwrap();
+    assert_eq!((at.time, at.fallen), (crate::world::clock::describe(then), false));
+    {
+        let limb = ai.world("limb").unwrap();
+        let w = lock(&limb);
+        assert!(w.meta("later").unwrap().is_none() && w.now().unwrap() == then);
+    }
+    let mut t = s.clone();
+    t.chat_id = "limb".into();
+    t.history.push(message("p2b", "player", "I look at the boy."));
+    let starts = fake.wrote(START).len();
+    ai.sync_world(&t).unwrap();
+    ai.resolve_turn(&t).await.unwrap().unwrap();
+    assert_eq!(fake.wrote(START).len(), starts, "nothing already made is made again");
+    assert_eq!(stands_at(&ai, "limb"), stands_at(&ai, "trunk"));
+    assert!(glance_at(&ai.paths, "trunk").unwrap().fallen, "the first story keeps its ending");
+    assert_eq!(lock(&trunk).now().unwrap(), then + 600);
+    // One that fails partway leaves nothing behind.
+    assert!(ai.new_save("broken", || ai.copy_story("trunk", "broken", false).and(Err("no".into()))).is_err());
+    assert!(!ai.paths.story_dir("broken").exists());
+    drop(trunk);
+    drop(ai);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What the hours did to the player's body between turns reaches the narrator, on one turn only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_poison_that_ran_out_between_turns_is_told_on_the_next_one() {
+    let fake = Fake::new(model);
+    let (ai, dir) = start("bodynews", &fake);
+    let mut s = opened("bodynews", SQUARE);
+    s.history.push(message("p1", "player", "I look at the boy."));
+    ai.resolve_turn(&s).await.unwrap().unwrap();
+    s.history.push(message("n1", "narrator", "The boy waves back."));
+    ai.sync_world(&s).unwrap();
+    {
+        let world = ai.world("bodynews").unwrap();
+        let mut w = lock(&world);
+        w.set_turn("n1", &story::variant("The boy waves back.")).unwrap();
+        let p = w.player().unwrap().unwrap();
+        w.add_effect(p, "nightshade", "poison", 1).unwrap();
+        w.advance(90).unwrap();
+        w.set_turn("", "").unwrap();
+    }
+    s.history.push(message("p2", "player", "I look at the boy."));
+    let told = ai.resolve_turn(&s).await.unwrap().unwrap().note;
+    let event = told.split_once("<event>").and_then(|(_, t)| t.split_once("</event>")).map(|(e, _)| e).unwrap_or_default();
+    assert!(event.contains("The poison has left"), "{told}");
+    s.history.push(message("n2", "narrator", "The boy laughs."));
+    ai.sync_world(&s).unwrap();
+    s.history.push(message("p3", "player", "I look at the boy."));
+    let next = ai.resolve_turn(&s).await.unwrap().unwrap().note;
+    assert!(!next.contains("The poison has left"), "{next}");
+    drop(ai);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_half_built_opening_is_finished_for_the_turn_or_dropped() {
     let fake = Fake::new(|p| {
@@ -662,25 +750,30 @@ async fn long_history_preserves_valid_recall_and_drops_superseded_private_and_pl
         {"id":"p2","role":"player","text":"I wait."},
         {"id":"n2","role":"narrator","text":"The user wants me to rewrite the alabaster passage."}
     ]));
-    for i in 3..=1004 {
-        s.history.push(message(&format!("p{i}"), "player", "I walk down the street."));
-        s.history.push(message(&format!("n{i}"), "narrator", "Another house comes into view."));
-    }
     let world = ai.world("turns").unwrap();
     lock(&world).ensure_player("Wren","Westport").unwrap();
-    ai.sync_memory(&s).unwrap();
-    let indexed = || lock(&world).pending_passages(3000).unwrap().into_iter().map(|(_,t)| t).collect::<Vec<_>>().join("\n");
-    let text = indexed();
-    assert!(text.contains("Amberwick"));
-    for private in ["Rowan Grey", "quartzstone", "alabaster"] { assert!(!text.contains(private)); }
-    s.history.push(message("ask", "player", "Where is Amberwick?"));
-    let recalled = ai.recall_for(&s, 1980, &[], &Query::default());
-    assert!(recalled.memories.iter().any(|m| m.text.contains("violet star")));
-    s.history[1].text = "A copper arrow marks the trail to Amberwick.".into();
-    ai.sync_memory(&s).unwrap();
-    let recalled = ai.recall_for(&s, 1980, &[], &Query::default());
-    assert!(recalled.memories.iter().any(|m| m.text.contains("copper arrow")));
-    assert!(!indexed().contains("violet star"));
+    let indexed = || lock(&world).pending_passages(10000).unwrap().into_iter().map(|(_,t)| t).collect::<Vec<_>>().join("\n");
+    for count in [2000, 5000, 10000] {
+        for i in s.history.len()/2..count/2 {
+            s.history.push(message(&format!("p{i}"), "player", "I walk down the street."));
+            s.history.push(message(&format!("n{i}"), "narrator", "Another house comes into view."));
+        }
+        assert_eq!(s.history.len(), count);
+        ai.sync_memory(&s).unwrap();
+        let text = indexed();
+        assert!(text.contains("Amberwick"));
+        for private in ["Rowan Grey", "quartzstone", "alabaster"] { assert!(!text.contains(private)); }
+        s.history.push(message("ask", "player", "Where is Amberwick?"));
+        let recalled = ai.recall_for(&s, count - 30, &[], &Query::default());
+        assert!(recalled.memories.iter().any(|m| m.text.contains("violet star")));
+        let original = std::mem::replace(&mut s.history[1].text, "A copper arrow marks the trail to Amberwick.".into());
+        ai.sync_memory(&s).unwrap();
+        let recalled = ai.recall_for(&s, count - 30, &[], &Query::default());
+        assert!(recalled.memories.iter().any(|m| m.text.contains("copper arrow")));
+        assert!(!indexed().contains("violet star"));
+        s.history[1].text = original;
+        s.history.pop();
+    }
     drop(world);
     drop(ai);
     let _ = std::fs::remove_dir_all(dir);

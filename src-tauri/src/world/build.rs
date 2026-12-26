@@ -744,10 +744,38 @@ pub struct Budget {
     pub exits_max: usize,
     /// How many things in the place may be hidden.
     pub hidden: usize,
+    /// The most any one thing here is worth, goods for sale aside (one of VALUES).
+    pub finest: &'static str,
+}
+
+/// How fine the finest thing in a place is. Mostly what its people could own; now and then luck,
+/// or the danger that kept others away, left something better.
+fn roll_finest(referee: &mut Referee, wealth: usize, danger: i32) -> &'static str {
+    let luck = referee.rarity().threat_bonus();
+    let kept = if danger >= 7 { 2 } else if danger >= 4 { 1 } else { 0 };
+    match luck + kept + if wealth >= 5 { 2 } else if wealth >= 3 { 1 } else { 0 } {
+        0 => "ordinary",
+        1 | 2 => "costly",
+        3 | 4 => "precious",
+        _ => "priceless",
+    }
+}
+
+/// Holds a place's things to its finest. What's for sale is a trader's business, and what the
+/// story already told of (`told`: the request, with the card and the Codex) is as fine as it says.
+pub fn temper(items: &mut [ItemIn], finest: &str, told: &str) {
+    let rank = |v: &str| VALUES.iter().position(|x| *x == v).unwrap_or(1);
+    let told = format!(" {} ", simplify(told));
+    for it in items.iter_mut().filter(|i| !i.for_sale && rank(&i.value) > rank(finest)) {
+        let name = simplify(&it.name);
+        if name.is_empty() || !told.contains(&format!(" {name} ")) {
+            it.value = finest.into();
+        }
+    }
 }
 
 /// Rolls what a place may hold from what kind of place it is and how dangerous.
-pub fn roll_budget(referee: &mut Referee, kind: &str, danger: i32) -> Budget {
+pub fn roll_budget(referee: &mut Referee, kind: &str, danger: i32, wealth: usize) -> Budget {
     let d = danger.clamp(0, 10);
     let busy = matches!(kind, "street" | "square" | "market" | "dock" | "settlement" | "hall");
     let wild = wild_kind(kind);
@@ -765,6 +793,7 @@ pub fn roll_budget(referee: &mut Referee, kind: &str, danger: i32) -> Budget {
         exits_min: if wild { 1 } else { 0 },
         exits_max: if busy || wild { 4 } else { 3 },
         hidden: if d >= 3 || wild { 2 } else { 1 },
+        finest: roll_finest(referee, wealth, d),
     }
 }
 
@@ -1681,7 +1710,7 @@ impl World {
         for e in v.entities.iter().filter(|e| e.state != SENSED && e.condition != "dead") {
             let (detail, activity): (String, String) = self
                 .db
-                .query_row("SELECT e.detail, COALESCE(m.activity, '') FROM entities e LEFT JOIN npc_minds m ON m.entity_id = e.id WHERE e.id = ?1", params![e.id], |r| {
+                .query_row("SELECT e.detail, COALESCE(m.doing, '') FROM entities e LEFT JOIN current_minds m ON m.entity_id = e.id WHERE e.id = ?1", params![e.id], |r| {
                     Ok((r.get(0)?, r.get(1)?))
                 })
                 .map_err(err)?;
@@ -2149,8 +2178,25 @@ mod tests {
         assert!(!names.iter().any(|n| n.contains("Letter") || n.contains("Knife") || n.contains("Coins")), "{names:?}");
     }
 
+    #[test]
+    fn finds_are_as_fine_as_the_dice_allow() {
+        let mut r = Referee::seeded(5);
+        let mut tally = std::collections::HashMap::new();
+        for _ in 0..2000 {
+            *tally.entry(roll_budget(&mut r, "building", 1, 2).finest).or_insert(0) += 1;
+        }
+        assert!(tally["ordinary"] > 1000 && tally.contains_key("costly"), "{tally:?}");
+        assert!(tally.get("priceless").copied().unwrap_or(0) < 40, "{tally:?}");
+        let rich = (0..400).filter(|_| roll_budget(&mut r, "dungeon", 8, 5).finest == "ordinary").count();
+        assert_eq!(rich, 0, "a deadly, wealthy place is worth the trouble");
+        let item = |name: &str, value: &str, for_sale: bool| ItemIn { name: name.into(), value: value.into(), for_sale, ..Default::default() };
+        let mut items = vec![item("Gold Idol", "priceless", false), item("tin cup", "cheap", false), item("Silk Bolt", "precious", true), item("The Sunken Crown", "priceless", false)];
+        temper(&mut items, "costly", "<lore>Everyone knows the sunken crown lies here.</lore>");
+        assert_eq!(items.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), ["costly", "cheap", "precious", "priceless"]);
+    }
+
     fn built_with_exits(w: &World, loc: i64, exits: &[&str]) {
-        let budget = Budget { people_max: 0, hostiles: 0, hostile_tier: 1, items_max: 0, features_max: 0, exits_min: 0, exits_max: 4, hidden: 0 };
+        let budget = Budget { people_max: 0, hostiles: 0, hostile_tier: 1, items_max: 0, features_max: 0, exits_min: 0, exits_max: 4, hidden: 0, finest: "priceless" };
         let exits: Vec<serde_json::Value> = exits.iter().map(|n| json!({ "name": n, "kind": "room", "way": "door", "summary": "", "hidden": 0 })).collect();
         let b: BuildIn = serde_json::from_value(json!({ "place": { "light": "dim", "summary": "" }, "exits": exits, "people": [], "items": [], "features": [] })).unwrap();
         w.db.execute("UPDATE locations SET built = 0 WHERE id = ?1", params![loc]).unwrap();
@@ -2371,7 +2417,7 @@ mod tests {
 
     #[test]
     fn a_place_is_asked_for_in_three_parts_that_add_up_to_the_whole() {
-        let budget = Budget { people_max: 3, hostiles: 1, hostile_tier: 4, items_max: 5, features_max: 4, exits_min: 1, exits_max: 4, hidden: 2 };
+        let budget = Budget { people_max: 3, hostiles: 1, hostile_tier: 4, items_max: 5, features_max: 4, exits_min: 1, exits_max: 4, hidden: 2, finest: "priceless" };
         let keys = |v: &Value| v["properties"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
         let whole = keys(&build_schema(&budget));
         let parts: Vec<String> = [build_place_schema(&budget), build_people_schema(&budget), build_things_schema(&budget, 2)].iter().flat_map(keys).collect();
@@ -2389,7 +2435,7 @@ mod tests {
 
     #[test]
     fn a_place_built_while_the_player_waits_is_leaner_but_no_safer() {
-        let budget = Budget { people_max: 4, hostiles: 2, hostile_tier: 5, items_max: 5, features_max: 4, exits_min: 1, exits_max: 4, hidden: 2 };
+        let budget = Budget { people_max: 4, hostiles: 2, hostile_tier: 5, items_max: 5, features_max: 4, exits_min: 1, exits_max: 4, hidden: 2, finest: "priceless" };
         let lean = budget.clone().hurried();
         assert_eq!((lean.people_max, lean.items_max, lean.features_max, lean.exits_max), (2, 3, 2, 3));
         assert_eq!((lean.hostiles, lean.hostile_tier, lean.exits_min, lean.hidden), (2, 5, 1, 2), "danger and the ways on are as rolled");
@@ -2402,7 +2448,7 @@ mod tests {
         let p = w.add_entity("player", "Wren", None, 2).unwrap();
         w.apply_start(&mut Referee::seeded(3), p, &start()).unwrap();
         let street = w.find_location("Harbor Street").unwrap().unwrap();
-        let budget = Budget { people_max: 1, hostiles: 1, hostile_tier: 4, items_max: 1, features_max: 1, exits_min: 0, exits_max: 1, hidden: 1 };
+        let budget = Budget { people_max: 1, hostiles: 1, hostile_tier: 4, items_max: 1, features_max: 1, exits_min: 0, exits_max: 1, hidden: 1, finest: "priceless" };
         let b: BuildIn = serde_json::from_value(json!({
             "place": { "light": "dim", "summary": "Cobbles slick with rain." },
             "exits": [ { "name": "The Drowned Lantern", "kind": "building", "way": "door", "summary": "", "hidden": 0 },

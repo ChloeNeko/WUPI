@@ -348,7 +348,8 @@ pub async fn stream(
     // The online API first, when it takes this job, up to API_TRIES times while it fails before
     // writing anything. If it never answers, narration fails and the player is asked whether the
     // local model takes over (api::notify). If it fails partway, the local model carries on from
-    // the words already shown (the prompt ends inside the model's turn, so they continue it). The
+    // the words already shown (the prompt ends inside the model's turn, so they continue it):
+    // whole sentences, so a reply that breaks off or hits its limit never leaves half of one. The
     // opening is held back until it's clear it isn't a refusal (refusal.rs): a reply that is one
     // is dropped unseen and the local model writes the turn.
     if let Some(c) = routed {
@@ -374,12 +375,15 @@ pub async fn stream(
             let mut shown = String::new();
             let mut gate = Gate::default();
             let mut prose = super::prose::Gate::new(false);
+            let mut sentences = super::prose::Sentences::default();
+            let mut limited = false;
             let mut refused_now = false;
             let mut stopped = false;
             let mut pass = |t: &str| {
                 match gate.push(t) {
                     Step::Hold => true,
                     Step::Pass(p) => {
+                        let p = sentences.push(&p);
                         if p.is_empty() {
                             return true;
                         }
@@ -394,7 +398,7 @@ pub async fn stream(
                     }
                 }
             };
-            let r = super::api::stream(&c, &body, cancel, |t| {
+            let r = super::api::stream(&c, &body, cancel, &mut limited, |t| {
                 text.push_str(t);
                 let visible = prose.push(t);
                 visible.is_empty() || pass(&visible)
@@ -416,11 +420,18 @@ pub async fn stream(
             if ended && !refused_now && !stopped {
                 match gate.finish() {
                     Step::Refused => refused_now = true,
-                    Step::Pass(p) if !p.is_empty() => {
-                        shown.push_str(&p);
-                        let _ = piece(&p);
+                    Step::Pass(p) => {
+                        let mut p = sentences.push(&p);
+                        // Broken off: the local model, or the next try, writes that sentence.
+                        if r.is_ok() {
+                            p += &sentences.finish(limited);
+                        }
+                        if !p.is_empty() {
+                            shown.push_str(&p);
+                            let _ = piece(&p);
+                        }
                     }
-                    _ => {}
+                    Step::Hold => {}
                 }
             }
             match r {

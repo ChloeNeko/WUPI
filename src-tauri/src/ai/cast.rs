@@ -70,14 +70,14 @@ impl Ai {
         Some(note)
     }
 
-    fn separate_voices(&self, s: &StoryIn, turn: Option<&Resolved>) -> Result<Vec<Request>, String> {
+    fn separate_voices(&self, s: &StoryIn, turn: Option<&Resolved>,query:&Query) -> Result<Vec<Request>, String> {
         let Some(last) = s.history.last() else { return Ok(Vec::new()) };
         if !compose::has_cast(s) || !speech::has_speech(&last.text) {
             return Ok(Vec::new());
         }
         let Some(note) = self.dialogue_note(s, turn) else { return Ok(Vec::new()) };
         let world = self.world(&s.chat_id)?;
-        let parts = lock(&world).dialogue_parts(&compose::clean(&s.player.name), &last.text, &last.cue, &last.id)?;
+        let parts = lock(&world).dialogue_parts(&compose::clean(&s.player.name), &last.text, &last.cue, &last.id,query.personal())?;
         if parts.is_empty() {
             return Ok(Vec::new());
         }
@@ -106,7 +106,7 @@ impl Ai {
                     part.view,
                     compose::untag(&compose::clean(&part.heard))
                 );
-                let system = format!("{}\n{}", prompt::PERSONAL_ANSWER, prompt::LINE_ONLY);
+                let system = format!("{}\n{}\n{}", prompt::PERSONAL_ANSWER, compose::distance_line(s), prompt::LINE_ONLY);
                 format!("{}{}{}{}", compose::BOS, compose::turn("system", &system), compose::turn("user", &user), compose::MODEL_OPEN)
             } else {
                 let user = format!(
@@ -115,7 +115,8 @@ impl Ai {
                     part.view,
                     compose::untag(&compose::clean(&part.heard))
                 );
-                format!("{}{}{}{}", compose::BOS, compose::turn("system", prompt::PERSONAL_LINE), compose::turn("user", &user), compose::MODEL_OPEN)
+                let system = format!("{}\n{}", prompt::PERSONAL_LINE, compose::distance_line(s));
+                format!("{}{}{}{}", compose::BOS, compose::turn("system", &system), compose::turn("user", &user), compose::MODEL_OPEN)
             };
             requests.push(Request { speaker: Some(name), prompt });
         }
@@ -127,7 +128,7 @@ impl Ai {
 
     pub(super) async fn reply_requests(&self, s: &StoryIn, open: Open, turn: Option<&Resolved>, query: &Query) -> Result<Vec<Request>, String> {
         if open == Open::Reply {
-            let voices = self.separate_voices(s, turn)?;
+            let voices = self.separate_voices(s, turn,query)?;
             if !voices.is_empty() {
                 return Ok(voices);
             }

@@ -15,10 +15,12 @@
 //!
 //! Nothing is taken away before what replaces it is written and checked, so a restore that fails
 //! or is cut off anywhere leaves each story whole, as it was or as the backup has it (`recover`).
+//!
+//! WUPI makes backups on its own too (backup/auto.rs).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -28,6 +30,8 @@ use tauri::{AppHandle, State};
 
 use crate::ai::AiState;
 use crate::folder;
+
+pub mod auto;
 
 /// The library's folders in Data, as they're named in a backup too.
 const LIBRARY: [&str; 3] = ["Cards", "Codex", "Player"];
@@ -78,7 +82,7 @@ fn id_of(bytes: &[u8]) -> Option<String> {
 pub async fn app_backup(app: AppHandle) -> Result<String, String> {
     use tauri_plugin_opener::OpenerExt;
     let (data, dir) = (folder::data(), folder::backups());
-    let path = tauri::async_runtime::spawn_blocking(move || crate::store::alone(|| write_backup(&data, &dir))).await.map_err(io)??;
+    let path = tauri::async_runtime::spawn_blocking(move || auto::ahead(|| crate::store::alone(|| write_backup(&data, &dir)))).await.map_err(io)??;
     crate::logs::line(&format!("[backup] written to {}", path.display()));
     let _ = app.opener().reveal_item_in_dir(&path);
     Ok(path.display().to_string())
@@ -105,56 +109,90 @@ fn write_backup(data: &Path, dir: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn put(zip: &mut zip::ZipWriter<fs::File>, name: &str, bytes: &[u8]) -> Result<(), String> {
+    put_from(zip, name, bytes.len() as u64, &mut &bytes[..])
+}
+
+fn put_from(zip: &mut zip::ZipWriter<fs::File>, name: &str, len: u64, from: &mut impl Read) -> Result<(), String> {
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(len >= u32::MAX as u64);
+    zip.start_file(name, options).map_err(io)?;
+    std::io::copy(from, zip).map(|_| ()).map_err(io)
+}
+
+/// A story's files as they go into a backup, read before any of them is written there.
+struct Staged {
+    files: Vec<(String, Vec<u8>)>,
+    world: Option<Scratch>,
+}
+
+/// A copy of a world in the cache folder, gone once it's been used.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+impl Staged {
+    fn write(&self, zip: &mut zip::ZipWriter<fs::File>, at: &str) -> Result<(), String> {
+        for (name, bytes) in &self.files {
+            put(zip, &format!("{at}/{name}"), bytes)?;
+        }
+        if let Some(world) = &self.world {
+            let mut f = fs::File::open(&world.0).map_err(io)?;
+            let len = f.metadata().map_err(io)?.len();
+            put_from(zip, &format!("{at}/world.db"), len, &mut f)?;
+        }
+        Ok(())
+    }
+}
+
+/// Reads a story for a backup. Its world is copied whole through SQLite, so one being written
+/// right now still comes out complete. The copy waits in `scratch`, which is safe to lose.
+fn stage(story: &Path, scratch: &Path) -> Result<Staged, String> {
+    let mut files = Vec::new();
+    for f in entries(story, false, false)? {
+        let Some(name) = f.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        if story_file(&name) {
+            files.push((name, fs::read(&f).map_err(io)?));
+        }
+    }
+    let db = story.join("world.db");
+    if !db.try_exists().map_err(io)? {
+        return Ok(Staged { files, world: None });
+    }
+    crate::world::memory::register_vec();
+    let folder_name = story.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let copy = Scratch(scratch.join(format!("backup-{folder_name}.db")));
+    let _ = fs::remove_file(&copy.0);
+    (|| {
+        let c = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(io)?;
+        c.busy_timeout(Duration::from_secs(10)).map_err(io)?;
+        c.execute("VACUUM INTO ?1", [copy.0.to_string_lossy().into_owned()]).map(|_| ()).map_err(io)
+    })()
+    .map_err(|e| format!("couldn't copy the world of the story in {folder_name}: {e}"))?;
+    Ok(Staged { files, world: Some(copy) })
+}
+
 fn write_zip(data: &Path, to: &Path) -> Result<(), String> {
     let mut zip = zip::ZipWriter::new(fs::File::create(to).map_err(io)?);
-    let add = |zip: &mut zip::ZipWriter<fs::File>, name: &str, bytes: &[u8]| -> Result<(), String> {
-        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(bytes.len() as u64 >= u32::MAX as u64);
-        zip.start_file(name, options).map_err(io)?;
-        zip.write_all(bytes).map_err(io)
-    };
     for kind in LIBRARY {
         for f in json_files(&data.join(kind))? {
             let Some(name) = f.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
-            add(&mut zip, &format!("{kind}/{name}"), &fs::read(&f).map_err(io)?)?;
+            put(&mut zip, &format!("{kind}/{name}"), &fs::read(&f).map_err(io)?)?;
         }
     }
-    let saves = data.join("Saves");
-    let stories = entries(&saves, true, true)?;
-    // Each world is copied whole through SQLite, so one being written right now still comes out
-    // complete. The copy waits in the cache folder, which is safe to lose.
+    let stories = entries(&data.join("Saves"), true, true)?;
     let scratch = data.join("Cache");
     fs::create_dir_all(&scratch).map_err(io)?;
-    crate::world::memory::register_vec();
     for story in stories {
         let Some(folder_name) = story.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
-        let files = entries(&story, false, false)?;
-        if !files.iter().any(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("chat.json"))) {
-            continue;
-        }
-        for f in files {
-            let Some(name) = f.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
-            if story_file(&name) {
-                add(&mut zip, &format!("Saves/{folder_name}/{name}"), &fs::read(&f).map_err(io)?)?;
-            }
-        }
-        let db = story.join("world.db");
-        if db.try_exists().map_err(io)? {
-            let copy = scratch.join(format!("backup-{folder_name}.db"));
-            let _ = fs::remove_file(&copy);
-            let made = (|| -> Result<Vec<u8>, String> {
-                let c = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(io)?;
-                c.busy_timeout(Duration::from_secs(10)).map_err(io)?;
-                c.execute("VACUUM INTO ?1", [copy.to_string_lossy().into_owned()]).map_err(io)?;
-                drop(c);
-                fs::read(&copy).map_err(io)
-            })();
-            let _ = fs::remove_file(&copy);
-            let bytes = made.map_err(|e| format!("couldn't copy the world of the story in {folder_name}: {e}"))?;
-            add(&mut zip, &format!("Saves/{folder_name}/world.db"), &bytes)?;
+        if story.join("chat.json").is_file() {
+            stage(&story, &scratch)?.write(&mut zip, &format!("Saves/{folder_name}"))?;
         }
     }
-    zip.finish().map_err(io)?;
-    Ok(())
+    zip.finish().map_err(io)?.sync_all().map_err(io)
 }
 
 /* Bringing one back */
@@ -229,7 +267,7 @@ pub async fn app_restore(app: AppHandle, ai: State<'_, AiState>) -> Result<Optio
         }
     }
     let data = folder::data();
-    let restored = tauri::async_runtime::spawn_blocking(move || crate::store::alone(|| apply(&data, backup))).await;
+    let restored = tauri::async_runtime::spawn_blocking(move || auto::ahead(|| crate::store::alone(|| apply(&data, backup)))).await;
     if let Some(running) = &running {
         for id in &ids {
             running.reopen_story(id);
@@ -415,7 +453,7 @@ fn apply(data: &Path, backup: Backup) -> Restored {
     recover(data).iter().for_each(|n| crate::logs::line(n));
     let mut stories = 0;
     for s in &backup.stories {
-        match bring_back(data, s) {
+        match bring_back(data, s, None) {
             Ok(()) => stories += 1,
             Err(e) => {
                 let name = backup.title(s);
@@ -436,7 +474,8 @@ fn apply(data: &Path, backup: Backup) -> Restored {
 
 /// Puts one story in place of the save with its id. The backup's is written out and checked
 /// first; then the two folders change places. Cut off anywhere, `recover` finds one whole save.
-fn bring_back(data: &Path, s: &StoryFiles) -> Result<(), String> {
+/// The one it replaces is moved to `aside`, or removed without one.
+fn bring_back(data: &Path, s: &StoryFiles, aside: Option<&Path>) -> Result<(), String> {
     let shop = workshop(data);
     let at = |what: &str| shop.join(format!("{}.{what}", s.folder));
     let (new, old, done) = (at("new"), at("old"), at("done"));
@@ -473,6 +512,15 @@ fn bring_back(data: &Path, s: &StoryFiles) -> Result<(), String> {
         return Err(e.to_string());
     }
     step();
+    if replaces && let Some(aside) = aside {
+        match fs::rename(&old, aside) {
+            Ok(()) => return Ok(()),
+            Err(e) => crate::logs::line(&format!("[backup] couldn't keep the save {} had before in {}: {e}", s.folder, aside.display())),
+        }
+        // `recover` leaves this name alone.
+        let _ = fs::rename(&old, at("kept"));
+        return Ok(());
+    }
     // It's in. The old one is marked as spent before it's taken apart, so what a cut off
     // clean up leaves is never taken for a save.
     if replaces && fs::rename(&old, &done).is_ok() {
@@ -515,10 +563,16 @@ fn check(dir: &Path, s: &StoryFiles) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
 
     fn temp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("wupi-backup-{}-{}", std::process::id(), chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)));
+        // Counted, not timed: two tests can start on the same tick of the clock.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("wupi-backup-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
     }
@@ -544,6 +598,9 @@ mod tests {
         fs::create_dir_all(&story).unwrap();
         fs::write(story.join("chat.json"), r#"{ "id": "s-1", "messages": [] }"#).unwrap();
         crate::world::World::open(&story.join("world.db")).unwrap();
+        // One in the bin stays out of it.
+        fs::create_dir_all(data.join("Saves/s-2")).unwrap();
+        fs::write(data.join("Saves/s-2/deleted.json"), r#"{ "id": "s-2", "messages": [], "deletedAt": 1 }"#).unwrap();
         let path = write_backup(&data, &out).unwrap();
         assert!(path.file_name().unwrap().to_string_lossy().starts_with("WUPI Backup "));
 
@@ -660,9 +717,9 @@ mod tests {
             crate::world::World::open(&d.join("Saves/s-1/world.db")).unwrap().db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA user_version = 9999;").unwrap();
             fs::read(d.join("Saves/s-1/world.db")).unwrap()
         };
-        assert!(bring_back(&data, &story(good.clone())).unwrap_err().contains("newer"));
-        assert!(bring_back(&data, &story(good[..good.len() / 2].to_vec())).is_err(), "cut short");
-        assert!(bring_back(&data, &story(b"not a database at all".repeat(400))).is_err());
+        assert!(bring_back(&data, &story(good.clone()), None).unwrap_err().contains("newer"));
+        assert!(bring_back(&data, &story(good[..good.len() / 2].to_vec()), None).is_err(), "cut short");
+        assert!(bring_back(&data, &story(b"not a database at all".repeat(400)), None).is_err());
         assert_eq!(era(&data), "Now");
         let _ = fs::remove_dir_all(&data);
     }

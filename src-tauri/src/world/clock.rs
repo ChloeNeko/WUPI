@@ -186,6 +186,7 @@ impl World {
         let t = self.now()? + minutes.max(0);
         self.set_now(t)?;
         self.recover(minutes)?;
+        self.advance_calendar(t - minutes.max(0), t)?;
         tx.commit().map_err(super::err)?;
         Ok(t)
     }

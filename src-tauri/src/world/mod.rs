@@ -8,7 +8,10 @@ pub mod amounts;
 pub mod assist;
 pub mod body;
 pub mod build;
+pub mod captives;
 pub mod clock;
+pub(crate) mod continuity;
+pub(crate) mod journal;
 pub mod crafting;
 pub mod delta;
 pub mod developer;
@@ -19,12 +22,14 @@ pub mod errands;
 pub mod events;
 pub mod fog;
 pub mod growth;
+pub mod happenings;
 pub mod holdings;
 pub(crate) mod items;
 pub mod knowledge;
 pub mod legacy;
 pub mod map;
 pub mod memory;
+pub mod meters;
 pub mod minds;
 pub(crate) mod perceptions;
 pub mod party;
@@ -62,7 +67,8 @@ const SCHEMA: &str = include_str!("schema.sql");
 // triggers rebuilt so an update that changes nothing isn't journaled.
 // v16: revision-aware memory, manual corrections and resumable vector indexing.
 // v17: searchable personal memories with turn provenance.
-const VERSION: i64 = 17;
+// v18: reversible scene, relationship and item histories, indexed evidence and story preferences.
+const VERSION: i64 = 18;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -154,11 +160,14 @@ impl World {
         // Every multi-statement write takes the write lock up front (`World::tx`), so the wait
         // always applies: a transaction that read first and wrote second could be refused
         // outright, with no wait at all, when the file changed in between.
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(err)?;
+        if version > VERSION {
+            return Err("This world was saved by a newer WUPI.".into());
+        }
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON; PRAGMA busy_timeout=10000;")
             .map_err(err)?;
         // Room for the statements every turn runs over and over.
-        db.set_prepared_statement_cache_capacity(64);
-        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(err)?;
+        db.set_prepared_statement_cache_capacity(96);
         if version < VERSION {
             // A failed schema installation must leave the previous version usable.
             let migration = db.unchecked_transaction().map_err(err)?;
@@ -270,6 +279,18 @@ impl World {
             db.execute_batch(&format!("PRAGMA user_version = {VERSION}")).map_err(err)?;
             migration.commit().map_err(err)?;
         }
+        // Show temporary routines and moods consistently to the performer,
+        // assistant, scouts and scene builder without replacing long-term activity.
+        db.execute_batch("CREATE TEMP VIEW IF NOT EXISTS current_minds AS
+          SELECT m.*,
+          COALESCE((SELECT CASE WHEN x.until_at > COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='clock'),480)
+                    AND x.place=(SELECT location_id FROM entities WHERE id=m.entity_id) THEN x.detail END
+                    FROM episodes x WHERE x.actor=m.entity_id AND x.kind='routine' AND x.subject='activity'
+                    ORDER BY x.id DESC LIMIT 1), m.activity) AS doing,
+          CASE WHEN (SELECT x.until_at <= COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='clock'),480)
+              AND x.detail=m.thoughts FROM episodes x WHERE x.actor=m.entity_id AND x.kind='emotion' AND x.subject='mood'
+              ORDER BY x.id DESC LIMIT 1) THEN '' ELSE m.thoughts END AS feeling
+          FROM npc_minds m;").map_err(err)?;
         // Never leave journaling on from a crash mid turn.
         db.execute("UPDATE undo_state SET turn = NULL WHERE id = 1", []).map_err(err)?;
         Ok(World { db, turn: String::new() })

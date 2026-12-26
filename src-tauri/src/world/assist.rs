@@ -131,6 +131,7 @@ impl World {
             "here": here,
             "party": party,
             "open_threads": threads,
+            "meters": self.meter_readings(p)?,
             "dead": self.meta("death_turn")?.is_some(),
         }))
     }
@@ -151,7 +152,7 @@ impl World {
             "all" => "1".to_string(),
             _ => format!(
                 "(EXISTS (SELECT 1 FROM knowledge k WHERE k.subject = 'entity' AND k.subject_id = e.id AND k.state IN ('{NOTICED}', '{KNOWN}'))
-                  OR EXISTS (SELECT 1 FROM npc_memories m WHERE m.entity_id = e.id AND {}))",
+                  OR EXISTS (SELECT 1 FROM npc_memories m WHERE m.entity_id = e.id AND NOT EXISTS(SELECT 1 FROM evidence_notes x WHERE x.owner=m.entity_id AND x.source=m.source_turn AND x.original=m.text) AND {}))",
                 super::perceptions::personal("m.text")
             ),
         };
@@ -225,14 +226,14 @@ impl World {
         let mind: Option<MindRow> = self
             .db
             .query_row(
-                "SELECT personality, goals, activity, thoughts, intent, trust, affection, fear, honesty, greed, deceiving FROM npc_minds WHERE entity_id = ?1",
+                "SELECT personality, goals, doing, feeling, intent, trust, affection, fear, honesty, greed, deceiving FROM current_minds WHERE entity_id = ?1",
                 params![id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?)),
             )
             .optional()
             .map_err(err)?;
         let memories: Vec<String> = {
-            let mut stmt = self.db.prepare(&format!("SELECT text FROM npc_memories WHERE entity_id = ?1 AND {} ORDER BY id DESC LIMIT 8", super::perceptions::personal("text"))).map_err(err)?;
+            let mut stmt = self.db.prepare(&format!("SELECT text FROM npc_memories m WHERE entity_id = ?1 AND NOT EXISTS(SELECT 1 FROM evidence_notes x WHERE x.owner=m.entity_id AND x.source=m.source_turn AND x.original=m.text) AND {} ORDER BY id DESC LIMIT 8", super::perceptions::personal("text"))).map_err(err)?;
             let rows = stmt.query_map(params![id], |r| r.get::<_, String>(0)).map_err(err)?;
             let mut v: Vec<String> = rows.collect::<std::result::Result<_, _>>().map_err(err)?;
             v.reverse();

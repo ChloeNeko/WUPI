@@ -14,6 +14,10 @@
 //!   after most of a day without food, starving after a day and a half, then it starts to kill.
 //!   Food they carry gets eaten when they're hungry. Water is everywhere people live; only deep
 //!   places, deserts and the sea make thirst a danger.
+//!
+//! The clock ends things between turns, so what the player would notice of it (an effect of
+//! theirs or a companion's wearing off, a companion's wound going bad, someone they know dying of
+//! it) waits in the "body_news" meta until the narrator is told, once (`body_news`).
 
 use rusqlite::{params, OptionalExtension};
 
@@ -100,6 +104,21 @@ fn effect_word(kind: &str, name: &str) -> String {
     }
 }
 
+/// How an effect that ran its course is told.
+fn ended_line(kind: &str, name: &str, who: &str) -> String {
+    match kind {
+        "poison" => format!("The poison has left {who}'s body."),
+        "sickness" => format!("{who} has got over the sickness."),
+        "infection" => format!("{who}'s wound is clean again."),
+        "drunk" => format!("{who} is sober again."),
+        "curse" => format!("The curse on {who} has lifted."),
+        "blessing" => format!("The blessing on {who} has faded."),
+        "ward" => format!("The ward on {who} has faded."),
+        "injury" => format!("{who} has healed from {name}."),
+        _ => format!("What was affecting {who} has worn off: {name}."),
+    }
+}
+
 impl World {
     /// Puts an effect on someone. `hours` 0 uses the kind's usual span; negative means until
     /// cured. Drink stacks; anything else of the same name is refreshed instead of doubled.
@@ -157,7 +176,7 @@ impl World {
     pub fn effect_bonus(&self, id: i64) -> Result<f64> {
         let mut total: f64 = self.db.query_row("SELECT COALESCE(SUM(strength), 0) FROM effects WHERE entity_id = ?1", params![id], |r| r.get(0)).map_err(err)?;
         if Some(id) == self.player()? {
-            total += self.hunger_penalty()?;
+            total += self.hunger_penalty()? + self.meter_burden(id)?;
         }
         Ok(total.clamp(-6.0, 3.0))
     }
@@ -270,6 +289,57 @@ impl World {
         Ok(Some(format!("The blow leaves {who} with {name}.")))
     }
 
+    /// Whether what happens to this body is the player's to notice: their own, or that of a
+    /// companion at their side.
+    fn close_by(&self, id: i64, player: Option<i64>) -> Result<bool> {
+        if player.is_none() || Some(id) == player {
+            return Ok(player.is_some());
+        }
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM party WHERE entity_id = ?1 AND status = 'with')", params![id], |r| r.get(0)).map_err(err)
+    }
+
+    /// Keeps a line for the narrator's next turn; only the newest few.
+    fn add_body_news(&self, line: String) -> Result<()> {
+        let kept = self.meta("body_news")?.unwrap_or_default();
+        let mut lines: Vec<&str> = kept.lines().filter(|l| *l != line).collect();
+        lines.push(&line);
+        let from = lines.len().saturating_sub(6);
+        self.set_meta("body_news", &lines[from..].join("\n"))
+    }
+
+    /// What the clock did to the player and those with them since the narrator was last told.
+    /// Told once: call with the turn set, so undoing the turn tells it again.
+    pub fn body_news(&self) -> Result<Vec<String>> {
+        let Some(kept) = self.meta("body_news")? else { return Ok(vec![]) };
+        self.db.execute("DELETE FROM meta WHERE key = 'body_news'", []).map_err(err)?;
+        Ok(kept.lines().map(String::from).collect())
+    }
+
+    /// Ends every effect whose time is up. One that still has another of its kind behind it (a
+    /// second poison) isn't over yet, and the dead have nothing left to get over.
+    fn end_effects(&self, now: i64, player: Option<i64>) -> Result<()> {
+        let ended: Vec<(i64, String, String, String, bool)> = {
+            let mut stmt = self
+                .db
+                .prepare_cached("SELECT f.entity_id, e.name, f.kind, f.name, e.alive FROM effects f JOIN entities e ON e.id = f.entity_id WHERE f.until <= ?1 ORDER BY f.until, f.id")
+                .map_err(err)?;
+            let rows = stmt.query_map(params![now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(err)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(err)?
+        };
+        self.db.execute("DELETE FROM effects WHERE until <= ?1", params![now]).map_err(err)?;
+        for (id, who, kind, name, alive) in ended {
+            if !alive || transient_pose(&kind, &name) || !self.close_by(id, player)? {
+                continue;
+            }
+            let word = effect_word(&kind, &name);
+            let more = self.effect_words(id)?.contains(&word);
+            if !more {
+                self.add_body_news(ended_line(&kind, &name, &who))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Time passing for every effect (called by `recover`): harm over time, endings, infection
     /// setting into untended wounds, hunger and thirst. A death from it is recorded.
     pub fn tick_effects(&self, minutes: i64) -> Result<()> {
@@ -280,12 +350,12 @@ impl World {
         let then = now - minutes;
         let player = self.player()?;
         // Harm over time, up to when each effect ends.
-        let rows: Vec<(i64, i64, f64, Option<i64>, f64)> = {
-            let mut stmt = self.db.prepare("SELECT id, entity_id, harm, until, carry FROM effects WHERE harm > 0").map_err(err)?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(err)?;
+        let rows: Vec<(i64, i64, f64, Option<i64>, f64, String)> = {
+            let mut stmt = self.db.prepare("SELECT id, entity_id, harm, until, carry, kind FROM effects WHERE harm > 0").map_err(err)?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).map_err(err)?;
             rows.collect::<std::result::Result<_, _>>().map_err(err)?
         };
-        for (e, who, harm, until, carry) in rows {
+        for (e, who, harm, until, carry, kind) in rows {
             let end = until.map(|u| u.min(now)).unwrap_or(now);
             let hours = (end - then).max(0) as f64 / HOUR as f64;
             let total = harm * hours + carry;
@@ -296,10 +366,10 @@ impl World {
             }
             self.db.execute("UPDATE effects SET carry = ?2 WHERE id = ?1", params![e, total - whole as f64]).map_err(err)?;
             if whole > 0 {
-                self.hurt_over_time(who, whole, player)?;
+                self.hurt_over_time(who, whole, player, &kind)?;
             }
         }
-        self.db.execute("DELETE FROM effects WHERE until IS NOT NULL AND until <= ?1", params![now]).map_err(err)?;
+        self.end_effects(now, player)?;
         // Untended wounds go bad: every full day a wound has been left untended rolls once,
         // however that day passed (one long step, a night's sleep, a journey's hour long legs or
         // a scene's minutes). The time left untended so far is kept per body.
@@ -327,6 +397,11 @@ impl World {
                     if stable_unit(&format!("infect:{id}:{}:{day}", now / DAY)) < p {
                         self.add_effect(id, "a wound going bad", "infection", -1)?;
                         went_bad = true;
+                        // The player's own shows in their condition.
+                        if Some(id) != player && self.close_by(id, player)? {
+                            let name: String = self.db.query_row("SELECT name FROM entities WHERE id = ?1", params![id], |r| r.get(0)).map_err(err)?;
+                            self.add_body_news(format!("{name}'s untended wound is going bad."))?;
+                        }
                     }
                     left -= DAY;
                     day += 1;
@@ -383,7 +458,7 @@ impl World {
                 let harm = starving + dying + kept.and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
                 self.set_meta("hunger_carry", &format!("{:.4}", harm.fract()))?;
                 if harm >= 1.0 {
-                    self.hurt_over_time(p, harm.floor() as i32, player)?;
+                    self.hurt_over_time(p, harm.floor() as i32, player, "")?;
                 }
             } else if kept.is_some() {
                 self.db.execute("DELETE FROM meta WHERE key = 'hunger_carry'", []).map_err(err)?;
@@ -392,13 +467,31 @@ impl World {
         Ok(())
     }
 
-    fn hurt_over_time(&self, who: i64, amount: i32, player: Option<i64>) -> Result<()> {
-        let health: i32 = self.db.query_row("SELECT health FROM entities WHERE id = ?1", params![who], |r| r.get(0)).map_err(err)?;
+    fn hurt_over_time(&self, who: i64, amount: i32, player: Option<i64>, kind: &str) -> Result<()> {
+        let (health, alive, name): (i32, bool, String) = self.db.query_row("SELECT health, alive, name FROM entities WHERE id = ?1", params![who], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?;
+        // Poison has nothing left to do to the dead.
+        if !alive {
+            return Ok(());
+        }
         let left = (health - amount).max(0);
         self.db.execute("UPDATE entities SET health = ?2, alive = ?3 WHERE id = ?1", params![who, left, left > 0]).map_err(err)?;
         if left == 0 && Some(who) == player {
             self.record_death()?;
         } else if left == 0 {
+            // A companion, or someone the player knows dying where they are, is a death they see.
+            let seen = match player {
+                Some(p) => self.close_by(who, player)? || (self.knowledge("entity", who)?.is_some_and(|k| k != super::fog::SENSED) && self.entity_location(who)?.is_some_and(|l| self.entity_location(p).ok().flatten() == Some(l))),
+                None => false,
+            };
+            if seen {
+                let of = match kind {
+                    "poison" => "the poison",
+                    "sickness" => "the sickness",
+                    "infection" => "a wound gone bad",
+                    _ => "what was done to them",
+                };
+                self.add_body_news(format!("{name} dies of {of}."))?;
+            }
             self.drop_belongings(who)?;
         }
         Ok(())
@@ -485,6 +578,50 @@ mod tests {
         assert!(bad(), "never went bad in {hours} hours");
         assert!(hours >= 24, "not before a full day: {hours}");
         assert_eq!(w.meta(&format!("untended:{p}")).unwrap(), None);
+    }
+
+    #[test]
+    fn what_the_clock_does_to_bodies_is_told_once_and_undone_with_the_turn() {
+        let mut w = World::in_memory().unwrap();
+        let p = w.ensure_player("Wren", "Ashford").unwrap();
+        let here = w.entity_location(p).unwrap().unwrap();
+        let far = w.add_location(None, "district", "Far Row", 0, "test").unwrap();
+        let bram = w.add_entity("npc", "Bram", Some(here), 1).unwrap();
+        let cole = w.add_entity("npc", "Cole", Some(far), 1).unwrap();
+        let dagny = w.add_entity("npc", "Dagny", Some(here), 1).unwrap();
+        w.learn("entity", dagny, "known").unwrap();
+        for (id, status) in [(bram, "with"), (cole, "away")] {
+            w.db.execute("INSERT INTO party (entity_id, role, wage, paid_until, status, joined_at, task) VALUES (?1, 'companion', 0, 0, ?2, 0, '')", params![id, status]).unwrap();
+        }
+        // Two poisons: the first running out isn't the end of it. Someone away isn't seen.
+        w.add_effect(p, "nightshade", "poison", 1).unwrap();
+        w.add_effect(p, "adder venom", "poison", 3).unwrap();
+        w.add_effect(bram, "tipsy", "drunk", 0).unwrap();
+        w.add_effect(cole, "tipsy", "drunk", 0).unwrap();
+        w.add_effect(p, "silent", "other", 1).unwrap();
+        w.advance(2 * HOUR).unwrap();
+        assert!(w.body_news().unwrap().is_empty(), "still poisoned, still drunk");
+        w.set_turn("t1", "").unwrap();
+        w.advance(2 * HOUR).unwrap();
+        w.set_turn("t2", "").unwrap();
+        let told = w.body_news().unwrap();
+        w.set_turn("", "").unwrap();
+        assert_eq!(told, ["The poison has left Wren's body.", "Bram is sober again."]);
+        assert!(w.body_news().unwrap().is_empty(), "told once");
+        w.undo(&["t2".to_string()]).unwrap();
+        assert_eq!(w.body_news().unwrap(), told, "undoing the turn that told it tells it again");
+        // Dying of it: a companion, and someone the player knows in the same place; not one away.
+        for id in [bram, cole, dagny] {
+            w.db.execute("UPDATE entities SET health = 3 WHERE id = ?1", params![id]).unwrap();
+            w.add_effect(id, "nightshade", "poison", 6).unwrap();
+        }
+        w.advance(4 * HOUR).unwrap();
+        let mut news = w.body_news().unwrap();
+        news.sort();
+        assert_eq!(news, ["Bram dies of the poison.", "Dagny dies of the poison."]);
+        // The dead neither die again nor get over it.
+        w.advance(DAY).unwrap();
+        assert!(w.body_news().unwrap().is_empty());
     }
 
     #[test]

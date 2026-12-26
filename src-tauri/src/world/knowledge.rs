@@ -147,8 +147,10 @@ impl World {
         let mut check = self.db.prepare_cached(
             "SELECT 1 FROM entities WHERE id=?1 AND alive=1 AND health>5 AND (?2 IS NULL OR location_id=?2)"
         ).map_err(err)?;
+        let blocked=self.active_barriers()?.sight;
         for &id in witnesses {
-            if Some(id) != f.actor && !present.contains(&id) && check.exists(params![id, f.location]).map_err(err)? {
+            if Some(id) != f.actor && !present.contains(&id) && check.exists(params![id, f.location]).map_err(err)?
+                && !blocked.contains(&id) {
                 present.push(id);
             }
         }

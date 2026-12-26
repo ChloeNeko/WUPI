@@ -155,3 +155,62 @@ test("WUPI's tools move a character between Worlds, start their story there, and
   assert.deepEqual(await undoSteps([...moved.undo, ...made.undo], env), []);
   assert.deepEqual(env.cards.map((c) => [c.id, c.members]), before.map((c) => [c.id, c.members]));
 });
+
+test("a character brought into one story joins its cast there and nowhere else", () => {
+  const cards = library();
+  const vale = by(cards, "vale");
+  assert.deepEqual(ids(castOf(vale, cards, ["finn", "mira", "gone"])), ["mira", "finn"]);
+  assert.deepEqual(ids(castOf(vale, cards)), ["mira"]);
+  assert.deepEqual(ids(membersOf(by(cards, "mira"), cards, ["finn"])), [], "a story of one stays one");
+});
+
+test("a branch picks the story up at the moment it was made", () => {
+  const { branchCut, branchedAt } = load("chats");
+  const m = (id, role, more = {}) => ({ id, role, versions: [id], current: 0, ...more });
+  const messages = [m("intro", "narrator"), m("p1", "player", { nudge: "rain" }), m("n1", "narrator"), m("end", "narrator", { epilogue: true })];
+  assert.deepEqual(messages.map((_, i) => branchCut(messages, i)), [1, 1, 3, null]);
+  assert.equal(branchCut([m("p1", "player"), m("n1", "narrator")], 0), null, "nothing before it");
+  assert.equal(branchCut([m("q", "player", { premise: true }), m("p1", "player")], 1), null, "nor only Quick Play's premise");
+  const chat = { id: "a", cardId: "vale", playerId: null, messages, guests: ["finn"], createdAt: 1, updatedAt: 1 };
+  const b = branchedAt(chat, "b", 1, "Day 2, 09:00", messages[1]);
+  assert.deepEqual([ids(b.messages), b.branch, b.draft, b.nudges, b.guests], [["intro"], { from: "a", time: "Day 2, 09:00" }, "p1", ["rain"], ["finn"]]);
+  assert.equal(branchedAt(chat, "b", 1, undefined, messages[1], "I run.").draft, "I run.");
+  const after = branchedAt(chat, "b", 3);
+  assert.deepEqual([ids(after.messages), after.draft, after.nudges], [["intro", "p1", "n1"], undefined, undefined]);
+  assert.equal(chat.messages.length, 4, "the first story is untouched");
+});
+
+test("a character fitted to one story reads that way there and nowhere else", () => {
+  const { asFitted } = load("cards");
+  const cards = library();
+  assert.equal(asFitted(cards, undefined), cards);
+  const here = asFitted(cards, { finn: "A ferryman." });
+  assert.equal(by(castOf(by(here, "vale"), here, ["finn"]), "finn").description, "A ferryman.");
+  assert.deepEqual([by(cards, "finn").description, by(here, "mira") === by(cards, "mira")], ["", true]);
+});
+
+test("a story as text has the words on screen, the player's moves marked, and nothing from outside it", () => {
+  const { storyText } = load("storyText");
+  const say = (id, role, text, more = {}) => ({ id, role, versions: ["an older version", text], current: 1, ...more });
+  const chat = { id: "a", updatedAt: 0, messages: [
+    say("i", "narrator", "Rain.\n\n[Mira]\n“You're late.”"), say("p", "player", "I sit.\n\n“Sorry.”", { nudge: "make it tense" }), say("c", "player", "", { cue: ["Mira"] }),
+    say("e", "narrator", "Years pass.", { epilogue: true }), say("q", "player", "Was it Finn?", { afterword: true }),
+  ] };
+  const text = storyText(chat, { title: "Vale", who: "Wren", setting: "", cast: ["Mira"] });
+  assert.match(text, /^Vale\n\nPlayed as Wren · [^·]+\n\n\* \* \*\n\n/);
+  assert.equal(text.split("* * *\n\n").slice(1).join("|"), "Rain.\n\nMira\n“You're late.”\n\n> I sit.\n\n> “Sorry.”\n\n|Epilogue\n\nYears pass.\n");
+});
+
+test("meters reach the engine whole, in range and with a name", () => {
+  const { soundMeters, newMeter, METER_STARTS } = load("meters");
+  const [a, ...rest] = soundMeters([{ id: "x", label: "  San<i>ty ", min: 5, max: 5, initial: 900, daily: -2.7, levels: ["low", " ", "a|b"], weighs: "sideways" }, { id: "y", label: " " }, { label: "No id" }]);
+  assert.deepEqual(a, { id: "x", label: "San i ty", min: 5, max: 6, initial: 6, daily: -2, enabled: true, rises: "", falls: "", levels: ["low", "a b"], weighs: "" });
+  assert.equal(rest.length, 0);
+  const named = (label) => soundMeters([{ id: "x", label }])[0]?.label;
+  assert.deepEqual(["Crew’s Trust!", "7 Seals (left)", "Mana: blue", "100%"].map(named), ["Crew's Trust", "Seals left", "Mana blue", undefined], "only names the engine takes");
+  for (const s of METER_STARTS) {
+    const made = newMeter(s);
+    assert.deepEqual(soundMeters([made]), [made], `${s.label} is sound as it is`);
+  }
+  assert.deepEqual(soundMeters(undefined), []);
+});

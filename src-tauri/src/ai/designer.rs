@@ -296,7 +296,7 @@ impl DraftOut {
 }
 
 fn default_profile() -> ProfileIn {
-    ProfileIn { pronouns: String::new(), perspective: "second".into(), length: "medium".into() }
+    ProfileIn { pronouns: String::new(), perspective: "second".into(), length: "medium".into(), distance: String::new() }
 }
 
 /// A story around a card that has none yet, for the blocks every prose job reads (<style>, the
@@ -321,6 +321,7 @@ fn story_of(d: &DraftIn, members: &[PersonIn], player: PersonIn, profile: &Profi
         kept: Vec::new(),
         reworded: None,
         skip_update: None,
+        meters: Vec::new(),
     }
 }
 
@@ -527,6 +528,39 @@ async fn card_assist(ai: &Ai, input: AssistIn) -> Result<String, String> {
     }
 }
 
+/* A character brought into a story */
+
+#[derive(Deserialize)]
+pub struct FitIn {
+    name: String,
+    description: String,
+    /// The story's card, and the World or Scenario it's set in.
+    world: Vec<DraftIn>,
+}
+
+/// A character's description, changed only where the story's world needs it, for the player to
+/// look over before bringing them in (Journal.tsx). The card itself stays as it is.
+#[tauri::command]
+pub async fn ai_fit_character(ai: State<'_, AiState>, input: FitIn) -> Result<String, String> {
+    let ai = ai.get()?;
+    ready(&ai).await?;
+    let system = format!("{}\n\n{}", prompt::DESIGNER_FIT, prompt::SECTIONS_CHARACTER);
+    let schema = json!({ "type": "object", "properties": { "sections": sections_schema(&CHARACTER, 1, false) }, "required": ["sections"] });
+    let v = ask_json(&ai, "designer fit", &whole_prompt(&system, &fit_request(&input)), 4200, schema).await?;
+    let written = render("", &sections_of(&v["sections"], &CHARACTER, false), &CHARACTER);
+    if written.is_empty() { Err("the description came back empty".into()) } else { Ok(written) }
+}
+
+/// The world is read as far as the player's own card shows it: a Scenario's Goal stays hidden,
+/// since what comes back is on screen.
+fn fit_request(input: &FitIn) -> String {
+    let mut user = String::new();
+    for w in input.world.iter().take(2) {
+        user += &card_block("world", &DraftIn { goal: String::new(), introductions: Vec::new(), ..w.clone() }, &[]);
+    }
+    user + &format!("<character name=\"{}\">\n{}\n</character>", attr(&clean(&input.name)), cut(&input.description, 8000))
+}
+
 /* Player Cards and the profile */
 
 #[derive(Deserialize)]
@@ -568,6 +602,65 @@ async fn person_assist(ai: &Ai, input: PersonAssistIn) -> Result<String, String>
         return Err("the description came back empty".into());
     }
     Ok(written)
+}
+
+/* Meters */
+
+#[derive(Deserialize)]
+pub struct MeterIn {
+    /// What the player wants kept count of, in their own words.
+    description: String,
+    /// The names of the meters there already.
+    #[serde(default)]
+    taken: Vec<String>,
+}
+
+/// A meter filled in from the player's own words, for them to look over (Meters.tsx).
+#[tauri::command]
+pub async fn ai_meter_assist(ai: State<'_, AiState>, input: MeterIn) -> Result<Value, String> {
+    let ai = ai.get()?;
+    ready(&ai).await?;
+    let asked = clean(&input.description);
+    if asked.is_empty() {
+        return Err("there's nothing to make a meter from".into());
+    }
+    let taken = input.taken.iter().map(|t| untag(&clean(t))).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ");
+    let user = format!("<wanted>\n{}\n</wanted>\n<taken>{taken}</taken>", untag(&cut(&asked, 1200)));
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "rises": { "type": "string" },
+            "falls": { "type": "string" },
+            "levels": { "type": "array", "maxItems": 8, "items": { "type": "string", "minLength": 1 } },
+            "lowest": { "type": "integer" },
+            "highest": { "type": "integer" },
+            "start": { "type": "integer" },
+            "each_day": { "type": "integer" },
+            "harder": { "type": "string", "enum": HARDER }
+        },
+        "required": ["name", "rises", "falls", "levels", "lowest", "highest", "start", "each_day", "harder"]
+    });
+    let v = ask_json(&ai, "designer meter", &whole_prompt(prompt::DESIGNER_METER, &user), 400, schema).await?;
+    meter_of(&v).ok_or_else(|| "the meter came back without a name".into())
+}
+
+/// When a meter makes things harder, as the Designer says it.
+pub const HARDER: [&str; 3] = ["never", "when low", "when high"];
+
+/// A meter as the page takes it (lib/meters.ts), which holds it to its limits.
+fn meter_of(v: &Value) -> Option<Value> {
+    let line = |k: &str| tidy(v[k].as_str().unwrap_or("")).trim_end_matches('.').to_string();
+    let whole = |k: &str, or: i64| v[k].as_i64().unwrap_or(or);
+    let label = line("name");
+    let levels: Vec<String> = v["levels"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|l| tidy(l).trim_end_matches('.').to_string()).filter(|l| !l.is_empty()).collect();
+    (!label.is_empty()).then(|| {
+        json!({
+            "label": label, "rises": line("rises"), "falls": line("falls"), "levels": levels,
+            "min": whole("lowest", 0), "max": whole("highest", 100), "initial": whole("start", 0), "daily": whole("each_day", 0), "enabled": true,
+            "weighs": v["harder"].as_str().and_then(|h| h.strip_prefix("when ")).unwrap_or("")
+        })
+    })
 }
 
 /* Codex */
@@ -973,6 +1066,22 @@ mod tests {
     }
 
     #[test]
+    fn fitting_a_character_never_reads_the_hidden_goal() {
+        let world = DraftIn { kind: "scenario".into(), name: "The Vault".into(), description: "A drowned city.\n\n# Milestones\n- Steal the key".into(), goal: "Betray Vex".into(), introductions: vec!["Rain.".into()], ..Default::default() };
+        let asked = fit_request(&FitIn { name: "Mira".into(), description: "<identity>\nA pilot.\n</identity>".into(), world: vec![world] });
+        assert!(asked.contains("A drowned city.") && asked.ends_with("<character name=\"Mira\">\n<identity>\nA pilot.\n</identity>\n</character>"), "{asked}");
+        assert!(!["Steal the key", "Betray", "Rain."].iter().any(|s| asked.contains(s)), "{asked}");
+    }
+
+    #[test]
+    fn a_described_meter_comes_back_ready_to_look_over() {
+        let m = meter_of(&json!({ "name": "Crew's Trust.", "rises": "keeping promises <b>", "falls": "leaving someone behind.", "levels": ["mutinous", " ", "loyal."], "lowest": 0, "highest": 50, "start": 20, "each_day": -1, "harder": "when low" })).unwrap();
+        assert_eq!(m, json!({ "label": "Crew's Trust", "rises": "keeping promises b", "falls": "leaving someone behind", "levels": ["mutinous", "loyal"], "min": 0, "max": 50, "initial": 20, "daily": -1, "enabled": true, "weighs": "low" }));
+        assert_eq!(meter_of(&json!({ "name": "Mana", "harder": "never" })).unwrap()["weighs"], "");
+        assert!(meter_of(&json!({ "name": " . " })).is_none());
+    }
+
+    #[test]
     fn keywords_are_single_new_words() {
         let v = json!(["Iron Hollow", "mine,", "Mira", "mine"]);
         assert_eq!(keywords_of(&v, &["mira".to_string()]), vec!["Iron", "Hollow", "mine"]);
@@ -1073,7 +1182,7 @@ mod lab {
     }
 
     fn profile() -> ProfileIn {
-        ProfileIn { pronouns: "she/her".into(), perspective: "second".into(), length: "medium".into() }
+        ProfileIn { pronouns: "she/her".into(), perspective: "second".into(), length: "medium".into(), distance: String::new() }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

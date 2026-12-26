@@ -369,6 +369,7 @@ impl World {
     /// their vectors, and are handed back to be given new ones (`set_memory_vector`).
     pub fn reset_memory(&self) -> Result<Vec<(i64, String)>> {
         let tx = self.tx()?;
+        self.db.execute("DELETE FROM personal_vectors", []).map_err(err)?;
         self.db.execute("UPDATE memory_sources SET ready=0", []).map_err(err)?;
         let turns: Vec<(i64, String)> = {
             let mut stmt = self.db.prepare("SELECT id, text FROM memories WHERE kind = 'turn' OR kind LIKE 'turn.%'").map_err(err)?;

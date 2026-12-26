@@ -81,6 +81,8 @@ pub enum Delta {
     /// The player character slept, and the passage carries them through it. Rust sets how long
     /// (body::rest_minutes) and heals for it, as for a rest action.
     Sleep { quote: String },
+    /// The passage gave one of the story's meters a reason to move (meters.rs).
+    Meter { name: String, change: String, quote: String },
 }
 
 fn yes() -> bool {
@@ -118,6 +120,7 @@ impl Delta {
             Delta::Eat { .. } => "eat".into(),
             Delta::Sleep { .. } => "sleep".into(),
             Delta::Identify { item_id, item, .. } => format!("identify #{item_id} as {item}"),
+            Delta::Meter { name, change, .. } => format!("meter {name} {change}"),
         }
     }
 
@@ -141,6 +144,7 @@ impl Delta {
             | Delta::Cure { quote, .. }
             | Delta::Eat { quote, .. }
             | Delta::Identify { quote, .. }
+            | Delta::Meter { quote, .. }
             | Delta::Sleep { quote } => quote,
         }
     }
@@ -269,6 +273,10 @@ fn schema_inner(view: &TrackerView, directed: bool, known: &std::collections::Ha
     ops.push(op("cure", json!({ "who": who, "name": { "type": "string", "minLength": 2, "maxLength": 40 } }), &["who", "name"]));
     ops.push(op("eat", json!({ "food": { "type": "boolean" }, "drink": { "type": "boolean" } }), &["food", "drink"]));
     ops.push(op("sleep", json!({}), &[]));
+    if !view.meters.is_empty() {
+        let names: Vec<&str> = view.meters.iter().map(|m| m.0.as_str()).collect();
+        ops.push(op("meter", json!({ "name": { "enum": names }, "change": { "enum": super::meters::CHANGES } }), &["name", "change"]));
+    }
     // Never from the player character: what they pay goes through their own actions, unless the
     // passage was their word.
     if let Some(p) = &people {
@@ -317,6 +325,9 @@ pub struct TrackerView {
     pub items_here: Vec<(i64, String)>,
     /// The story's coins, by name (for money changing hands).
     pub coins: Vec<String>,
+    /// The meters the story moves: name, how it stands, what raises it, what lowers it.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub meters: Vec<(String, String, String, String)>,
 }
 
 /// The ids the tracker is shown, one number per thing across places, people and items. The
@@ -891,6 +902,7 @@ impl World {
             carrying: vec![],
             items_here: vec![],
             coins: coins.into_iter().map(|c| c.0).collect(),
+            meters: self.story_meters()?,
         };
         if let Some(loc) = here {
             view.here = Some((loc, self.location_name(loc)?));
@@ -1271,6 +1283,11 @@ impl World {
                         no(i, "the engine already passed this turn's rest or work; drop the sleep".into());
                     }
                 }
+                Delta::Meter { name, change, .. } => {
+                    if !self.meter_moves(name, change)? {
+                        no(i, format!("{name} can't change that way now"));
+                    }
+                }
             }
         }
         Ok(out)
@@ -1291,6 +1308,8 @@ impl World {
         let mut out = Vec::with_capacity(deltas.len());
         for d in deltas {
             let noop = match &d {
+                // Once a passage, and never past its end.
+                Delta::Meter { name, change, .. } => out.iter().any(|x| matches!(x, Delta::Meter { name: n, .. } if n == name)) || !self.meter_moves(name, change)?,
                 Delta::Learn { subject, id, .. } => self.noticed(subject, *id)?,
                 Delta::Time { minutes, .. } => *minutes == 0,
                 _ => false,
@@ -1321,6 +1340,20 @@ impl World {
             Some(p) => self.entity_location(p)?,
             None => None,
         };
+        // Keep the pre-change audience with this reply. The performer runs
+        // later, when the tracker may already have moved someone.
+        if marker.is_some() && let (Some(pid), Some(loc)) = (player, player_loc) {
+            let mut changes = deltas.iter().filter_map(|d| match d {
+                Delta::Go {quote,..} | Delta::Move {quote,..} | Delta::Meet {quote,..}
+                | Delta::Death {quote,..} | Delta::Revive {quote,..} => Some(quote.as_str()),
+                _ => None
+            });
+            if let Some(first) = changes.next() {
+                let boundary = if changes.all(|q| q == first) { first } else { "" };
+                let snapshot = serde_json::to_string(&(boundary, self.audience(loc)?)).map_err(err)?;
+                self.episode(pid, "audience", "before", &snapshot, false, None)?;
+            }
+        }
         let rested = self.meta("rested")?.as_deref() == Some("1");
         for d in deltas {
             match d {
@@ -1528,6 +1561,7 @@ impl World {
                         self.set_meta("rested", "1")?;
                     }
                 }
+                Delta::Meter { name, change, .. } => self.move_meter(name, change)?,
             }
         }
         // A passage always takes a little time: talk, a meal, a scene. Playtest 4's four
@@ -1764,6 +1798,7 @@ pub fn notice_lines(view: &TrackerView, deltas: &[Delta]) -> Vec<String> {
                 },
                 Delta::Identify { item_id, item: now, .. } => format!("{} Is Really {}", item(*item_id), title(now)),
                 Delta::Sleep { .. } => "Slept".into(),
+                Delta::Meter { name, change, .. } => format!("{} {}", title(name), title(change)),
             })
         })
         .collect()
@@ -1945,6 +1980,7 @@ mod tests {
             carrying: vec![(1, "Patrol Uniform".into(), 1), (2, "Visor Helmet".into(), 1), (17, "gutting knife".into(), 1)],
             items_here: vec![(10, "Transit Permit".into())],
             coins: vec!["silver".into()],
+            meters: vec![],
         }
     }
 
@@ -2187,6 +2223,7 @@ mod tests {
             carrying: vec![(30, "oilskin bundle".into(), 1)],
             items_here: vec![(31, "coil of rope".into())],
             coins: vec!["silver".into()],
+            meters: vec![],
         };
         let d: Vec<Delta> = serde_json::from_value(json!([
             { "op": "time", "minutes": 135, "quote": "q" },
@@ -2531,6 +2568,7 @@ mod tests {
             carrying: vec![(40, "knife".into(), 1)],
             items_here: vec![],
             coins: vec!["silver".into()],
+            meters: vec![],
         };
         let s = schema_for(&view, false);
         let ops = s["properties"]["changes"]["items"]["anyOf"].as_array().unwrap();

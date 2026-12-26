@@ -756,6 +756,11 @@ fn backend_for(name: &str) -> &'static str {
     }
 }
 
+/// Free space on the disk this folder is on, or 0 when Windows won't say.
+pub fn free_space(dir: &std::path::Path) -> u64 {
+    machine::free(dir)
+}
+
 #[cfg(windows)]
 mod machine {
     use std::path::Path;

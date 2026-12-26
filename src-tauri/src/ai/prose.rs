@@ -29,7 +29,7 @@ pub(super) fn without_intro(text: &str) -> &str {
 fn possible_plan(text: &str) -> bool {
     let t = text.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '_' | '#' | '-'));
     let head = t[..t.floor_char_boundary(24)].to_ascii_lowercase();
-    ["the player", "player", "the user", "the narrative", "the scene is set", "the memory recall", "self-correction", "original passage:", "the gm", "current state:", "analysis:", "plan:", "i will write", "i need to", "i should", "current thread objective", "the key instruction", "the previous response"]
+    ["<continuity", "<prior_reactions", "<pace", "the player", "player", "the user", "the narrative", "the scene is set", "the memory recall", "self-correction", "original passage:", "the gm", "current state:", "analysis:", "plan:", "i will write", "i need to", "i should", "current thread objective", "the key instruction", "the previous response"]
         .iter()
         .any(|p| head.starts_with(p) || p.starts_with(&head))
 }
@@ -49,7 +49,7 @@ pub(super) fn planning(text: &str) -> bool {
         ))
         .unwrap()
     });
-    PLAN.is_match(text) || text.contains("current thread objective") || text.contains("<|channel>")
+    PLAN.is_match(text) || text.contains("<continuity>") || text.contains("<prior_reactions>") || text.contains("<pace>") || text.contains("current thread objective") || text.contains("<|channel>")
         || text.contains("<channel|>") || text.contains("<think>") || text.contains("</think>")
 }
 
@@ -322,7 +322,10 @@ impl Sentences {
             }
             let closes = matches!(c, '"' | '”') && self.tail.ends_with(['.', '!', '?', '…']);
             self.tail.push(c);
-            if !self.quoted && (matches!(c, '.' | '!' | '?' | '…') || closes) {
+            // A line's end closes whatever it left open: one stray quote mark mustn't hold back
+            // the rest of the reply.
+            self.quoted &= c != '\n';
+            if !self.quoted && (matches!(c, '.' | '!' | '?' | '…' | '\n') || closes) {
                 end = self.tail.len();
             }
         }
@@ -364,6 +367,9 @@ mod tests {
         }
         let mut sentences = Sentences::default();
         assert_eq!(sentences.push("Only one"), "");
+        assert_eq!(sentences.finish(true), "");
+        let mut sentences = Sentences::default();
+        assert_eq!(sentences.push("The shelf is 9\" deep.\n\nDust. And"), "The shelf is 9\" deep.\n\nDust.");
         assert_eq!(sentences.finish(true), "");
     }
 
@@ -450,6 +456,15 @@ mod tests {
         check_chunks(&format!("{draft}<channel|>A distant bird lands on the pier."), "", true);
         check_chunks(&format!("{draft}<channel|>“Here.”"), "“Here.”", true);
         check_chunks(&format!("{draft}<channel|>She waves."), "She waves.", true);
+    }
+
+    #[test]
+    fn fresh_state_is_never_prose() {
+        for message in ["<continuity>Mana = 7</continuity>", "<pace>Slow burn.</pace>", "<prior_reactions>Not for narration."] {
+            assert!(planning(message));
+            assert_eq!(visible(message), "");
+            assert!(replacement("He waits.",message,false).is_none());
+        }
     }
 
     #[test]

@@ -103,6 +103,11 @@ export function saveQueue<T>(persist: (value: T) => Promise<void>, onError: (e: 
   };
 }
 
+/** Once everything handed over so far has been written, or has failed to be. */
+export async function written(): Promise<void> {
+  await Promise.allSettled([...writing].map((w) => w.drain()));
+}
+
 /** Freeze the UI, drain every revision including those submitted while waiting,
  * and hold new writes across the disk operation. Resume on cancellation or failure. */
 export async function withSavedData<T>(run: () => Promise<T>, leaving: (result: T) => boolean = () => false, limit = 5000, closing = false): Promise<T> {

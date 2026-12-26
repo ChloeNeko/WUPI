@@ -1,4 +1,5 @@
 import { BookMarked, Drama, Earth, ScrollText, UserRound, type LucideIcon } from "lucide-react";
+import type { Meter } from "@/lib/meters";
 
 export type CardKind = "character" | "scenario" | "world";
 export type CharacterCast = "solo" | "group";
@@ -49,9 +50,13 @@ export interface Card {
   goal?: string;
   /** The picture behind this card's stories, as a data URL, cropped to 16:9. */
   background?: string | null;
+  /** What this card's stories keep count of for the player character. */
+  meters?: Meter[];
   /** A Quick Play story's own card: written by the Designer from the player's first message,
    *  kept out of every list of cards, and gone with its story (or kept for good as a real card). */
   quick?: boolean;
+  /** Someone met in a story and kept from its Chronicle: that story's id and who they were there. */
+  met?: string;
 
   createdAt: number;
   updatedAt: number;
@@ -143,10 +148,11 @@ export function hasCast(card: Card): boolean {
 
 /** The character cards a card brings into its stories, in the order they were picked, each once.
  *  A Group in a Scenario or World comes with its own members after it. A solo character brings
- *  none: a Group it used to be keeps no members. */
-export function membersOf(card: Card, cards: Card[]): Card[] {
+ *  none: a Group it used to be keeps no members. `guests` are characters one story brought in
+ *  besides (Chat.guests). */
+export function membersOf(card: Card, cards: Card[], guests: string[] = []): Card[] {
   if (!hasCast(card)) return [];
-  const found = (card.members ?? []).flatMap((id) => {
+  const found = [...(card.members ?? []), ...guests].flatMap((id) => {
     const c = cards.find((x) => x.id === id);
     if (!c || c.kind !== "character" || c.id === card.id) return [];
     if (c.cast !== "group") return [c];
@@ -156,9 +162,14 @@ export function membersOf(card: Card, cards: Card[]): Card[] {
   return [...new Set(found)];
 }
 
+/** The cards as one story reads them: a guest changed to fit it says what they say there (Chat.fitted). */
+export function asFitted(cards: Card[], fitted: Record<string, string> | undefined): Card[] {
+  return fitted ? cards.map((c) => (fitted[c.id] === undefined ? c : { ...c, description: fitted[c.id] })) : cards;
+}
+
 /** The people among them: the solo characters, each with a face and a voice of their own. */
-export function castOf(card: Card, cards: Card[]): Card[] {
-  return membersOf(card, cards).filter((c) => c.cast !== "group");
+export function castOf(card: Card, cards: Card[], guests?: string[]): Card[] {
+  return membersOf(card, cards, guests).filter((c) => c.cast !== "group");
 }
 
 /* A character's World or Scenario. A World's Characters and a character's World are one link,

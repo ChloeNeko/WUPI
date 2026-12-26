@@ -150,7 +150,7 @@ export function CardWizard({ onClose, onDone }: { onClose: () => void; onDone: (
     setBusy(true);
     setFailed(false);
     try {
-      const r = await wizardTurn(from, list, { pronouns: prefs.pronouns, perspective: prefs.perspective, length: prefs.length });
+      const r = await wizardTurn(from, list, { pronouns: prefs.pronouns, perspective: prefs.perspective, length: prefs.length, distance: prefs.distance });
       if (!alive.current) return;
       setKept({ draft: r.draft, messages: [...list, { role: "wizard", text: r.reply || "Done! Take a look." }] });
     } catch (e) {

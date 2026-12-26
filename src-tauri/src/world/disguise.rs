@@ -37,11 +37,11 @@ impl World {
     }
 
     /// How well someone knows the player: met them, remembers them, has feelings about them.
-    fn familiarity(&self, watcher: i64) -> Result<f64> {
+    pub(super) fn familiarity(&self, watcher: i64) -> Result<f64> {
         // Having been in the same room while people talked isn't knowing someone.
         let memories: i64 = self
             .db
-            .query_row(&format!("SELECT COUNT(*) FROM npc_memories WHERE entity_id = ?1 AND {}", super::perceptions::personal("text")), params![watcher], |r| r.get(0))
+            .query_row(&format!("SELECT COUNT(*) FROM (SELECT 1 FROM npc_memories m WHERE entity_id = ?1 AND NOT EXISTS(SELECT 1 FROM evidence_notes x WHERE x.owner=m.entity_id AND x.source=m.source_turn AND x.original=m.text) AND {} LIMIT 3)", super::perceptions::personal("text")), params![watcher], |r| r.get(0))
             .map_err(err)?;
         let feelings: i64 = self.db.query_row("SELECT COALESCE(ABS(trust) + ABS(affection), 0) FROM npc_minds WHERE entity_id = ?1", params![watcher], |r| r.get(0)).unwrap_or(0);
         let party: bool = self.db.query_row("SELECT COUNT(*) > 0 FROM party WHERE entity_id = ?1", params![watcher], |r| r.get(0)).map_err(err)?;

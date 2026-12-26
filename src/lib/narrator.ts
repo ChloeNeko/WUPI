@@ -1,9 +1,12 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { Card, CodexEntry } from "@/lib/cards";
+import type { Called } from "@/lib/names";
 import type { ChatRole, Legacy } from "@/lib/chats";
 import { fillNames } from "@/lib/chatText";
 import { withSavedData } from "@/lib/disk";
-import type { Profile, Systems } from "@/lib/prefs";
+import { soundMeters } from "@/lib/meters";
+import type { StyleProfile, Systems } from "@/lib/prefs";
 
 /**
  * The narrator AI and its helpers for the play screen. Everything runs in the Rust backend
@@ -21,7 +24,7 @@ export interface NarratorContext {
   player: { name: string; description: string };
   /** Entries from every Codex attached to the card. */
   codex: CodexEntry[];
-  profile: Pick<Profile, "pronouns" | "perspective" | "length">;
+  profile: StyleProfile;
   /** Which systems run beyond the narrator (Settings > General). */
   systems: Systems;
   history: { id: string; role: ChatRole; text: string; afterword?: boolean; epilogue?: boolean; finale?: boolean; opening?: boolean; nudge?: string; cue?: string[] }[];
@@ -148,6 +151,41 @@ export async function backUp(): Promise<string | null> {
   return withSavedData(() => invoke<string>("app_backup"));
 }
 
+/** The backups WUPI makes on its own (src-tauri/src/backup/auto.rs): when the newest was made,
+ *  if any was, and what they take up together. */
+export async function autoBackups(): Promise<{ last: number | null; bytes: number } | null> {
+  if (!isTauri()) return null;
+  return invoke<{ last: number | null; bytes: number }>("app_backup_status").catch(() => null);
+}
+
+/** A story that can't be read, with a good copy in an automatic backup made at `copiedAt`. */
+export interface Damaged {
+  id: string;
+  cardId: string;
+  playerId: string | null;
+  copiedAt: number;
+}
+
+/** Hands over the damaged stories now, and again each time WUPI has checked them. Returns how to stop. */
+export function watchDamaged(on: (list: Damaged[]) => void): () => void {
+  if (!isTauri()) return () => {};
+  let live = true;
+  const read = () => void invoke<Damaged[]>("app_backup_damaged").then((list) => live && on(list), () => {});
+  const stop = listen("backup-checked", read);
+  // Asked once it's listening, so a check that ends in between isn't missed.
+  void stop.then(read, read);
+  return () => {
+    live = false;
+    void stop.then((off) => off(), () => {});
+  };
+}
+
+/** Puts a damaged story's good copy in its place. Everything has to be read from disk again after. */
+export async function bringBackStory(id: string): Promise<void> {
+  if (!isTauri()) return;
+  return withSavedData(() => invoke<void>("app_backup_story", { id }), () => true);
+}
+
 /** What bringing a backup back did: an older backup (the library as JSON) comes back as its
  *  text for the page to read; a newer one is already on disk. */
 export type Restored =
@@ -198,6 +236,7 @@ function story(ctx: NarratorContext) {
     rerollOf: ctx.rerollOf ?? null,
     reworded: ctx.reworded ?? null,
     skipUpdate: ctx.skipUpdate ?? null,
+    meters: soundMeters([...(ctx.card.meters ?? []), ...(ctx.setting?.meters ?? [])]),
   };
 }
 
@@ -307,6 +346,46 @@ export async function bringStory(chatId: string, newChatId: string, left: Card |
   return invoke<boolean>("ai_bring_story", { chatId, newChatId, left: from, entered: plain(entered) });
 }
 
+/** Copies everything kept for a story to a new save that stands where it did after its messages
+ *  `kept`, with what every later one did taken back. The first save stays as it was. Returns
+ *  that moment, or null for a story with no world yet. */
+export async function branchStory(chatId: string, newChatId: string, kept: string[]): Promise<Glance | null> {
+  if (!isTauri()) return null;
+  return invoke<Glance | null>("ai_branch_story", { chatId, newChatId, kept });
+}
+
+/** Someone met in a story, as a card's name and description. */
+export async function personCard(chatId: string, who: number): Promise<[name: string, description: string]> {
+  return invoke("ai_person_card", { chatId, who });
+}
+
+/** Something the player character saw happen, and the message it happened in. */
+export interface Happened {
+  turn: string;
+  at: string;
+  kind: string;
+  text: string;
+}
+
+/** What the player character knows about someone (World::acquaintance). */
+export interface Acquaintance {
+  /** Where they are now, when that's known: "Here with you", "Waiting at …", "Dead". */
+  now: string | null;
+  met: { turn: string; at: string; place: string | null } | null;
+  seen: { turn: string; at: string; place: string | null } | null;
+  happened: Happened[];
+  threads: { text: string; due: string | null }[];
+}
+
+/** The people the player character knows by name, and what the story can call each. */
+export async function peopleKnown(chatId: string): Promise<Called[]> {
+  return isTauri() ? invoke("ai_people_known", { chatId }) : [];
+}
+
+export async function personKnown(chatId: string, who: number): Promise<Acquaintance> {
+  return invoke("ai_person_known", { chatId, who });
+}
+
 /** Tries a job up to three times before giving up with the last error. Aborts aren't retried. */
 export async function withRetries<T>(job: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   let last: unknown;
@@ -365,7 +444,12 @@ export function storyClosed(chatId: string) {
   if (isTauri()) void invoke("ai_story_close", { chatId }).catch(() => {});
 }
 
-/** A story was deleted: removes its world save, cache and notes from disk. */
-export function storyDeleted(chatId: string) {
-  if (isTauri()) void invoke("ai_story_delete", { chatId }).catch(() => {});
+/** A story went to the bin: the backend lets go of its files, which stay for it to come back to. */
+export async function storyBinned(chatId: string): Promise<void> {
+  if (isTauri()) await invoke("ai_story_bin", { chatId });
+}
+
+/** Removes a story in the bin for good: its chat, world and notes. */
+export async function storyErased(chatId: string): Promise<void> {
+  if (isTauri()) await invoke("ai_story_delete", { chatId });
 }

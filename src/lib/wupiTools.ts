@@ -1,6 +1,6 @@
 import { appHelp, worldTool, type Call, type Refs, type UndoStep } from "@/lib/assistant";
 import { blankCard, blankCodex, blankEntry, blankPlayer, hasCast, KIND_BY_ID, settingOf, settingsOf, withCard, type Card, type CardKind, type Codex, type CodexEntry, type PlayerCard } from "@/lib/cards";
-import { messageText, newChat, type Chat } from "@/lib/chats";
+import { BIN_DAYS, messageText, newChat, type Chat } from "@/lib/chats";
 import type { CardsIntent } from "@/pages/CardsPage";
 import type { PageId } from "@/lib/nav";
 import type { Prefs } from "@/lib/prefs";
@@ -502,6 +502,7 @@ export class ToolRunner {
           description: p.description,
           perspective: p.perspective,
           length: p.length,
+          distance: p.distance,
           // Each story keeps its own choices drawer; there's only an answer while one is open.
           ...(open ? { suggest_choices: !!open.choicesOpen } : {}),
           show_story_updates: p.changeNotices,
@@ -522,6 +523,7 @@ export class ToolRunner {
           description: "description",
           perspective: "perspective",
           length: "length",
+          distance: "distance",
           show_story_updates: "changeNotices",
           background: "background",
           reduce_motion: "reduceMotion",
@@ -611,7 +613,7 @@ export class ToolRunner {
       case "delete_story": {
         const c = this.chat(env, a.story);
         const name = this.storyName(env, c);
-        const ok = await env.confirm(`Delete the story “${name}” played as ${this.playedAs(env, c)}? Its whole world goes with it, and this can't be undone.`);
+        const ok = await env.confirm(`Delete the story “${name}” played as ${this.playedAs(env, c)}? It can be restored from the bin in Saves for ${BIN_DAYS} days.`);
         say(`${ok ? "Deleted" : "Kept"} ${name}`);
         if (!ok) return { deleted: false, why: "the user said no" };
         if (env.playing === c.id) {
@@ -620,7 +622,7 @@ export class ToolRunner {
         }
         env.deleteChat(c.id);
         env.chats = env.chats.filter((k) => k.id !== c.id);
-        return { deleted: true };
+        return { deleted: true, note: `it's in the bin in Saves for ${BIN_DAYS} days, where the user can restore it` };
       }
       case "app_help": {
         const topic = str(a, "topic") ?? "";

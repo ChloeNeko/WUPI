@@ -250,6 +250,7 @@ pub fn run() {
             let state = start_ai(app.handle());
             app.manage(state);
             update::manage(app.handle());
+            backup::auto::keep(app.handle().clone());
 
             // The window is made here, not from the config, so its browser storage (cards,
             // stories, preferences) is in the folder too, not in AppData. After the AI's state,
@@ -312,6 +313,9 @@ pub fn run() {
             app_close_ask,
             backup::app_backup,
             backup::app_restore,
+            backup::auto::app_backup_status,
+            backup::auto::app_backup_damaged,
+            backup::auto::app_backup_story,
             app_log,
             ai_reload,
             setup::setup_status,
@@ -329,6 +333,9 @@ pub fn run() {
             store::store_list,
             store::store_put,
             store::store_delete,
+            store::store_bin,
+            store::store_restore,
+            store::story_save_text,
             store::store_prefs,
             store::store_set_prefs,
             setup::setup_system,
@@ -362,6 +369,7 @@ pub fn run() {
             ai::ai_opening,
             ai::ai_new_life,
             ai::ai_bring_story,
+            ai::ai_branch_story,
             ai::ai_dev_kill,
             ai::ai_cancel,
             ai::ai_director,
@@ -370,9 +378,14 @@ pub fn run() {
             ai::ai_recall,
             ai::ai_recap,
             ai::ai_threads,
+            ai::ai_journal,
+            ai::ai_person_card,
+            ai::ai_people_known,
+            ai::ai_person_known,
             ai::ai_scenario,
             ai::ai_story_open,
             ai::ai_story_close,
+            ai::ai_story_bin,
             ai::ai_story_delete,
             ai::wupi::ai_wupi,
             ai::wupi::ai_wupi_tool,
@@ -382,6 +395,8 @@ pub fn run() {
             ai::designer::ai_card_wizard,
             ai::designer::ai_card_from_story,
             ai::designer::ai_person_assist,
+            ai::designer::ai_meter_assist,
+            ai::designer::ai_fit_character,
             ai::designer::ai_lore_assist,
         ])
         .build(tauri::generate_context!())

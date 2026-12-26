@@ -1,3 +1,5 @@
+import type { NameHit } from "@/lib/names";
+
 /** Text helpers for the play screen: curly quotes and splitting a message into styled runs. */
 
 const OPEN = "“";
@@ -48,6 +50,8 @@ export interface Segment {
   /** Between asterisks, the asterisks included (Settings > Appearance > Asterisks). */
   act: boolean;
   marks: string;
+  /** The person named here, when the player character knows them (lib/names.ts). */
+  who?: number;
 }
 
 /**
@@ -74,9 +78,10 @@ function asteriskSpans(text: string, from: number, to: number): boolean[] {
  * Splits a message into paragraphs (blank line separated), and each paragraph into runs:
  * spoken lines in quotes get their own color, and marks (selection, fresh rewrite) are layered on top.
  * `from` and `to` take only that stretch of the text (one speaker's part of a Group's reply),
- * with offsets and marks still counted in the whole text.
+ * with offsets and marks still counted in the whole text. `names` are the known people in it, in
+ * order.
  */
-export function toParagraphs(text: string, marks: Mark[] = [], from = 0, to = text.length): Segment[][] {
+export function toParagraphs(text: string, marks: Mark[] = [], from = 0, to = text.length, names: NameHit[] = []): Segment[][] {
   const chunks: [number, number][] = [];
   const re = /\n\s*\n/g;
   re.lastIndex = from;
@@ -89,6 +94,7 @@ export function toParagraphs(text: string, marks: Mark[] = [], from = 0, to = te
   if (start < to) chunks.push([start, to]);
 
   const out: Segment[][] = [];
+  let next = 0;
   for (const [from, to] of chunks) {
     if (!text.slice(from, to).trim()) continue;
     const segs: Segment[] = [];
@@ -101,8 +107,10 @@ export function toParagraphs(text: string, marks: Mark[] = [], from = 0, to = te
       const act = acts[i - from];
       let markCls = "";
       for (const mk of marks) if (i >= mk.start && i < mk.end) markCls += ` ${mk.className}`;
-      if (!cur || cur.speech !== inQuote || cur.act !== act || cur.marks !== markCls) {
-        cur = { text: "", offset: i, speech: inQuote, act, marks: markCls };
+      while (next < names.length && names[next].end <= i) next++;
+      const who = next < names.length && names[next].start <= i ? names[next].who : undefined;
+      if (!cur || cur.speech !== inQuote || cur.act !== act || cur.marks !== markCls || cur.who !== who) {
+        cur = { text: "", offset: i, speech: inQuote, act, marks: markCls, who };
         segs.push(cur);
       }
       cur.text += ch;

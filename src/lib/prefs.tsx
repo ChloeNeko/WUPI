@@ -19,6 +19,13 @@ export const RESPONSE_LENGTHS: { id: ResponseLength; label: string }[] = [
   { id: "flexible", label: "Flexible" },
 ];
 
+/** What distances are told in, in the story and on the Chronicle's map. The world itself keeps kilometers. */
+export type Distance = "miles" | "kilometers";
+export const DISTANCES: { id: Distance; label: string }[] = [
+  { id: "miles", label: "Miles" },
+  { id: "kilometers", label: "Kilometers" },
+];
+
 export const UPDATE_MODES: { id: UpdateMode; label: string }[] = [
   { id: "auto", label: "Update Automatically" },
   { id: "ask", label: "Ask Before Update" },
@@ -149,7 +156,11 @@ export interface Profile {
   description: string;
   perspective: Perspective;
   length: ResponseLength;
+  distance: Distance;
 }
+
+/** The part of the profile every story is written by. */
+export type StyleProfile = Pick<Profile, "pronouns" | "perspective" | "length" | "distance">;
 
 export interface Prefs extends Profile {
   reduceMotion: boolean;
@@ -163,6 +174,8 @@ export interface Prefs extends Profile {
   background: Background;
   /** Play screen: a small notice of what the engine read from each reply, with Undo. */
   changeNotices: boolean;
+  /** Two soft notes when a reply is ready while WUPI isn't the window in use (lib/chime). */
+  replySound: boolean;
   /** Text boxes: misspelled words get a magenta squiggle, right click lists fixes (lib/spell). */
   autocorrect: boolean;
   /** Play screen: five next-word chips above the message box, like a phone keyboard (lib/predict). */
@@ -173,6 +186,8 @@ export interface Prefs extends Profile {
    *  (ask, shell/UpdatePrompt), or isn't looked for at all (manual: Settings > About and the paw
    *  menu still check). */
   updateMode: UpdateMode;
+  /** WUPI makes backups on its own, about one a day (src-tauri/src/backup/auto.rs reads this). */
+  autoBackup: boolean;
   systems: Systems;
 }
 
@@ -182,6 +197,7 @@ const DEFAULTS: Prefs = {
   description: "",
   perspective: "second",
   length: "medium",
+  distance: "miles",
   reduceMotion: false,
   assistantHidden: false,
   textSize: "medium",
@@ -190,10 +206,12 @@ const DEFAULTS: Prefs = {
   asterisk: "gray",
   background: "vivid",
   changeNotices: true,
+  replySound: true,
   autocorrect: true,
   prediction: false,
   dictionary: [],
   updateMode: "ask",
+  autoBackup: true,
   systems: SYSTEMS_ON,
 };
 
@@ -267,6 +285,7 @@ function clean(raw: unknown): Prefs {
         ...saved,
         description: typeof saved.description === "string" ? saved.description : "",
         length: oneOf(saved.length, RESPONSE_LENGTHS, DEFAULTS.length),
+        distance: oneOf(saved.distance, DISTANCES, DEFAULTS.distance),
         textSize: oneOf(saved.textSize, TEXT_SIZES, DEFAULTS.textSize),
         storyText: oneOf(storyText, STORY_TEXTS, DEFAULTS.storyText),
         dialogue: oneOf(dialogue, DIALOGUES, DEFAULTS.dialogue),

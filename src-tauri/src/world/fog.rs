@@ -114,6 +114,9 @@ impl World {
                 params![subject, id, state, self.now()?],
             )
             .map_err(err)?;
+        if state == KNOWN && subject == "entity" {
+            self.note_sighting(id)?;
+        }
         Ok(true)
     }
 
@@ -153,6 +156,8 @@ impl World {
             let state = if hidden <= 0.0 { Some(KNOWN) } else { state_for(referee.check(eye, hidden).degree) };
             if let Some(s) = state && self.learn(subject, id, s)? {
                 out.push(Revealed { subject: subject.into(), id, name, state: s.into() });
+            } else if subject=="entity" && state==Some(KNOWN) {
+                self.note_sighting(id)?;
             }
             Ok(())
         };

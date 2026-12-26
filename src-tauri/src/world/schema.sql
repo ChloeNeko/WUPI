@@ -356,7 +356,7 @@ CREATE TABLE IF NOT EXISTS errands (
     sent_at        INTEGER NOT NULL,
     due_at         INTEGER NOT NULL,
     fee            INTEGER NOT NULL DEFAULT 0,
-    status         TEXT NOT NULL DEFAULT 'out', -- out, back, lost, absconded
+    status         TEXT NOT NULL DEFAULT 'out', -- out, back, held (captives.rs), lost, absconded
     degree         TEXT NOT NULL DEFAULT '',
     report         TEXT NOT NULL DEFAULT '',
     told           INTEGER NOT NULL DEFAULT 0,
@@ -545,3 +545,51 @@ CREATE TABLE IF NOT EXISTS effects (
     lasting    INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS effects_entity ON effects(entity_id);
+
+-- Story events are append-only inside a turn. Undo removes them and restores the previous view.
+CREATE TABLE IF NOT EXISTS episodes (
+ id INTEGER PRIMARY KEY, turn TEXT NOT NULL, variant TEXT NOT NULL,
+ at INTEGER NOT NULL, place INTEGER, actor INTEGER NOT NULL, kind TEXT NOT NULL,
+ subject TEXT NOT NULL, detail TEXT NOT NULL, visible INTEGER NOT NULL, until_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS episode_actor ON episodes(actor,kind,subject,id);
+CREATE INDEX IF NOT EXISTS episode_active ON episodes(kind,until_at,actor) WHERE until_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS episode_latest ON episodes(actor,kind,id);
+CREATE INDEX IF NOT EXISTS episode_visible ON episodes(id) WHERE visible=1;
+CREATE INDEX IF NOT EXISTS episode_place ON episodes(place,visible,id);
+CREATE INDEX IF NOT EXISTS episode_turn ON episodes(turn,kind);
+CREATE INDEX IF NOT EXISTS episode_kind ON episodes(kind,id);
+CREATE TABLE IF NOT EXISTS personal_vectors (
+ memory_id INTEGER PRIMARY KEY, embedding BLOB NOT NULL
+);
+-- The idle worker reads only backlog, including on a long established save.
+CREATE TABLE IF NOT EXISTS personal_pending (memory_id INTEGER PRIMARY KEY);
+INSERT OR IGNORE INTO personal_pending SELECT id FROM npc_memories WHERE
+ (text LIKE 'Heard % say (%claim):%' OR text LIKE 'Witnessed:%')
+ AND NOT EXISTS(SELECT 1 FROM personal_vectors WHERE memory_id=npc_memories.id);
+CREATE TRIGGER IF NOT EXISTS queue_personal AFTER INSERT ON npc_memories
+ WHEN NEW.text LIKE 'Heard % say (%claim):%' OR NEW.text LIKE 'Witnessed:%' BEGIN
+ INSERT OR IGNORE INTO personal_pending VALUES(NEW.id);
+END;
+CREATE TRIGGER IF NOT EXISTS indexed_personal AFTER INSERT ON personal_vectors BEGIN
+ DELETE FROM personal_pending WHERE memory_id=NEW.memory_id;
+END;
+CREATE TRIGGER IF NOT EXISTS reindex_personal AFTER DELETE ON personal_vectors BEGIN
+ INSERT OR IGNORE INTO personal_pending SELECT id FROM npc_memories WHERE id=OLD.memory_id
+ AND (text LIKE 'Heard % say (%claim):%' OR text LIKE 'Witnessed:%');
+END;
+-- Derived rows never survive a deletion, revision, or a reused row id.
+CREATE TRIGGER IF NOT EXISTS drop_personal_vector AFTER DELETE ON npc_memories BEGIN
+ DELETE FROM personal_vectors WHERE memory_id=OLD.id;
+ DELETE FROM personal_pending WHERE memory_id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS change_personal_vector AFTER UPDATE OF text,entity_id ON npc_memories BEGIN
+ DELETE FROM personal_vectors WHERE memory_id=OLD.id;
+ DELETE FROM personal_pending WHERE memory_id=OLD.id;
+ INSERT OR IGNORE INTO personal_pending SELECT NEW.id WHERE NEW.text LIKE 'Heard % say (%claim):%' OR NEW.text LIKE 'Witnessed:%';
+END;
+CREATE TABLE IF NOT EXISTS story_settings (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, options TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS evidence_notes (
+ id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, source TEXT NOT NULL, original TEXT NOT NULL,
+ correction TEXT NOT NULL, UNIQUE(owner,source,original)
+);

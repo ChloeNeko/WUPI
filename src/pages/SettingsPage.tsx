@@ -15,7 +15,7 @@ import {
   Upload,
   type LucideIcon,
 } from "lucide-react";
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { PawLogo } from "@/components/brand/PawLogo";
 import { Button } from "@/components/common/Button";
 import { Toggle } from "@/components/common/Field";
@@ -31,7 +31,7 @@ import type { Card, Codex, PlayerCard } from "@/lib/cards";
 import { reason } from "@/lib/disk";
 import { useChats, type Chat } from "@/lib/chats";
 import { useLibrary } from "@/lib/library";
-import { backUp, clearCache, openFolder, resetMemory, restoreBackup } from "@/lib/narrator";
+import { autoBackups, backUp, clearCache, openFolder, resetMemory, restoreBackup } from "@/lib/narrator";
 import { NAV_BY_ID } from "@/lib/nav";
 import { ASTERISKS, BACKGROUNDS, DIALOGUES, STORY_TEXTS, TEXT_SCALE, TEXT_SIZES, UPDATE_MODES, usePrefs, type Swatch } from "@/lib/prefs";
 import { checkForUpdates, installUpdate, useUpdate } from "@/lib/update";
@@ -139,10 +139,19 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 
 function Storage({ info, reload }: Loaded) {
   const { saveCard, savePlayer, saveCodex } = useLibrary();
-  const { chats, saveChat } = useChats();
+  const { chats, bin, saveChat } = useChats();
   const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
   const [working, setWorking] = useState<"memory" | "backup" | "restore" | null>(null);
   const [warning, setWarning] = useState(false);
+  const { prefs, setPrefs } = usePrefs();
+  const [auto, setAuto] = useState<Awaited<ReturnType<typeof autoBackups>>>(null);
+  useEffect(() => {
+    let live = true;
+    void autoBackups().then((a) => live && setAuto(a));
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const run = async (what: "memory" | "backup" | "restore", job: () => Promise<void>) => {
     if (working) return;
@@ -207,7 +216,7 @@ function Storage({ info, reload }: Loaded) {
       data.cards.forEach(saveCard);
       data.players.forEach(savePlayer);
       data.codex.forEach(saveCodex);
-      (data.chats ?? []).filter((c) => c?.id && !chats.some((x) => x.id === c.id)).forEach(saveChat);
+      (data.chats ?? []).filter((c) => c?.id && !chats.some((x) => x.id === c.id) && !bin.some((x) => x.id === c.id)).forEach(saveChat);
       setNote({ text: "Library Brought Back" });
     });
 
@@ -250,6 +259,10 @@ function Storage({ info, reload }: Loaded) {
       )}
 
       <Divider>Backups</Divider>
+      <Row label="Automatic Backups">
+        {auto?.last && <Value>{`${new Date(auto.last).toLocaleDateString()} · ${size(auto.bytes)}`}</Value>}
+        <Toggle label="Automatic Backups" checked={prefs.autoBackup} onChange={(autoBackup) => setPrefs({ autoBackup })} />
+      </Row>
       <Row label="Create Backup">
         <Button variant="glass" size="icon" aria-label="Create Backup" disabled={!!working} onClick={() => void createBackup()}>
           {working === "backup" ? <LoaderCircle className="animate-spin" /> : <Download />}

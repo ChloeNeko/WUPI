@@ -6,7 +6,7 @@ import { Input, Textarea, Toggle } from "@/components/common/Field";
 import { Segmented } from "@/components/common/Segmented";
 import { Divider } from "@/components/settings/parts";
 import { Row, SystemsForm } from "@/components/settings/SystemsForm";
-import { PRONOUNS, RESPONSE_LENGTHS, usePrefs } from "@/lib/prefs";
+import { DISTANCES, PRONOUNS, RESPONSE_LENGTHS, usePrefs } from "@/lib/prefs";
 
 /** One question: label on top (with the Designer's wand at its end, if any), answer below, divider between. */
 function Question({ label, htmlFor, action, children }: { label: string; htmlFor?: string; action?: ReactNode; children: ReactNode }) {
@@ -123,10 +123,24 @@ export function GeneralForm({ color }: { color: string }) {
         />
       </Question>
 
+      <Question label="Distances">
+        <Segmented
+          className="self-start"
+          value={prefs.distance}
+          onChange={(distance) => setPrefs({ distance })}
+          options={DISTANCES.map((d) => ({ ...d, color }))}
+        />
+      </Question>
+
       {/* After each reply, a small notice of what the story picked up from it (time passing, an
           item taken, someone arriving), with Undo. */}
       <Row label="Story Notifications">
         <Toggle label="Story Notifications" checked={prefs.changeNotices} onChange={(changeNotices) => setPrefs({ changeNotices })} />
+      </Row>
+
+      {/* Two soft notes when a reply is ready while another window is in use (lib/chime). */}
+      <Row label="Reply Sound">
+        <Toggle label="Reply Sound" checked={prefs.replySound} onChange={(replySound) => setPrefs({ replySound })} />
       </Row>
 
       {/* A magenta squiggle under misspelled words; right click one for fixes (SpellLayer). */}

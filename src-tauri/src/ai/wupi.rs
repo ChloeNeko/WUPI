@@ -364,9 +364,10 @@ pub(super) fn tools(r: &RefsIn) -> Vec<Value> {
             ("description", o(json!({ "type": "string" })), false),
             ("perspective", o(choice(&["first", "second", "third"])), false),
             ("length", o(choice(&["short", "medium", "long", "flexible"])), false),
+            ("distance", o(choice(&["miles", "kilometers"])), false),
             ("suggest_choices", o(json!({ "type": "boolean" })), false),
             ("show_story_updates", o(json!({ "type": "boolean" })), false),
-            // Mirrors RESPONSE_LENGTHS, BACKGROUNDS, STORY_TEXTS, DIALOGUES, ASTERISKS, TEXT_SIZES
+            // Mirrors RESPONSE_LENGTHS, DISTANCES, BACKGROUNDS, STORY_TEXTS, DIALOGUES, ASTERISKS, TEXT_SIZES
             // and UPDATE_MODES in src/lib/prefs.tsx.
             ("background", o(choice(&["none", "dim", "normal", "vivid"])), false),
             ("reduce_motion", o(json!({ "type": "boolean" })), false),

@@ -6,11 +6,13 @@ import { ImagePicker } from "@/components/cards/ImagePicker";
 import { Introductions } from "@/components/cards/Introductions";
 import { Assist } from "@/components/common/Assist";
 import { Field, Input, LongNote, Textarea } from "@/components/common/Field";
+import { Meters } from "@/components/common/Meters";
 import { Segmented } from "@/components/common/Segmented";
 import { castOf, hasCast, isSetting, KIND_BY_ID, settingsOf, type Card } from "@/lib/cards";
 import { storiesToBring, useChats, type Chat } from "@/lib/chats";
 import { assistCard, draftOf } from "@/lib/designer";
 import { useEditing, useLibrary } from "@/lib/library";
+import { soundMeters } from "@/lib/meters";
 import { usePrefs } from "@/lib/prefs";
 
 interface CardEditorProps {
@@ -56,7 +58,7 @@ export function CardEditor({ initial, isNew, onClose, onLinked }: CardEditorProp
   /* The Designer's wands: each writes one field from the card as it stands, and can be undone. */
   const { prefs } = usePrefs();
   const members = castOf(card, cards).map((c) => ({ name: c.name, description: c.description }));
-  const profile = { pronouns: prefs.pronouns, perspective: prefs.perspective, length: prefs.length };
+  const profile = { pronouns: prefs.pronouns, perspective: prefs.perspective, length: prefs.length, distance: prefs.distance };
   const writeField = (field: "description" | "name" | "goal") => async (instructions: string) => {
     const before = card[field] ?? "";
     const text = await assistCard(field, draftOf(card), { members, instructions, profile });
@@ -77,7 +79,8 @@ export function CardEditor({ initial, isNew, onClose, onLinked }: CardEditorProp
     // A Group switched back to Solo keeps no members.
     const members = hasCast(card) ? (card.members ?? []) : [];
     const goal = card.kind === "scenario" ? (card.goal ?? "").trim() : undefined;
-    const saved = { ...card, name: card.name.trim(), introductions, members, goal };
+    const meters = soundMeters(card.meters);
+    const saved = { ...card, name: card.name.trim(), introductions, members, goal, meters: meters.length ? meters : undefined };
     saveCard(saved);
     if (home !== undefined) setSetting(card.id, home);
     onClose();
@@ -202,6 +205,10 @@ export function CardEditor({ initial, isNew, onClose, onLinked }: CardEditorProp
           assist={<Assist label="Write Introduction" color={color} run={writeIntro} />}
         />
       </div>
+
+      <Field label="Meters">
+        <Meters value={card.meters ?? []} onChange={(meters) => patch({ meters })} />
+      </Field>
     </EditorShell>
   );
 }

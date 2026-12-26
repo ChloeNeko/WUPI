@@ -13,7 +13,7 @@
 
 use std::collections::HashSet;
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -29,6 +29,7 @@ const MAX_UPDATES: usize = 6;
 const TEXT_MAX: usize = 200;
 const NOTE_MAX: usize = 160;
 const WHO_MAX: usize = 80;
+const SETTLED_SHOWN: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct Thread {
@@ -157,8 +158,13 @@ fn same_thread(a: &str, b: &str) -> bool {
     shared / (wa.len().min(wb.len()) as f64) >= 0.75 || shared / (wa.union(&wb).count() as f64) >= 0.6
 }
 
+/// Whether the player is shown it.
+pub(super) fn shown(t: &Thread) -> bool {
+    !invented_objective(&t.kind, &t.text)
+}
+
 /// "in about 5 hours", "in 2 days", "within the hour".
-fn due_words(due: i64, now: i64) -> String {
+pub(super) fn due_words(due: i64, now: i64) -> String {
     let left = due - now;
     if left <= 0 {
         return "deadline passed".into();
@@ -262,7 +268,11 @@ impl World {
                 params![kind, text, tidy(&t.who, WHO_MAX), due, now, rev, t.on_player],
             )
             .map_err(err)?;
-        Ok(Some(self.db.last_insert_rowid()))
+        let id = self.db.last_insert_rowid();
+        if let Some(pid) = self.player()? {
+            self.episode(pid, "thread", &id.to_string(), &format!("New {kind}: {text}"), true, None)?;
+        }
+        Ok(Some(id))
     }
 
     /// Moves an open thread on (status "open" with a note) or settles it. Only threads that were
@@ -284,7 +294,9 @@ impl World {
             let on_player: bool = self.db.query_row("SELECT on_player FROM threads WHERE id = ?1", params![u.id], |r| r.get(0)).map_err(err)?;
             if on_player && let Some(owed) = self.person_named_in(&t.who, &[])? {
                 match status.as_str() {
-                    "done" if !t.overdue => self.word_kept(owed, &t.text, 1)?,
+                    "done" if !t.overdue => {
+                        self.word_kept(owed, &t.text, 1)?;
+                    }
                     "failed" | "dropped" => {
                         let penalized: i32 = self.db.query_row("SELECT penalized FROM threads WHERE id = ?1", params![u.id], |r| r.get(0)).map_err(err)?;
                         if penalized == 0 {
@@ -301,6 +313,9 @@ impl World {
                 params![u.id, status, note, closed, rev],
             )
             .map_err(err)?;
+        if let Some(pid) = self.player()? {
+            self.episode(pid, "thread", &u.id.to_string(), &format!("{} ({status}): {note}", t.text), true, None)?;
+        }
         Ok(true)
     }
 
@@ -378,7 +393,9 @@ impl World {
             self.db.execute("UPDATE threads SET overdue = 1, rev = ?2 WHERE id = ?1", params![t.id, rev]).map_err(err)?;
         }
         // Whoever is left waiting past a deadline the player owes them loses patience: a little
-        // at once, more the longer it drags on, up to a point.
+        // at once, more the longer it drags on, up to a point. Someone who trusts the player gives
+        // them longer, someone who doesn't gives them less, and whoever isn't here to show it has
+        // it waiting for the next time they meet.
         for t in self.open_threads()?.iter().filter(|t| t.due_at.is_some_and(|d| d <= now) && !matches!(t.kind.as_str(), "mystery" | "threat" | "grudge")) {
             let (on_player, penalized): (bool, i32) = self.db.query_row("SELECT on_player, penalized FROM threads WHERE id = ?1", params![t.id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
             if !on_player {
@@ -386,9 +403,10 @@ impl World {
             }
             let Some(owed) = self.person_named_in(&t.who, &[])? else { continue };
             let late_days = (now - t.due_at.unwrap_or(now)) / DAY;
-            let due = (1 + late_days / 2).min(3) as i32;
-            if due > penalized {
-                self.word_kept(owed, &t.text, -(due - penalized))?;
+            let trust: i32 = self.db.query_row("SELECT trust FROM npc_minds WHERE entity_id = ?1", params![owed], |r| r.get(0)).optional().map_err(err)?.unwrap_or(0);
+            let patience = if trust >= 5 { 3 } else if trust <= -3 { 1 } else { 2 };
+            let due = (1 + late_days / patience).min(3) as i32;
+            if due > penalized && self.word_kept(owed, &t.text, -(due - penalized))? {
                 self.db.execute("UPDATE threads SET penalized = ?2 WHERE id = ?1", params![t.id, due]).map_err(err)?;
             }
         }
@@ -418,18 +436,21 @@ impl World {
     }
 
     /// Someone the player owed something to sees how it went: trust moves, and they remember.
-    fn word_kept(&self, owed: i64, what: &str, shift: i32) -> Result<()> {
+    /// Returns whether they were there to.
+    fn word_kept(&self, owed: i64, what: &str, shift: i32) -> Result<bool> {
         if !self.is_minded(owed)? {
-            return Ok(());
+            return Ok(false);
         }
         let player: String = match self.player()? {
             Some(p) => {
                 // An Archivist status change is not a notification to an absent creditor.
-                let Some(here) = self.entity_location(p)? else {return Ok(())};
-                if self.entity_location(owed)? != Some(here) {return Ok(())}
+                let Some(here) = self.entity_location(p)? else { return Ok(false) };
+                if self.entity_location(owed)? != Some(here) {
+                    return Ok(false);
+                }
                 self.db.query_row("SELECT name FROM entities WHERE id = ?1", params![p], |r| r.get(0)).map_err(err)?
             }
-            None => return Ok(()),
+            None => return Ok(false),
         };
         let trust: i32 = self.db.query_row("SELECT trust FROM npc_minds WHERE entity_id = ?1", params![owed], |r| r.get(0)).map_err(err)?;
         let moved = if shift > 0 { super::minds::allowed_shift(trust, shift) } else { shift };
@@ -439,7 +460,7 @@ impl World {
         if !already {
             self.db.execute("INSERT INTO npc_memories (entity_id, at, text) VALUES (?1, ?2, ?3)", params![owed, self.now()?, memory]).map_err(err)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// For the player's "Previously" recap: everything open, and what was settled in the last
@@ -455,6 +476,17 @@ impl World {
             .map(|t| line(t, now))
             .collect();
         Ok(if ts.is_empty() { String::new() } else { format!("<threads>\n{}\n</threads>", ts.join("\n")) })
+    }
+
+    /// For the Chronicle: what's open with when it's due, and the last things settled, newest first.
+    pub(super) fn threads_shown(&self) -> Result<(Vec<Value>, Vec<Value>)> {
+        let now = self.now()?;
+        let (open, mut settled): (Vec<Thread>, Vec<Thread>) = self.all_threads()?.into_iter().filter(shown).partition(|t| t.status == "open");
+        settled.sort_by_key(|t| std::cmp::Reverse((t.closed_at, t.rev)));
+        Ok((
+            open.into_iter().map(|t| json!({ "text": t.text, "due": t.due_at.map(|d| due_words(d, now)), "note": t.note })).collect(),
+            settled.into_iter().take(SETTLED_SHOWN).map(|t| json!({ "text": t.text, "status": t.status, "at": t.closed_at.map(clock::describe), "note": t.note })).collect(),
+        ))
     }
 
     /// A new life starts with nothing on its plate; the old hero's threads end with them.
@@ -517,6 +549,33 @@ mod tests {
         w.update_thread(&UpdateIn { id, status: "done".into(), note: "Delivered.".into() }, &[id]).unwrap();
         assert_eq!(trust(&w), start - 2, "an absent person has not learned of the delivery");
         assert!(w.recollections(mira,"Mira","parcel").unwrap().is_empty());
+        // Kept waiting while the player was away: it's there when they next meet.
+        w.open_thread(&t("promise", "Bring Mira the lamp oil", 4)).unwrap();
+        w.advance(DAY).unwrap();
+        w.threads_note().unwrap();
+        assert_eq!(trust(&w), start - 2, "nobody has shown the player anything yet");
+        w.move_entity(mira, here).unwrap();
+        w.threads_note().unwrap();
+        assert_eq!(trust(&w), start - 3, "and she hasn't forgotten");
+    }
+
+    #[test]
+    fn a_friend_waits_longer_than_someone_who_never_trusted_the_player() {
+        let lost = |trust: i32| {
+            let mut w = World::in_memory().unwrap();
+            let p = w.ensure_player("Wren", "Ashford").unwrap();
+            let mira = w.add_entity("npc", "Mira", w.entity_location(p).unwrap(), 2).unwrap();
+            w.db.execute("INSERT INTO npc_minds (entity_id) VALUES (?1)", params![mira]).unwrap();
+            w.seed_mind(mira, "Proud.", &[], "neutral").unwrap();
+            w.learn("entity", mira, "known").unwrap();
+            w.db.execute("UPDATE npc_minds SET trust = ?2 WHERE entity_id = ?1", params![mira, trust]).unwrap();
+            w.set_turn("t", "").unwrap();
+            w.open_thread(&t("promise", "Bring Mira the herbs", 4)).unwrap();
+            w.advance(2 * DAY + 5 * 60).unwrap();
+            w.threads_note().unwrap();
+            trust - w.db.query_row("SELECT trust FROM npc_minds WHERE entity_id = ?1", params![mira], |r| r.get::<_, i32>(0)).unwrap()
+        };
+        assert_eq!((lost(6), lost(0), lost(-4)), (1, 2, 3));
     }
 
     #[test]

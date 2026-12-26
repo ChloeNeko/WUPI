@@ -40,6 +40,9 @@ pub struct ProfileIn {
     /// short, medium, long or flexible.
     #[serde(default)]
     pub length: String,
+    /// miles (also when left out) or kilometers.
+    #[serde(default)]
+    pub distance: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -132,6 +135,13 @@ pub struct StoryIn {
     /// (Ai::catch_up). It names that reply, so it can never let a later one through.
     #[serde(default)]
     pub skip_update: Option<String>,
+    /// Meters the story's cards bring to it (world/meters.rs). One that can't be read is left out.
+    #[serde(default, deserialize_with = "meters_in")]
+    pub meters: Vec<crate::world::journal::Counter>,
+}
+
+fn meters_in<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<crate::world::journal::Counter>, D::Error> {
+    Ok(Vec::<serde_json::Value>::deserialize(d)?.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
 /* Gemma 4 template */
@@ -238,7 +248,13 @@ pub fn style_block(s: &StoryIn) -> String {
         "flexible" => prompt::STYLE_FLEXIBLE.to_string(),
         _ => format!("{} {}", prompt::STYLE_MEDIUM, prompt::STYLE_PACE),
     });
+    lines.push(distance_line(s).to_string());
     format!("<style>\n{}\n</style>\n", lines.join("\n"))
+}
+
+/// Which measures distances are told in, for whoever tells them. The world itself keeps kilometers.
+pub fn distance_line(s: &StoryIn) -> &'static str {
+    if s.profile.distance == "kilometers" { prompt::STYLE_KILOMETERS } else { prompt::STYLE_MILES }
 }
 
 impl StoryIn {
@@ -761,6 +777,7 @@ fn tracker_examples() -> &'static str {
     static EXAMPLES: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     EXAMPLES.get_or_init(|| {
         let view = |time: &str, here: (i64, &str), exits: &[(i64, &str)], people: &[(i64, &str, &str)], carrying: &[(i64, &str, i64)], items: &[(i64, &str)]| TrackerView {
+            meters: vec![],
             time: time.into(),
             here: Some((here.0, here.1.into())),
             exits: exits.iter().map(|(i, n)| (*i, n.to_string())).collect(),
@@ -792,13 +809,16 @@ fn tracker_examples() -> &'static str {
             "Grey morning light spills over the stalls. Bel slides a cup of tea across the counter to you. You leave it untouched. Bel takes a sip from her own cup and watches the gulls fight over a fish head beside the basket of eels.",
             serde_json::json!({ "changes": [] }),
         );
+        let mut metered = view("Day 2, 21:00", (921, "Rope Walk"), &[(922, "Net Loft Steps"), (923, "Quay Street")], &[(924, "Old Ness", "neutral")], &[(925, "gutting knife", 1)], &[]);
+        metered.meters = vec![("Nerve".into(), "steady".into(), "rest and small wins".into(), "ambushes and blood".into())];
         out += &one(
-            view("Day 2, 21:00", (921, "Rope Walk"), &[(922, "Net Loft Steps"), (923, "Quay Street")], &[(924, "Old Ness", "neutral")], &[(925, "gutting knife", 1)], &[]),
+            metered,
             "Old Ness shuffles off toward Quay Street without a word. You climb the Net Loft Steps two at a time, and at the top two dockhands step out of the dark with cudgels raised. Your gutting knife slips from your belt and clatters into the water below.",
             serde_json::json!({ "changes": [
                 { "op": "move", "quote": "Old Ness shuffles off toward Quay Street", "who": 924, "to": 923 },
                 { "op": "go", "quote": "You climb the Net Loft Steps two at a time", "to": 922 },
                 { "op": "meet", "quote": "two dockhands step out of the dark with cudgels raised", "name": "dockhands", "hostile": true, "count": 2 },
+                { "op": "meter", "quote": "step out of the dark with cudgels raised", "name": "Nerve", "change": "fell" },
                 { "op": "lose", "quote": "Your gutting knife slips from your belt", "who": "player", "item_id": 925 },
             ] }),
         );
@@ -1186,8 +1206,8 @@ pub fn lore_all(s: &StoryIn, max: usize) -> String {
 pub fn cartographer_build_prompt(s: &StoryIn, place: &str, budget: &crate::world::build::Budget, lore: &str) -> String {
     let b = budget;
     let mut user = format!(
-        "<build/>\n{place}\n<budget>\nPeople: up to {}, plus exactly {} hostile at tier {}.\nItems: up to {}.\nFeatures: up to {}.\nNew ways on: {} to {}.\nHidden things: at most {}.\n</budget>",
-        b.people_max, b.hostiles, b.hostile_tier, b.items_max, b.features_max, b.exits_min, b.exits_max, b.hidden
+        "<build/>\n{place}\n<budget>\nPeople: up to {}, plus exactly {} hostile at tier {}.\nItems: up to {}.\nFinest thing: {}.\nFeatures: up to {}.\nNew ways on: {} to {}.\nHidden things: at most {}.\n</budget>",
+        b.people_max, b.hostiles, b.hostile_tier, b.items_max, b.finest, b.features_max, b.exits_min, b.exits_max, b.hidden
     );
     if !lore.is_empty() {
         user += &format!("\n{lore}");
@@ -1278,6 +1298,15 @@ mod kind_tests {
             "history": []
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn distances_are_told_in_miles_unless_the_player_picked_kilometers() {
+        let mut s = story("character", None);
+        assert!(style_block(&s).contains("miles and feet"), "settings saved before there was a choice");
+        s.profile.distance = "kilometers".into();
+        let style = style_block(&s);
+        assert!(style.contains("kilometers and meters") && !style.contains("miles"), "{style}");
     }
 
     #[test]

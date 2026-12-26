@@ -78,7 +78,11 @@ impl World {
         self.db
             .execute("UPDATE memories SET kind = 'legacy' || substr(kind, 5) WHERE kind = 'turn' OR kind LIKE 'turn.%'", [])
             .map_err(err)?;
-        self.db.execute_batch("DELETE FROM memory_sources; DELETE FROM memory_edits;").map_err(err)?;
+        // A copied world must not revive excluded testimony by prefixing its
+        // text and throwing away the associated editorial decisions.
+        self.db.execute("DELETE FROM npc_memories WHERE EXISTS (SELECT 1 FROM evidence_notes x
+            WHERE x.owner=npc_memories.entity_id AND x.source=npc_memories.source_turn AND x.original=npc_memories.text)", []).map_err(err)?;
+        self.db.execute_batch("DELETE FROM memory_sources; DELETE FROM memory_edits; DELETE FROM story_settings; DELETE FROM personal_vectors; DELETE FROM evidence_notes; DELETE FROM episodes;").map_err(err)?;
         // The new hero is a stranger. People keep their memories of the fallen one, as that.
         let names = fallen.iter().map(|f| f.1.as_str()).collect::<Vec<_>>().join(" and ");
         self.db
@@ -118,16 +122,16 @@ impl World {
         // and what the hero owned has no owner until someone claims it.
         self.db
             .execute_batch(
-                "UPDATE entities SET location_id = (SELECT return_to FROM errands r WHERE r.agent_id = entities.id AND r.status = 'out' AND r.return_to IS NOT NULL ORDER BY r.id DESC LIMIT 1)
-                   WHERE id IN (SELECT agent_id FROM errands WHERE status = 'out' AND return_to IS NOT NULL);
-                 UPDATE errands SET status = 'absconded', told = 1, overdue_told = 1 WHERE status = 'out';
+                "UPDATE entities SET location_id = (SELECT return_to FROM errands r WHERE r.agent_id = entities.id AND r.status IN ('out', 'held') AND r.return_to IS NOT NULL ORDER BY r.id DESC LIMIT 1)
+                   WHERE id IN (SELECT agent_id FROM errands WHERE status IN ('out', 'held') AND return_to IS NOT NULL);
+                 UPDATE errands SET status = 'absconded', told = 1, overdue_told = 1 WHERE status IN ('out', 'held');
                  DELETE FROM party;
                  UPDATE jobs SET status = 'quit' WHERE status = 'active' AND (worker_id IN (SELECT id FROM entities WHERE kind = 'fallen')
                    OR employer_id IN (SELECT id FROM entities WHERE kind = 'fallen')
                    OR holding_id IN (SELECT id FROM holdings WHERE owner_id IN (SELECT id FROM entities WHERE kind = 'fallen') OR tenant_id IN (SELECT id FROM entities WHERE kind = 'fallen')));
                  UPDATE holdings SET tenant_id = NULL, rent = 0 WHERE tenant_id IN (SELECT id FROM entities WHERE kind = 'fallen');
                  UPDATE holdings SET owner_id = NULL WHERE owner_id IN (SELECT id FROM entities WHERE kind = 'fallen');
-                 DELETE FROM meta WHERE key IN ('fed_at', 'drank_at', 'disguise', 'cured_ok');",
+                 DELETE FROM meta WHERE key IN ('fed_at', 'drank_at', 'disguise', 'cured_ok', 'body_news') OR key LIKE 'held%';",
             )
             .map_err(err)?;
         // A fresh journal for the new story.
@@ -151,6 +155,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::super::clock::DAY;
+    use super::super::pressure::Lull;
     use super::*;
 
     #[test]
@@ -264,7 +269,7 @@ mod tests {
             w.advance(days * DAY).unwrap();
             w.set_meta("kept", "before").unwrap();
             w.advance_scenario().unwrap();
-            w.stall_step(true).unwrap();
+            w.stall_step(Lull::Quiet).unwrap();
             // Told once: this one leaves the world in a turn, which the journal would put back.
             w.set_turn("m2", "").unwrap();
             w.ending_note(None).unwrap();

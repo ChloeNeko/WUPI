@@ -26,8 +26,9 @@ const styleOf = (p: CastPerson | undefined, name: string): CSSProperties =>
   (p?.narrator ? { "--tint": p.narrator.color, "--c": p.narrator.color } : { "--tint": tintOf(name) }) as unknown as CSSProperties;
 
 /**
- * The story's people as small portraits left of the message box, mirroring the nudge on its
- * right. Folded into a stack until the cursor comes, then fanned out with each name above.
+ * The story's people as small portraits right of the message box, across from the tools on its
+ * left. Folded into a stack until the cursor comes, then risen into a column, first at the
+ * bottom, each name beside its face.
  * Picking some sets who answers the next turn, in the order picked: the first answers the
  * player, each after answers the one before. Sent with words, they answer those; with none,
  * the player passes them the moment. Picked again, a portrait drops out of the order. Only who
@@ -48,36 +49,38 @@ export function CastRow({
 }) {
   if (people.length === 0) return <span aria-hidden />;
   return (
-    <div className={cn("chat-cast", picked.length > 0 && "is-picking")} role="group" aria-label="Who Answers">
-      {people.map((p) => {
-        const at = picked.findIndex((n) => sameName(n, p.name));
-        return (
-          <button
-            key={p.name}
-            type="button"
-            className={cn("chat-cast-face", at >= 0 && "is-picked", p.narrator && "is-narrator")}
-            style={styleOf(p, p.name)}
-            aria-label={labelOf(p)}
-            aria-pressed={at >= 0}
-            disabled={disabled}
-            // Keeps the caret in the message box.
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onToggle(p.name)}
-          >
-            <span className="chat-cast-pic" aria-hidden>
-              <Face p={p} name={p.name} size={19} />
-            </span>
-            <span className="chat-cast-name" aria-hidden>
-              {labelOf(p)}
-            </span>
-            {at >= 0 && (
-              <span className="chat-cast-order" aria-hidden>
-                {at + 1}
+    <div className="chat-cast" style={{ "--n": people.length } as CSSProperties} role="group" aria-label="Who Answers">
+      <div className="chat-cast-stack">
+        {people.map((p, i) => {
+          const at = picked.findIndex((n) => sameName(n, p.name));
+          return (
+            <button
+              key={p.name}
+              type="button"
+              className={cn("chat-cast-face", at >= 0 && "is-picked", p.narrator && "is-narrator")}
+              style={{ ...styleOf(p, p.name), "--i": i } as CSSProperties}
+              aria-label={labelOf(p)}
+              aria-pressed={at >= 0}
+              disabled={disabled}
+              // Keeps the caret in the message box.
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onToggle(p.name)}
+            >
+              <span className="chat-cast-pic" aria-hidden>
+                <Face p={p} name={p.name} size={19} />
               </span>
-            )}
-          </button>
-        );
-      })}
+              <span className="chat-cast-name" aria-hidden>
+                {labelOf(p)}
+              </span>
+              {at >= 0 && (
+                <span className="chat-cast-order" aria-hidden>
+                  {at + 1}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

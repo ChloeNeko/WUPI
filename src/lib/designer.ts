@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { Card, CardKind, CharacterCast, CodexEntry } from "@/lib/cards";
-import type { Profile } from "@/lib/prefs";
+import type { Meter } from "@/lib/meters";
+import type { StyleProfile } from "@/lib/prefs";
 
 /**
  * The Designer: the AI that helps make cards, Player Cards, the profile and Codex
@@ -17,8 +18,6 @@ export interface Draft {
   goal: string;
   introductions: string[];
 }
-
-type StyleProfile = Pick<Profile, "pronouns" | "perspective" | "length">;
 
 export const draftOf = (c: Pick<Card, "kind" | "cast" | "name" | "description" | "goal" | "introductions">): Draft => ({
   kind: c.kind,
@@ -69,6 +68,18 @@ export async function assistCard(
 export async function assistPerson(kind: "player" | "profile", name: string, description: string, instructions = ""): Promise<string> {
   need();
   return invoke<string>("ai_person_assist", { input: { kind, name, description, instructions } });
+}
+
+/** A character's description changed to belong in the world of a story they're brought into. */
+export async function fitCharacter(name: string, description: string, world: Draft[]): Promise<string> {
+  need();
+  return invoke<string>("ai_fit_character", { input: { name, description, world } });
+}
+
+/** A meter filled in from the player's own words. */
+export async function assistMeter(description: string, taken: string[]): Promise<Omit<Meter, "id">> {
+  need();
+  return invoke("ai_meter_assist", { input: { description, taken } });
 }
 
 export interface EntryDraft {

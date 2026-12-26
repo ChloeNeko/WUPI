@@ -120,7 +120,7 @@ impl World {
                 .prepare(
                     "SELECT e.id FROM routes r JOIN entities e ON e.location_id = CASE WHEN r.a = ?1 THEN r.b ELSE r.a END
                      WHERE (r.a = ?1 OR r.b = ?1) AND e.location_id <> ?2 AND e.alive = 1 AND e.hostile = 1 AND e.aware = 1 AND e.kind <> 'player'
-                     AND e.id NOT IN (SELECT entity_id FROM party) AND e.id NOT IN (SELECT agent_id FROM errands WHERE status = 'out')
+                     AND e.id NOT IN (SELECT entity_id FROM party) AND e.id NOT IN (SELECT agent_id FROM errands WHERE status IN ('out', 'held'))
                      ORDER BY e.id LIMIT 3",
                 )
                 .map_err(err)?;

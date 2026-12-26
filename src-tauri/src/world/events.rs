@@ -4,7 +4,8 @@
 //!
 //! - **The law** comes for someone wanted here, out in the open.
 //! - **Grudges walk in:** someone in town who hates the player comes looking for them.
-//! - **People who mean to find the player** (their intent says so) do.
+//! - **People who mean to find the player** (their intent says so) do. So do friends, in the hours
+//!   people are about. They come by ways they can walk, and wait at the door of a private room.
 //! - **Payback:** a gang, guild or cult whose people the player killed or beat, once its own
 //!   members know, sends a crew to settle it (a day or more later; stronger factions sooner).
 //! - **Danger wanders:** in dangerous places, hostiles in the next room or passage come in,
@@ -14,6 +15,7 @@
 //! - **Weather** changes outdoors, and the narrator is told when it does. Rain, fog and storms
 //!   help anyone trying not to be seen.
 //! - **Unrest** boils over in angry towns.
+//! - **Everyday happenings,** good and bad, when nothing else came (happenings.rs).
 //! - Plus reports from people back from errands, and anyone long overdue.
 
 use rusqlite::{params, OptionalExtension};
@@ -51,7 +53,7 @@ fn weather_line(w: &str) -> &'static str {
 const SEEKING: [&str; 14] = ["find", "visit", "see", "meet", "talk to", "speak with", "warn", "repay", "return to", "bring", "deliver", "ask", "thank", "look for"];
 const VIOLENT: [&str; 8] = ["kill", "attack", "hurt", "revenge", "avenge", "make them pay", "ambush", "murder"];
 
-fn chance_over(per_hour: f64, hours: f64) -> f64 {
+pub(super) fn chance_over(per_hour: f64, hours: f64) -> f64 {
     (1.0 - (1.0 - per_hour.clamp(0.0, 0.95)).powf(hours)).clamp(0.0, 0.85)
 }
 
@@ -93,13 +95,36 @@ impl World {
         Ok((next != current && until > 0).then(|| weather_line(next).to_string()))
     }
 
+    /// A bedroom, a cell, somebody's kitchen: not a taproom or a shop, where anyone may walk in.
+    fn private_room(&self, loc: i64) -> Result<bool> {
+        self.db
+            .query_row(
+                "SELECT l.kind, l.name, EXISTS(SELECT 1 FROM vendors v JOIN entities e ON e.id = v.entity_id WHERE e.location_id = l.id AND e.alive = 1) FROM locations l WHERE l.id = ?1",
+                params![loc],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)),
+            )
+            .map(|(kind, name, sells)| kind == "room" && !sells && !words::any(&name, &["taproom", "common room", "dining room", "bar", "shop", "store", "lobby", "restaurant", "office", "hall", "parlor", "parlour"]))
+            .map_err(err)
+    }
+
+    /// Whether anyone could walk in here: some way in stands open, or none was ever drawn.
+    fn has_way_in(&self, loc: i64) -> Result<bool> {
+        self.db
+            .query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM routes WHERE a = ?1 OR b = ?1) OR EXISTS(SELECT 1 FROM routes WHERE blocked = 0 AND requires IS NULL AND concealment = 0 AND (b = ?1 OR (a = ?1 AND one_way = 0)))",
+                params![loc],
+                |r| r.get(0),
+            )
+            .map_err(err)
+    }
+
     /// Everything that comes to the player this turn, as <event>. Call with the turn set, after
     /// the player's own actions are resolved.
     pub fn turn_events(&self, referee: &mut Referee, pid: i64, pname: &str) -> Result<Option<String>> {
         let now = self.now()?;
-        let last = self.meta("events_at")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(now - 10);
+        let last = self.meta("events_at")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(now);
         self.set_meta("events_at", &now.to_string())?;
-        let hours = ((now - last).max(10) as f64 / 60.0).min(24.0);
+        let hours = ((now - last).max(0) as f64 / 60.0).min(24.0);
         let mut lines = self.errand_reports(pid, pname)?;
         let Some(here) = self.entity_location(pid)? else { return Ok(None) };
         // What the wider world did, as it reaches the town the player is in. The scenario's own
@@ -120,6 +145,13 @@ impl World {
             self.drop_disguise()?;
         }
         lines.extend(self.disguise_looks(referee, pid, pname)?);
+        if !in_fight {
+            lines.extend(self.routine_lines(here)?);
+        }
+        // Reports above don't wait on the clock; chance does.
+        if hours == 0.0 {
+            return Ok(with_event_lines(lines, None));
+        }
         let mut big = None;
         // The law, for someone wanted here, out in the open.
         if big.is_none() && public && !in_fight && let Some(t) = town {
@@ -145,34 +177,55 @@ impl World {
         }
         // Someone who hates the player, or means to find them, and is in town.
         if big.is_none() && !sleeping.eq("sleep") && let Some(t) = town {
-            let near: Vec<(i64, String, i32, i32, i32, String, i64)> = {
+            type Near = (i64, String, i32, i32, i32, String, i64, i64);
+            let near: Vec<Near> = {
                 let mut stmt = self
                     .db
                     .prepare(
-                        "SELECT e.id, e.name, m.trust, m.affection, m.fear, m.intent, e.location_id FROM entities e JOIN npc_minds m ON m.entity_id = e.id
+                        "SELECT e.id, e.name, m.trust, m.affection, m.fear, m.intent, e.location_id, m.updated_at FROM entities e JOIN npc_minds m ON m.entity_id = e.id
                              WHERE e.alive = 1 AND e.kind = 'npc' AND e.location_id IS NOT NULL AND e.location_id <> ?1
-                             AND e.id NOT IN (SELECT entity_id FROM party) AND e.id NOT IN (SELECT agent_id FROM errands WHERE status = 'out')
+                             AND e.id NOT IN (SELECT entity_id FROM party) AND e.id NOT IN (SELECT agent_id FROM errands WHERE status IN ('out', 'held'))
                              AND e.id NOT IN (SELECT worker_id FROM jobs WHERE status = 'active' AND holding_id IS NOT NULL)",
                     )
                     .map_err(err)?;
-                let rows = stmt.query_map(params![here], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))).map_err(err)?;
+                let rows = stmt.query_map(params![here], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))).map_err(err)?;
                 rows.collect::<std::result::Result<_, _>>().map_err(err)?
             };
             let first = pname.split_whitespace().next().unwrap_or(pname).to_lowercase();
-            for (id, name, trust, affection, fear, intent, at) in near {
+            for (id, name, trust, affection, fear, intent, at, since) in near {
                 let about_player = words::mentions(&intent, &first) || words::mentions(&intent, "the player");
                 let hates = trust <= -6 && affection <= -5 && fear <= 4;
                 // Coming to hurt the player takes both: an intent that says so (not "would never
                 // hurt her") and real ill will. Words alone never make a friend an enemy.
                 let violent = about_player && words::affirms(&intent, &VIOLENT) && (trust <= -3 || affection <= -3);
                 let seeking = about_player && words::affirms(&intent, &SEEKING);
-                let p = if hates || violent { 0.05 } else if seeking { 0.15 } else { continue };
+                let fond = trust >= 4 && affection >= 5 && !clock::is_dark(now);
+                let p = if hates || violent { 0.05 } else if seeking { 0.15 } else if fond { 0.03 } else { continue };
                 // Only now, for the few with a reason to come, where in the world they are.
                 if self.settlement_of(at)?.map(|s| s.location_id) != Some(t.location_id) {
                     continue;
                 }
-                if !self.happens_once(referee, &format!("ev:seek:{id}"), chance_over(p, hours))? {
+                // They've been on their way since they made up their mind, by ways they can walk.
+                let Some(from) = self.way_in(at, here, (now - since).max(now - last).min(clock::DAY))? else { continue };
+                if self.state_detail(id, "routine", "activity")?.is_some() || self.state_detail(id, "visit", "waiting")?.is_some() || !self.happens_once(referee, &format!("ev:seek:{id}"), chance_over(p, hours))? {
                     continue;
+                }
+                // Nobody walks in on the player in a room: they come as far as the door, and the
+                // player decides, or they do.
+                if self.private_room(here)? {
+                    if at != from {
+                        self.move_entity(id, from)?;
+                    }
+                    self.episode(id, "visit", "waiting", "at the door", false, Some(now + HOUR))?;
+                    self.db.execute("UPDATE entities SET aware = 1 WHERE id = ?1", params![id]).map_err(err)?;
+                    big = Some(if hates || violent {
+                        format!("Someone is right outside the door: {name}, who has clearly come looking for {pname}.")
+                    } else if seeking {
+                        format!("There's a knock at the door: {name}, looking for {pname}.")
+                    } else {
+                        format!("There's a knock at the door: {name}, come to see how {pname} is.")
+                    });
+                    break;
                 }
                 self.move_entity(id, here)?;
                 self.learn("entity", id, "known")?;
@@ -181,13 +234,13 @@ impl World {
                     big = Some(format!("{name} turns up here, and has clearly come looking for {pname}."));
                 } else {
                     self.db.execute("UPDATE entities SET aware = 1 WHERE id = ?1", params![id]).map_err(err)?;
-                    big = Some(format!("{name} arrives, looking for {pname}."));
+                    big = Some(if seeking { format!("{name} arrives, looking for {pname}.") } else { format!("{name} happens by, glad to see {pname}.") });
                 }
                 break;
             }
         }
         // Payback, from a faction whose people the player killed or beat, once its own know.
-        if big.is_none() && !in_fight {
+        if big.is_none() && !in_fight && (public || OUTDOORS.contains(&kind.as_str()) || self.has_way_in(here)?) {
             let owed: Option<(i64, i64, String, String, i32)> = self
                 .db
                 .query_row(
@@ -227,6 +280,16 @@ impl World {
                 }
             }
         }
+        let patient = self.options()?.1.patient();
+        // Out among people, where a town's everyday life goes on around the player.
+        let about = if in_fight || !sleeping.is_empty() || self.private_room(here)? { None } else { town.filter(|_| public).map(|t| t.location_id) };
+        if patient {
+            if big.is_none() && let Some(t) = about {
+                big = self.around(referee, t, pid, pname, hours)?;
+            }
+            lines.extend(big);
+            return Ok(with_event_lines(lines, None));
+        }
         // Danger next door wanders in, more often over a long rest.
         if big.is_none() && !in_fight {
             let danger = self.danger_of(here)?;
@@ -239,10 +302,10 @@ impl World {
                         .db
                         .prepare(
                             "SELECT e.id, e.name, l.name, e.kind, e.aware FROM routes r JOIN entities e ON e.location_id = CASE WHEN r.a = ?1 THEN r.b ELSE r.a END JOIN locations l ON l.id = e.location_id
-                             WHERE (r.a = ?1 OR r.b = ?1) AND e.alive = 1 AND e.hostile = 1 AND e.kind <> 'player' AND e.kind <> 'fallen' ORDER BY e.id",
+                             WHERE r.distance_km<=?2 AND r.blocked=0 AND r.requires IS NULL AND r.concealment=0 AND (r.b = ?1 OR (r.a = ?1 AND r.one_way=0)) AND e.alive = 1 AND e.hostile = 1 AND e.kind <> 'player' AND e.kind <> 'fallen' ORDER BY e.id",
                         )
                         .map_err(err)?;
-                    let rows = stmt.query_map(params![here], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, bool>(4)?))).map_err(err)?;
+                    let rows = stmt.query_map(params![here,hours*5.0], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, bool>(4)?))).map_err(err)?;
                     let all: Vec<(i64, String, String, String, bool)> = rows.collect::<std::result::Result<_, _>>().map_err(err)?;
                     all.into_iter().filter(|r| !in_town || r.3 == "creature" || r.4).map(|r| (r.0, r.1, r.2)).collect()
                 };
@@ -293,6 +356,10 @@ impl World {
                 let why = if crushing { "the taxes" } else if prosperity < 0.9 { "the price of bread" } else { "the people who run the town" };
                 big = Some(format!("An angry crowd is gathering nearby, shouting about {why}."));
             }
+        }
+        // Most of what goes on in a town has nothing to do with the player.
+        if big.is_none() && let Some(t) = about {
+            big = self.around(referee, t, pid, pname, hours)?;
         }
         lines.extend(big);
         Ok((!lines.is_empty()).then(|| format!("<event>\n{}\n</event>", lines.join("\n"))))
@@ -390,6 +457,66 @@ mod tests {
             w.advance(24 * HOUR).unwrap();
             assert!(!w.turn_events(&mut Referee::seeded(200 + i), p, "Wren").unwrap().unwrap_or_default().contains("settle a score"));
         }
+    }
+
+    #[test]
+    fn someone_looking_for_the_player_walks_there_and_knocks_at_a_private_door() {
+        // How the first of twenty tries reaches the player: (the event, where the visitor is).
+        let come = |kind: &str, name: &str, blocked: bool| {
+            let mut w = World::in_memory().unwrap();
+            let p = w.ensure_player("Wren", "Salt Inn").unwrap();
+            let inn = w.entity_location(p).unwrap().unwrap();
+            let town = w.add_location(None, "settlement", "Ashford", 0, "authored").unwrap();
+            w.add_settlement(town, 2, 3).unwrap();
+            w.db.execute("UPDATE locations SET kind = 'building', parent_id = ?2 WHERE id = ?1", params![inn, town]).unwrap();
+            let room = w.add_location(Some(town), kind, name, 0, "authored").unwrap();
+            let mill = w.add_location(Some(town), "building", "Mill", 0, "authored").unwrap();
+            let door = w.add_route(inn, room, "door", 0.01, 0).unwrap();
+            w.add_route(inn, mill, "road", 0.6, 0).unwrap();
+            w.db.execute("UPDATE routes SET blocked = ?2 WHERE id = ?1", params![door, blocked]).unwrap();
+            w.move_entity(p, room).unwrap();
+            let oda = w.add_entity("npc", "Oda", Some(mill), 2).unwrap();
+            w.db.execute("INSERT INTO npc_minds (entity_id, intent, updated_at) VALUES (?1, 'Find Wren and warn them.', 1)", params![oda]).unwrap();
+            for i in 0..20 {
+                w.set_turn(&format!("t{i}"), "").unwrap();
+                w.advance(60).unwrap();
+                if let Some(e) = w.turn_events(&mut Referee::seeded(i), p, "Wren").unwrap().filter(|e| e.contains("Oda")) {
+                    return Some((e, w.location_name(w.entity_location(oda).unwrap().unwrap()).unwrap()));
+                }
+            }
+            None
+        };
+        let (event, at) = come("building", "Bakery", false).unwrap();
+        assert!(event.contains("Oda arrives") && at == "Bakery", "{event} at {at}");
+        let (event, at) = come("room", "Guest Room", false).unwrap();
+        assert!(event.contains("knock") && at == "Salt Inn", "{event} at {at}");
+        let (event, at) = come("room", "Taproom", false).unwrap();
+        assert!(event.contains("Oda arrives") && at == "Taproom", "{event} at {at}");
+        assert_eq!(come("room", "Cell", true), None, "nobody walks through a barred door");
+    }
+
+    #[test]
+    fn a_friend_in_town_drops_by_in_daylight() {
+        let mut w = World::in_memory().unwrap();
+        let p = w.ensure_player("Wren", "Ashford").unwrap();
+        let town = w.entity_location(p).unwrap().unwrap();
+        w.db.execute("UPDATE locations SET kind = 'settlement' WHERE id = ?1", params![town]).unwrap();
+        w.add_settlement(town, 2, 1).unwrap();
+        let mill = w.add_location(Some(town), "building", "Mill", 0, "authored").unwrap();
+        let oda = w.add_entity("npc", "Oda", Some(mill), 2).unwrap();
+        w.db.execute("INSERT INTO npc_minds (entity_id, trust, affection) VALUES (?1, 6, 7)", params![oda]).unwrap();
+        let mut came = false;
+        for i in 0..200 {
+            w.set_turn(&format!("t{i}"), "").unwrap();
+            w.advance(60).unwrap();
+            if w.turn_events(&mut Referee::seeded(i), p, "Wren").unwrap().is_some_and(|e| e.contains("Oda happens by")) {
+                assert!(!clock::is_dark(w.now().unwrap()));
+                came = true;
+                break;
+            }
+        }
+        assert!(came);
+        assert!(!w.db.query_row("SELECT hostile FROM entities WHERE id = ?1", params![oda], |r| r.get::<_, bool>(0)).unwrap());
     }
 
     #[test]

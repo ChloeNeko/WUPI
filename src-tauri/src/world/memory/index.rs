@@ -17,7 +17,7 @@ impl World {
         if changed {
             self.db
                 .execute_batch(
-                    "DELETE FROM memories_vec;
+                    "DELETE FROM personal_vectors; DELETE FROM memories_vec;
                 INSERT OR IGNORE INTO memory_pending SELECT id FROM memories;
                 DELETE FROM codex_vec; UPDATE codex SET embedded=0;",
                 )

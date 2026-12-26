@@ -5,7 +5,8 @@
 //!   closing in that would reach the player character even if they did nothing. Each comes as a
 //!   sign (it draws closer) and an arrival (it reaches them). Stored in meta, outside any turn.
 //! - **Stalls.** Rust counts player turns in a row where nothing happened: no outcome, no arrival,
-//!   no event, no thread moved, nobody's feelings changed. After `STALL_TURNS` of them, the next
+//!   no event, no thread moved, nobody's feelings changed. After `STALL_TURNS` of them (a turn of
+//!   talk counts half), the next
 //!   pressure's sign comes as an `<event>`; after another stall, its arrival. Then the next one.
 //!   A pressure whose people are dead, or whose thread is already settled, is skipped.
 //! - Only Scenario stories, under the Scenario Goals switch: a World is a sandbox where quiet
@@ -22,6 +23,15 @@ use super::{err, Result, World};
 pub const STALL_TURNS: i64 = 6;
 /// The most pressures kept from one card.
 const MAX_PRESSURES: usize = 4;
+
+/// How a turn counts toward a stall. A conversation is worth having, so a turn of talk counts
+/// half, but the danger closing in doesn't stop to listen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lull {
+    None,
+    Talk,
+    Quiet,
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct Pressure {
@@ -134,15 +144,16 @@ impl World {
     /// One resolved player turn: `quiet` when nothing happened in it. Returns the line for the
     /// turn's <event> when the story has stalled long enough and a pressure is left. Call with
     /// the turn set to the player's message.
-    pub fn stall_step(&self, quiet: bool) -> Result<Option<String>> {
-        if !quiet {
+    pub fn stall_step(&self, lull: Lull) -> Result<Option<String>> {
+        if lull == Lull::None {
             if self.meta_int("stall_quiet")? != 0 {
                 self.set_meta("stall_quiet", "0")?;
             }
             return Ok(None);
         }
-        let n = self.meta_int("stall_quiet")? + 1;
-        if n < STALL_TURNS {
+        // Counted in halves, so talk can count for one.
+        let n = self.meta_int("stall_quiet")? + if lull == Lull::Talk { 1 } else { 2 };
+        if n < STALL_TURNS * 2 {
             self.set_meta("stall_quiet", &n.to_string())?;
             return Ok(None);
         }
@@ -190,7 +201,7 @@ mod tests {
         for turn in 0..(STALL_TURNS * 5) {
             // Something happens on one turn in the middle, and the count starts over.
             let quiet = turn != 3;
-            if let Some(l) = w.stall_step(quiet).unwrap() {
+            if let Some(l) = w.stall_step(if quiet { Lull::Quiet } else { Lull::None }).unwrap() {
                 said.push((turn, l));
             }
         }
@@ -201,18 +212,26 @@ mod tests {
     }
 
     #[test]
+    fn talk_puts_a_stall_off_but_never_stops_it() {
+        let w = World::in_memory().unwrap();
+        w.set_pressures("card", vec![pressure("The flood", "")]).unwrap();
+        let first = (1..=STALL_TURNS * 3).find(|_| w.stall_step(Lull::Talk).unwrap().is_some());
+        assert_eq!(first, Some(STALL_TURNS * 2));
+    }
+
+    #[test]
     fn deleting_a_turn_takes_its_count_back() {
         let mut w = World::in_memory().unwrap();
         w.set_pressures("card", vec![pressure("The flood", "")]).unwrap();
         for i in 0..STALL_TURNS {
             w.set_turn(&format!("t{i}"), "").unwrap();
-            let line = w.stall_step(true).unwrap();
+            let line = w.stall_step(Lull::Quiet).unwrap();
             assert_eq!(line.is_some(), i == STALL_TURNS - 1);
         }
         w.set_turn("", "").unwrap();
         w.undo(&[format!("t{}", STALL_TURNS - 1)]).unwrap();
         w.set_turn("again", "").unwrap();
-        assert_eq!(w.stall_step(true).unwrap().as_deref(), Some("The flood draws closer."), "the same sign again, not the arrival");
+        assert_eq!(w.stall_step(Lull::Quiet).unwrap().as_deref(), Some("The flood draws closer."), "the same sign again, not the arrival");
     }
 
     #[test]
@@ -223,7 +242,7 @@ mod tests {
         w.db.execute("UPDATE entities SET alive = 0 WHERE id = ?1", params![hand]).unwrap();
         let mut first = None;
         for _ in 0..STALL_TURNS {
-            first = first.or(w.stall_step(true).unwrap());
+            first = first.or(w.stall_step(Lull::Quiet).unwrap());
         }
         assert_eq!(first.as_deref(), Some("The ice draws closer."));
         // One dead guard doesn't end what "the guards" are doing.

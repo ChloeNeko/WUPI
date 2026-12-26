@@ -123,6 +123,20 @@ impl World {
             To::Ground(l) => (None, Some(l), false),
         };
         let part = n < have;
+        if !self.turn.is_empty() && let Some(pid)=self.player()? {
+            let (was,name):(Option<i64>,String)=self.db.query_row("SELECT owner_id,name FROM items WHERE id=?1",[item],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
+            if was!=owner && (was==Some(pid)||owner==Some(pid)) {
+                let action=if owner==Some(pid){"Received"} else if place.is_some() {"Put down"} else {"Handed over"};
+                self.episode(pid,"item",&item.to_string(),&format!("{action} {name} × {n}"),true,None)?;
+                if !part && was==Some(pid) {
+                    self.episode(pid,"prop",&item.to_string(),"clear",false,Some(self.now()?))?;
+                    let mut q=self.db.prepare_cached("SELECT subject FROM episodes x WHERE actor=?1 AND kind='container' AND detail=?2
+                        AND id=(SELECT max(id) FROM episodes WHERE actor=?1 AND kind='container' AND subject=x.subject)").map_err(err)?;
+                    let contents=q.query_map(params![pid,item.to_string()],|r|r.get::<_,String>(0)).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+                    for key in contents { self.episode(pid,"prop",&key,"clear",false,Some(self.now()?))?; }
+                }
+            }
+        }
         let moved = if part {
             self.db.execute("UPDATE items SET quantity = quantity - ?2 WHERE id = ?1", params![item, n]).map_err(err)?;
             self.db

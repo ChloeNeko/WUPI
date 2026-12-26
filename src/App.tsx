@@ -52,6 +52,9 @@ function Shell() {
     }
   });
 
+  /** The message it opens on, when it was found by searching. */
+  const [playAt, setPlayAt] = useState<string>();
+
   useEffect(() => {
     try {
       if (playing) sessionStorage.setItem(PLAYING_KEY, playing);
@@ -67,8 +70,9 @@ function Shell() {
     setPage(id);
     setVisit((v) => v + 1);
   }, []);
-  const play = useCallback((chatId: string) => {
+  const play = useCallback((chatId: string, at?: string) => {
     setPlaying(chatId);
+    setPlayAt(at);
     setVisit((v) => v + 1);
   }, []);
   /** Cards, opened straight into something: a new card of a kind, or one card's editor. */
@@ -135,15 +139,15 @@ function Shell() {
   const noSky = prefs.background === "none";
   // The story's own picture behind it: the story's, else its card's, else the World's it's set
   // in, unless the story has none.
-  const { chats, ready: chatsReady } = useChats();
+  const { chats, bin, ready: chatsReady, binRead } = useChats();
   const { allCards: cards, ready: libraryReady, deleteCard } = useLibrary();
-  // A Quick Play card lives only as long as its story: one whose story was deleted (or never
-  // got saved) goes too.
+  // A Quick Play card lives only as long as its story: one whose story is gone from the bin too
+  // (or never got saved) goes with it.
   useEffect(() => {
-    if (!chatsReady || !libraryReady) return;
-    const used = new Set(chats.map((c) => c.cardId));
+    if (!chatsReady || !libraryReady || !binRead) return;
+    const used = new Set([...chats, ...bin].map((c) => c.cardId));
     for (const c of cards) if (c.quick && !used.has(c.id)) deleteCard(c.id);
-  }, [chats, cards, chatsReady, libraryReady, deleteCard]);
+  }, [chats, bin, cards, chatsReady, libraryReady, binRead, deleteCard]);
   const story = playing ? chats.find((c) => c.id === playing) : undefined;
   const storyCard = story ? cards.find((c) => c.id === story.cardId) : undefined;
   const storySetting = story?.setting ? cards.find((c) => c.id === story.setting) : undefined;
@@ -170,7 +174,7 @@ function Shell() {
 
       {playing ? (
         <main className="h-full" key={`play-${playing}-${visit}`}>
-          <PlayPage chatId={playing} onPlay={play} />
+          <PlayPage chatId={playing} at={playAt} onPlay={play} />
         </main>
       ) : (
         <main className="scroll-area h-full transition-opacity duration-700" style={{ opacity: reveal.page ? 1 : 0 }} key={`${page}-${visit}`}>

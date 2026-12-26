@@ -405,7 +405,10 @@ impl World {
             };
             let status = match m.status.as_str() {
                 "waiting" => format!(", waiting where {player} left them"),
-                "away" => ", away on an errand".to_string(),
+                "away" => match self.captor_of(id)? {
+                    Some(by) => format!(", held captive by {}", self.body_name(by).unwrap_or_else(|_| "someone".into())),
+                    None => ", away on an errand".to_string(),
+                },
                 _ => String::new(),
             };
             return Ok(Some(format!("{what}{status}.")));

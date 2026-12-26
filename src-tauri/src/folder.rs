@@ -5,6 +5,8 @@
 //! WUPI\
 //!   WUPI.exe
 //!   Backups\   library backups (Settings > Storage)
+//!     Automatic\  the ones WUPI makes on its own (backup/auto.rs)
+//!     Damaged\    a story that couldn't be read, once a good copy took its place
 //!   Data\      everything WUPI keeps as it runs (store.rs):
 //!     Cache\     story caches and the app's browser cache, all safe to lose
 //!     Cards\     a file per card
