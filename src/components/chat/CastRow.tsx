@@ -59,7 +59,8 @@ export function CastRow({
               type="button"
               className={cn("chat-cast-face", at >= 0 && "is-picked", p.narrator && "is-narrator")}
               style={{ ...styleOf(p, p.name), "--i": i } as CSSProperties}
-              aria-label={labelOf(p)}
+              aria-label={p.narrator ? `Scene reply from ${labelOf(p)}` : labelOf(p)}
+              title={p.narrator ? `Let ${labelOf(p)} respond` : undefined}
               aria-pressed={at >= 0}
               disabled={disabled}
               // Keeps the caret in the message box.

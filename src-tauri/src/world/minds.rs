@@ -872,7 +872,7 @@ impl World {
         let mut people = self.minded_at(loc)?;
         let listener = self.focus_listener(query, cues)?;
         if listener.is_none() && super::speech::dialogue_question(query) {
-            return Ok("<view>No single listener is established. Keep private knowledge out of the reply. If the question needs a specific witness, clarify who is being asked.</view>\n".into());
+            return Ok("<view>No single listener is established. Keep private knowledge out of the reply. Respond to the visible moment in character. Clarify the listener only if an answer requires a specific witness.</view>\n".into());
         }
         if let Some(listener) = listener {
             people.retain(|(id,_)| *id == listener);

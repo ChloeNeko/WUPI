@@ -127,6 +127,9 @@ pub fn remember(list: &mut Vec<Generated>, after: &str, text: &str) {
 pub struct Pair {
     pub rejected: String,
     pub kept: String,
+    /// The player's turn it answered. Their own words told back to them are no habit of the
+    /// narrator's, and people in the story have to be free to use them.
+    pub said: String,
     pub weight: u32,
 }
 
@@ -170,7 +173,7 @@ pub fn pairs(history: &[MessageIn], generated: &[Generated]) -> (Vec<Pair>, Vec<
                 continue;
             }
             let weight = if edited_from.as_deref() == Some(key.as_str()) { EDIT_WEIGHT } else { 1 };
-            out.push(Pair { rejected: g.text.clone(), kept: m.text.clone(), weight });
+            out.push(Pair { rejected: g.text.clone(), kept: m.text.clone(), said: if before.role == "player" { before.text.clone() } else { String::new() }, weight });
         }
     }
     (out, kept_texts)
@@ -189,8 +192,9 @@ pub fn count(pairs: &[Pair], kept_texts: &[String]) -> Vec<Stat> {
     let mut rejected: HashMap<String, u32> = HashMap::new();
     for p in pairs {
         let kept = ngrams(&p.kept);
+        let said = ngrams(&p.said);
         for g in ngrams(&p.rejected) {
-            if !kept.contains(&g) {
+            if !kept.contains(&g) && !said.contains(&g) {
                 *rejected.entry(g).or_default() += p.weight;
             }
         }
@@ -385,11 +389,24 @@ mod tests {
         remember(&mut gens, &after, CLEAN);
         assert_eq!(gens.len(), 2, "the same reply is kept once");
         let (pairs_, kept) = pairs(&history, &gens);
-        assert_eq!(pairs_, vec![Pair { rejected: SLOP.into(), kept: CLEAN.into(), weight: 1 }]);
+        assert_eq!(pairs_, vec![Pair { rejected: SLOP.into(), kept: CLEAN.into(), said: "I open the door.".into(), weight: 1 }]);
         assert_eq!(kept.len(), 2);
         // The newest reply may still be rerolled: it doesn't count yet.
         let (none, _) = pairs(&history[..3], &gens);
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn the_players_own_words_are_never_learned() {
+        let p1 = msg("p1", "player", "“Look what the harbor market sells these days,” I say.");
+        let told = "“Look what the harbor market sells these days,” you say, voice velvet soft. Oda snorts.";
+        let history = vec![p1.clone(), msg("n1", "narrator", "Oda snorts."), msg("p2", "player", "I wait.")];
+        let gens = vec![Generated { after: super::super::story::note_key(&p1), text: told.into() }];
+        let (mut p, _) = pairs(&history, &gens);
+        p.push(Pair { rejected: told.into(), kept: "Oda snorts.".into(), said: p1.text.clone(), weight: 2 });
+        let stats = count(&p, &[]);
+        assert!(!stats.iter().any(|s| s.phrase.contains("harbor market")), "{stats:?}");
+        assert!(stats.iter().any(|s| s.phrase == "voice velvet soft"), "{stats:?}");
     }
 
     #[test]

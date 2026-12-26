@@ -31,7 +31,7 @@ export function Field({ label, htmlFor, action, children }: { label: string; htm
 }
 
 /** The most of one description the storyteller is given (NARRATED_CHARS and narrator_system_with in
- *  ai/compose.rs): past this, only the start of it reaches the story. */
+ *  ai/compose.rs): past this, descriptions may be shortened. */
 const SEEN_CHARS = 6000;
 
 /** Under a description too long for the storyteller to see whole. */
@@ -40,7 +40,7 @@ export function LongNote({ text }: { text: string }) {
   if (n <= SEEN_CHARS) return null;
   return (
     <p className="mt-1 text-sm text-muted-foreground">
-      This is {n.toLocaleString()} characters long. The storyteller sees about the first {SEEN_CHARS.toLocaleString()}, so keep what matters most at the top, or move details to a Codex.
+      This is {n.toLocaleString()} characters long. The storyteller can use up to {SEEN_CHARS.toLocaleString()} per description. Use headings like Personality and Speech for character traits, and move extra details to a Codex.
     </p>
   );
 }

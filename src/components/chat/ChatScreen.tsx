@@ -53,7 +53,7 @@ import { MenuItem, PopMenu } from "@/components/common/Menu";
 import { PredictBar, SpellLayer } from "@/components/common/Spell";
 import { RETRY_TURN } from "@/components/shell/ApiNotice";
 import { asFitted, blankCard, castOf, KIND_BY_ID, membersOf, PLAYER_META, playerLabel, storyLore, type Card, type PlayerCard } from "@/lib/cards";
-import { NARRATION_CUE, partsOf, sameName, tintOf } from "@/lib/speakers";
+import { NARRATION_CUE, partsOf, sameName, sceneCard, tintOf } from "@/lib/speakers";
 import { branchCut, branchedAt, MAX_KEPT_NUDGES, messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/chats";
 import { fillNames, smartQuotes, snapToWords, toParagraphs, withoutUnwritten, type Mark } from "@/lib/chatText";
 import { namesIn, type NameHit } from "@/lib/names";
@@ -407,7 +407,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
   // Everyone's cards as the storyteller reads them: a Group in a World is there beside its members.
   const memberCards = useMemo(() => membersOf(card, cards, guests), [card, cards, guests]);
   // The World or Scenario this character's story is set in.
-  const settingId = initial.setting;
+  const settingId = chat.setting;
   const setting = useMemo(() => (card.kind === "character" && settingId ? (cards.find((c) => c.id === settingId && c.kind !== "character") ?? null) : null), [card.kind, cards, settingId]);
 
   // The story's Codex: its characters' own, the Player Card's, and the World's around them.
@@ -462,18 +462,18 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     if (fateAway) setAway((a) => (same(a, fateAway) ? a : fateAway));
     if (fateHere) setHere((h) => (same(h, fateHere) ? h : fateHere));
   }, [fateAway, fateHere]);
-  // A World's or Scenario's own portrait, first beside the message box: picked, the narrator
-  // writes the world's part there in the order (NARRATION_CUE), so the player can let the world
-  // move on with or between the people they cue.
-  const worldFace = useMemo<CastPerson | null>(
-    () => (card.kind === "world" || card.kind === "scenario" ? { name: NARRATION_CUE, image: card.image, narrator: { label: narratorName, icon: kind.icon, color: kind.color } } : null),
-    [card.kind, card.image, narratorName, kind],
-  );
+  // A scene can be cued from the setting as well as from its own story.
+  const scene = sceneCard(card, setting);
+  const worldFace = useMemo<CastPerson | null>(() => {
+    if (!scene) return null;
+    const { icon, color } = KIND_BY_ID[scene.kind];
+    return { name: NARRATION_CUE, image: scene.image, narrator: { label: scene.name.trim() || "Untitled", icon, color } };
+  }, [scene]);
   // The portraits beside the message box (CastRow): the world itself on a World or Scenario, the
   // card's characters who are here (or whom the world hasn't placed yet), then anyone else who
   // matters and is here. Nobody away shows.
   const castPeople = useMemo<CastPerson[]>(() => {
-    if (!group) return [];
+    if (!group) return worldFace ? [worldFace] : [];
     const people: CastPerson[] = castCards
       .map((c) => ({ name: c.name.trim() || "Untitled", image: c.image }))
       .filter((p) => !away.some((n) => sameName(n, p.name)));
@@ -495,7 +495,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
   }, [castPeople]);
   const toggleCue = (name: string) => {
     const next = cue.some((n) => sameName(n, name)) ? cue.filter((n) => !sameName(n, name)) : [...cue, name];
-    const said = next.map((n) => (n === NARRATION_CUE ? `${narratorName} (the world)` : n));
+    const said = next.map((n) => (n === NARRATION_CUE ? `${worldFace?.narrator?.label ?? narratorName} (the world)` : n));
     act(next.length ? `picked who answers next: ${said.join(", then ")}` : "cleared who answers next");
     setCue(next);
   };
@@ -1763,7 +1763,20 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
       </>
     );
 
+  // Attach only a cued scene to the setting. Ordinary character replies
+  // and the named parts of group turns keep their own portraits.
+  const sceneCast = useMemo<Cast | null>(
+    () => (setting && speaking ? { ...speaking, card: setting, names: [...speaking.names, setting.name] } : speaking),
+    [setting, speaking],
+  );
+  const pendingScene = last?.role === "player" && last.cue?.[0] === NARRATION_CUE ? setting : null;
+  const writingName = pendingScene ? pendingScene.name.trim() || "Untitled" : narratorName;
   const renderNarrator = (m: ChatMessage, i: number) => {
+    const previous = messages[i - 1];
+    const cued = previous?.role === "player" ? previous.cue : undefined;
+    const replyCard = setting && cued?.includes(NARRATION_CUE) ? setting : card;
+    const replyIcon = KIND_BY_ID[replyCard.kind].icon;
+    const replyCast = replyCard === card ? speaking : sceneCast;
     const isEditing = editing?.id === m.id;
     const newest = i === lastNarrator;
     const selectable = newest && !busy && !editing;
@@ -1779,19 +1792,19 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
         id={`turn-${m.id}`}
         className={cn("chat-msg chat-ai", mode, settled.current.has(m.id) && "is-settled", doomed(i) && "is-doomed", isEditing && "is-editing")}
       >
-        {speaking ? (
+        {replyCast ? (
           streaming ? (
-            <StreamedGroupFace store={streamed} cast={speaking} icon={kind.icon} tools={tools(m, i)} />
+            <StreamedGroupFace store={streamed} cast={replyCast} icon={replyIcon} tools={tools(m, i)} />
           ) : (
-            <GroupFace text={messageText(m)} cast={speaking} icon={kind.icon} tools={tools(m, i)} />
+            <GroupFace text={messageText(m)} cast={replyCast} icon={replyIcon} tools={tools(m, i)} />
           )
         ) : (
-          <Portrait image={card.image} icon={kind.icon} className="is-narrator" />
+          <Portrait image={replyCard.image} icon={replyIcon} className="is-narrator" />
         )}
         <div className="chat-body">
-          {!speaking && (
+          {!replyCast && (
             <div className="chat-head">
-              <div className="chat-name">{narratorName}</div>
+              <div className="chat-name">{replyCard.name.trim() || "Untitled"}</div>
               <div className="chat-tools">{tools(m, i)}</div>
             </div>
           )}
@@ -1803,13 +1816,13 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
             <div className="chat-textwrap" ref={newest ? wrapRef : undefined}>
               <div className={cn("chat-text", selectable && "chat-selectable")} onMouseUp={selectable ? (e) => onSelect(e, m) : undefined}>
                 {streaming ? (
-                  speaking ? (
-                    <StreamedGroupParagraphs store={streamed} cast={speaking} icon={kind.icon} marks={marks} onGrow={keepInView} />
+                  replyCast ? (
+                    <StreamedGroupParagraphs store={streamed} cast={replyCast} icon={replyIcon} marks={marks} onGrow={keepInView} />
                   ) : (
                     <StreamedParagraphs store={streamed} marks={marks} onGrow={keepInView} />
                   )
-                ) : speaking ? (
-                  <GroupParagraphs text={messageText(m)} cast={speaking} icon={kind.icon} marks={marks} />
+                ) : replyCast ? (
+                  <GroupParagraphs text={messageText(m)} cast={replyCast} icon={replyIcon} marks={marks} />
                 ) : (
                   <Paragraphs text={messageText(m)} speech="chat-speech" marks={marks} />
                 )}
@@ -2064,11 +2077,11 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
             </div>
           )}
           {thinking && pending?.fresh && (
-            <article className={cn("chat-msg chat-ai", mode)} aria-label={`${narratorName} Is Writing`}>
-              <Portrait image={card.image} icon={kind.icon} className="is-narrator" />
+            <article className={cn("chat-msg chat-ai", mode)} aria-label={`${writingName} Is Writing`}>
+              <Portrait image={(pendingScene ?? card).image} icon={KIND_BY_ID[(pendingScene ?? card).kind].icon} className="is-narrator" />
               <div className="chat-body">
                 <div className="chat-head">
-                  <div className="chat-name">{narratorName}</div>
+                  <div className="chat-name">{writingName}</div>
                 </div>
                 <Dots />
               </div>

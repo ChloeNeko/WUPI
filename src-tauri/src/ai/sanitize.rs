@@ -132,6 +132,48 @@ impl DashFilter {
     }
 }
 
+/// A person's name in brackets on a line of its own opens their part of a reply. One the model
+/// wrote and then stopped at ("[Mira]", "[Kai] (You)") says nothing, and stood at the end of the
+/// reply like a stray note. Holds a heading back until its part has begun.
+#[derive(Default)]
+pub struct HeadingFilter {
+    held: String,
+    /// What was shown so far ends at the start of a line.
+    midline: bool,
+}
+
+impl HeadingFilter {
+    pub fn push(&mut self, chunk: String, last: bool) -> String {
+        self.held.push_str(&chunk);
+        // The blank line above goes with a heading, so line ends wait for what comes next.
+        let trimmed = self.held.trim_end();
+        let ends = if self.held[trimmed.len()..].contains('\n') { trimmed.len() } else { self.held.len() };
+        let from = Self::bare_heading(&self.held, self.midline).unwrap_or(ends);
+        let mut out: String = self.held.drain(..from).collect();
+        if last {
+            if !self.held.contains('[') {
+                out.push_str(&self.held);
+            }
+            self.held.clear();
+        }
+        if let Some(c) = out.chars().last() {
+            self.midline = c != '\n';
+        }
+        out
+    }
+
+    /// Where a heading with nothing under it yet starts, when the text ends in one, with the
+    /// blank line above it.
+    fn bare_heading(text: &str, midline: bool) -> Option<usize> {
+        use std::sync::LazyLock;
+        static HEADING: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^\[(?:[^\[\]\r\n]{0,80}|[^\[\]\r\n]{1,80}\][ \t]*(?:\([^()\r\n]{0,24}\)?)?\s*)$").unwrap());
+        let at = text.rfind('[')?;
+        let above = text[..at].trim_end_matches([' ', '\t']);
+        let starts = if above.is_empty() { !midline } else { above.ends_with('\n') };
+        (starts && HEADING.is_match(&text[at..])).then(|| text[..at].trim_end().len())
+    }
+}
+
 /// One shot version for whole texts.
 pub fn clean_text(s: &str) -> String {
     clean(super::prose::visible(s).trim()).trim().to_string()
@@ -140,6 +182,30 @@ pub fn clean_text(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_heading_with_nothing_under_it_is_never_shown() {
+        for (raw, shown) in [
+            ("Oda nods.\n\n[Kai Reed] (You)", "Oda nods."),
+            ("Oda nods.\n\n[Mira]\n", "Oda nods."),
+            ("Oda nods.\n\n[Mi", "Oda nods."),
+            ("Oda nods.\n\n[Mira]\n“Sit.”\n\n[Scene]\nRain falls.", "Oda nods.\n\n[Mira]\n“Sit.”\n\n[Scene]\nRain falls."),
+            ("[Mira] “Sit.”", "[Mira] “Sit.”"),
+            ("[Mira] (softly) “Sit.”", "[Mira] (softly) “Sit.”"),
+            ("The sign reads [closed]", "The sign reads [closed]"),
+            ("Oda nods.\n\nRain falls.\n", "Oda nods.\n\nRain falls.\n"),
+        ] {
+            let mut whole = HeadingFilter::default();
+            assert_eq!(whole.push(raw.into(), true), shown);
+            let mut f = HeadingFilter::default();
+            let mut out = String::new();
+            for c in raw.chars() {
+                out += &f.push(c.to_string(), false);
+            }
+            out += &f.push(String::new(), true);
+            assert_eq!(out, shown, "a letter at a time");
+        }
+    }
 
     #[test]
     fn other_scripts_go_and_english_with_its_accents_stays() {

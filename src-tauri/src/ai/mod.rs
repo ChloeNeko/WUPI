@@ -23,6 +23,8 @@ pub mod engine;
 pub mod api;
 mod compose;
 mod cast;
+mod character;
+mod echo;
 pub mod designer;
 pub mod format;
 pub mod gguf;
@@ -698,7 +700,7 @@ impl Ai {
     /// Picks where the history window starts. Keeps the saved start until the prompt passes
     /// SOFT_LIMIT, then cuts back to about TARGET in one go (more with long cards), starting on a
     /// player turn.
-    async fn window(&self, s: &StoryIn, sys_tokens: usize, shared:bool) -> usize {
+    async fn window(&self, s: &StoryIn, sys_tokens: usize, shared: bool, sole: bool) -> usize {
         let h = &s.history;
         let n = h.len();
         if n == 0 {
@@ -724,6 +726,7 @@ impl Ai {
                 let state = st.get(&s.chat_id);
                 (from..cursor).map(|i| {
                     if !commentary && compose::is_commentary(h,i) { String::new() }
+                    else if sole { story::render_whole(h, i, state) }
                     else { story::render_scene(h, i, state, shared) }
                 }).collect::<Vec<_>>()
             };
@@ -769,7 +772,9 @@ impl Ai {
         let sys_t = self.tokens(&sys).await;
         let shared = s.systems.world && s.systems.performer && !(open==Open::Reply && compose::ooc_turn(s))
             && self.world(&s.chat_id).and_then(|w|lock(&w).shared_scene()).unwrap_or(true);
-        let start = self.window(s, sys_t, shared).await;
+        // With nobody else ever met, there's no one a confidence could reach by mistake.
+        let sole = !shared && s.systems.world && self.world(&s.chat_id).and_then(|w| lock(&w).sole_company()).unwrap_or(false);
+        let start = self.window(s, sys_t, shared, sole).await;
         let h = &s.history;
         // A new epoch (the window was cut, or this is the story's first prompt): the system turn
         // is being rebuilt anyway, so the threads are retaken as they stand now. Between cuts
@@ -889,7 +894,7 @@ impl Ai {
                     p.push_str(&compose::cued_turn(&m.text,&m.cue,&format!("{note}\n{views}")));
                 }
             } else {
-                p.push_str(&story::render_scene(h,i,state,shared));
+                p.push_str(&if sole { story::render_whole(h,i,state) } else { story::render_scene(h,i,state,shared) });
             }
         }
         match open {
@@ -1883,7 +1888,8 @@ impl Ai {
             // turn can start it over (restart_if_reopened).
             w.set_meta("opening", &Self::opening_mark(s))?;
             // A new world starts at the hour its opening is set at.
-            if w.meta("clock")?.is_none() && let Some(at) = crate::world::clock::opening_time(compose::opening_text(s)) {
+            let hour = || crate::world::clock::opening_time(compose::opening_text(s)).or_else(|| crate::world::clock::opening_time(&compose::scene_reply(s)?));
+            if w.meta("clock")?.is_none() && let Some(at) = hour() {
                 w.set_now(at)?;
             }
         }
@@ -2797,6 +2803,9 @@ impl Ai {
         if directed {
             eprintln!("[ai] tracker: this reply answers the player's word, so the referee's limits are lifted");
         }
+        // What the tracker's quotes are checked against: the narration as it reads it, without
+        // its dialogue and with the teller's "I" as their name (compose::as_told).
+        let plain = compose::as_told(s, &crate::world::speech::without(&reply.text));
         let world = self.world(&s.chat_id)?;
         let (seen, view, schema, ids, voice) = {
             let w = lock(&world);
@@ -2825,7 +2834,7 @@ impl Ai {
                 state["descriptions"] = json!(descriptions);
             }
             let json = state.to_string();
-            let schema = ids.schema(&w, &shown, directed)?;
+            let schema = ids.schema(&w, &shown, directed, &plain)?;
             let voice = compose::voice_of(s, &view);
             (view, json, schema, ids, voice)
         };
@@ -2835,9 +2844,6 @@ impl Ai {
             Some(m) => lock(&world).meta("skipped_turn")?.as_deref() == Some(m.id.as_str()),
             None => false,
         };
-        // What the tracker's quotes are checked against: the narration as it reads it, without
-        // its dialogue and with the teller's "I" as their name (compose::as_told).
-        let plain = compose::as_told(s, &crate::world::speech::without(&reply.text));
         // A theft the referee ruled a success on the turn this answers.
         let (loot, player_id) = {
             let w = lock(&world);
@@ -3093,8 +3099,14 @@ impl Ai {
         if cards.is_empty() {
             return Ok(None);
         }
-        let key = story::variant(&format!("{cards:?}|{}|{}", s.player.description.trim(), compose::opening_text(s).trim()));
-        let cached = lock(&world).meta("bonds")?.and_then(|c| serde_json::from_str::<(String, BondsRead)>(&c).ok()).filter(|(k, _)| *k == key).map(|(_, r)| r);
+        let opening = format!("{cards:?}|{}|{}", s.player.description.trim(), compose::opening_text(s).trim());
+        let without = story::variant(&opening);
+        // A first turn that sets the scene can say who they are to each other too ("my brother
+        // and I row out"), when the card's introduction leaves that to the player.
+        let key = compose::scene_reply(s).map_or_else(|| without.clone(), |reply| story::variant(&format!("{opening}|{reply}")));
+        // Once the story is under way, how everyone began has been settled.
+        let begun = s.history.iter().skip_while(|m| m.role != "player").any(|m| m.role == "narrator");
+        let cached = lock(&world).meta("bonds")?.and_then(|c| serde_json::from_str::<(String, BondsRead)>(&c).ok()).filter(|(k, _)| *k == key || (begun && *k == without)).map(|(_, r)| r);
         let read = match cached {
             Some(r) => r,
             None => {
@@ -3880,6 +3892,12 @@ impl Ai {
                 let first = profiles::narrator(SLOT_NARRATOR, prompt, limit, temperature, &bans, &tuned);
                 let seed = first["seed"].clone();
                 let mut filter = sanitize::DashFilter::default();
+                let mut opening = story.history.last().filter(|m| {
+                    !isolated && open == Open::Reply && m.role == "player" && !m.afterword && m.nudge.is_empty()
+                        && story.kept.is_empty() && outcome.as_ref().is_none_or(|o| !o.directed && o.nudge.is_empty()
+                            && !["<outcome", "<event", "<direction", "<decree", "<ending"].iter().any(|tag| o.note.contains(tag)))
+                }).map(|m| echo::Opening::new(&m.text, &story.profile.perspective, &story.player.name)).unwrap_or_default();
+                let mut heading = sanitize::HeadingFilter::default();
                 let mut line = String::new();
                 let mut send = |out: String| {
                     if !out.is_empty() {
@@ -3893,9 +3911,11 @@ impl Ai {
                     banned.clone(), words.clone(), learned.clone(), &mut cancel, |safe| {
                         if safe == prose::RESTARTED {
                             line.clear();
+                            opening.reset();
+                            heading = sanitize::HeadingFilter::default();
                             filter = sanitize::DashFilter::default();
                             if !isolated { send(safe.to_string()); }
-                        } else if isolated { line.push_str(safe); } else { send(filter.push(safe)); }
+                        } else if isolated { line.push_str(safe); } else { send(heading.push(opening.push(filter.push(safe), false), false)); }
                     }).await?;
                 if isolated {
                     // A cancelled receiver must not be polled by the next request.
@@ -3906,7 +3926,7 @@ impl Ai {
                     told.push_str(&out);
                     let _ = on_text.send(out);
                 } else {
-                    send(filter.finish());
+                    send(heading.push(opening.push(filter.finish(), true), true));
                 }
                 if let Some(t) = end.timings.as_ref().filter(|t| t["api"].as_bool() == Some(true)) {
                     eprintln!("[ai] narrator via API, build={build_ms}ms gen={} ({:.1} t/s)", t["predicted_n"], t["predicted_per_second"].as_f64().unwrap_or(0.0));

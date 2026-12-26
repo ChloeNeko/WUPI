@@ -340,11 +340,12 @@ fn card_block(s: &StoryIn, card_max: usize, max_desc: usize, for_narration: bool
     } else {
         (card_max, max_desc)
     };
-    let story = cut(&story, card_max);
+    let story = if tag == "character" { super::character::fit(&story, card_max) } else { cut(&story, card_max) };
     let cut = |t: &str| cut(t, max_desc);
     let mut out = format!("<{tag} name=\"{}\"{cast}>\n{story}\n</{tag}>\n", attr(&clean(&s.card.name)));
     for m in &s.members {
-        out += &format!("<member name=\"{}\">\n{}\n</member>\n", attr(&clean(&m.name)), cut(&m.description));
+        let description = super::character::fit(&crate::world::scenario::split(&m.description).0, max_desc);
+        out += &format!("<member name=\"{}\">\n{description}\n</member>\n", attr(&clean(&m.name)));
     }
     if let Some((w, open)) = &setting {
         let tag = if w.kind == "scenario" { "scenario" } else { "world" };
@@ -437,13 +438,14 @@ pub fn narrator_system_with(s: &StoryIn, threads: &str) -> String {
 }
 
 pub fn personal_answer(s: &StoryIn, speaker: &str, question: &str, view: &str) -> String {
+    let voice = super::character::voice(s, speaker);
     let speaker = untag(&clean(speaker)).replace(['[', ']', '\r', '\n'], " ");
     let header = if matches!(s.card.kind.as_str(),"world"|"scenario") || s.card.cast.as_deref()==Some("group") {
         format!("The first line must be exactly [{speaker}]. On the second line write the answer in double quotes.")
     } else { String::new() };
     let user = format!("<speaker>{}</speaker>\n<asking>{}</asking>\n{view}\n<question>{}</question>",
         speaker, untag(&clean(&s.player.name)), untag(&clean(question)));
-    format!("{BOS}{}{}{MODEL_OPEN}",turn("system",&format!("{}\n{header}",prompt::PERSONAL_ANSWER)),turn("user",&user))
+    format!("{BOS}{}{}{MODEL_OPEN}",turn("system",&format!("{}{voice}\n{header}",prompt::PERSONAL_ANSWER)),turn("user",&user))
 }
 
 /// The narrator's instructions, with only the story kind and New Life notes this story needs.
@@ -464,9 +466,14 @@ pub(crate) fn narrator_instructions(s: &StoryIn) -> String {
         i += "\n\n";
         i += prompt::NARRATOR_PARTS;
     }
+    if s.card.kind == "character" && s.card.cast.as_deref() == Some("group") && s.members.is_empty() {
+        i += "\nUse the people described on the card. If it describes just one person, let them respond alone. Never invent additional group members.";
+    }
     if has_cast(s) {
         i += "\n";
         i += prompt::NARRATOR_CUE;
+    } else if s.setting.is_some() {
+        i += "\nA <scene/> cue asks the attached setting to respond. Open with a new observable development in the surroundings. With <player_waits/> leave the player's actions and words to them.";
     }
     if let Some(w) = &s.setting {
         i += "\n\n";
@@ -991,7 +998,8 @@ pub fn bonds_prompt(s: &StoryIn, cards: &[(String, String, String)]) -> String {
     };
     let mut user = String::new();
     for (label, name, description) in cards {
-        user += &format!("<card id=\"{}\" name=\"{}\">\n{}\n</card>\n", attr(label), attr(&clean(name)), cut(description, 1500));
+        let public = super::character::fit(&crate::world::scenario::split(description).0, 1500);
+        user += &format!("<card id=\"{}\" name=\"{}\">\n{public}\n</card>\n", attr(label), attr(&clean(name)));
     }
     if let Some(w) = s.cards().find(|c| c.kind != "character") {
         // Only what the story sees: a Scenario's Goal, Milestones, Endings and Timeline stay hidden.
@@ -1002,6 +1010,9 @@ pub fn bonds_prompt(s: &StoryIn, cards: &[(String, String, String)]) -> String {
     let opening = opening_text(s);
     if !opening.trim().is_empty() {
         user += &format!("\n<opening>\n{}\n</opening>", cut(&speech::without(opening), 1500));
+    }
+    if let Some(reply) = scene_reply(s) {
+        user += &format!("\n<reply>\n{}\n</reply>", cut(&reply, 1500));
     }
     BOS.to_string() + &turn("system", prompt::BONDS.trim()) + &turn("user", &user) + MODEL_OPEN
 }
@@ -1051,6 +1062,12 @@ fn first_reply(s: &StoryIn) -> Option<String> {
     let reply = scene.find(|m| m.role == "player")?;
     let text = clean(&speech::without(&reply.text));
     (!text.trim().is_empty()).then_some(text)
+}
+
+/// The player's first turn, its dialogue taken out, when it sets the scene itself rather than
+/// acting in the introduction's.
+pub fn scene_reply(s: &StoryIn) -> Option<String> {
+    first_reply(s).filter(|_| !answer_keeps_start(s))
 }
 
 /// Whether the introduction says where the story starts, so its place can be built before the
@@ -1301,6 +1318,22 @@ mod kind_tests {
     }
 
     #[test]
+    fn speech_style_stays_with_the_right_person() {
+        let mut s = story("character", None);
+        s.card.description = format!("Backstory: {}\nSpeech: quiet\nSecret: orchard", "harbor ".repeat(1000));
+        let sys = narrator_system_with(&s, "");
+        assert!(sys.contains("Speech: quiet") && !sys.contains("orchard"));
+        let answer = personal_answer(&s, "Card", "How?", "<view/>");
+        assert!(answer.contains("Speech style: quiet") && !answer.contains("orchard") && !answer.contains("harbor"));
+        s.members.push(PersonIn { name: "Mira".into(), description: r#"{"Voice":"blunt","Secrets":"cheerful"}"#.into() });
+        assert_eq!(super::super::character::voice(&s, "Mira"), "\nSpeech style: blunt.");
+        s.members[0].description = "**Speech:** soft-spoken, never sarcastic".into();
+        assert_eq!(super::super::character::voice(&s, "Mira"), "\nSpeech style: soft spoken.");
+        s.members.push(s.members[0].clone());
+        assert!(super::super::character::voice(&s, "Mira").is_empty());
+    }
+
+    #[test]
     fn distances_are_told_in_miles_unless_the_player_picked_kilometers() {
         let mut s = story("character", None);
         assert!(style_block(&s).contains("miles and feet"), "settings saved before there was a choice");
@@ -1365,6 +1398,7 @@ mod kind_tests {
         assert!(sys.contains(prompt::NARRATOR_CHARACTER) && sys.contains(prompt::NARRATOR_IN_WORLD) && !sys.contains(prompt::NARRATOR_WORLD));
         assert_eq!(narrating_character(&s).as_deref(), Some("Mira"));
         assert!(!has_cast(&s));
+        assert!(sys.contains("attached setting") && sys.contains("<scene/>"));
         assert!(at("Lantern House in Fernhollow") < at("<world name=\"Ashfall\">\nAsh falls") && at("Ash falls on") < at("<player name="));
         // Everything that makes places or prose is told whose word is final.
         assert!(sys.contains(prompt::CARD_FIRST) && cartographer_prefix(&s).contains(prompt::CARD_FIRST));

@@ -34,6 +34,7 @@ const firstWord = (s: string) => s.split(" ")[0] ?? "";
 
 /** The same person by name: the whole name, or one side's first name being the other's name. */
 export function sameName(a: string, b: string): boolean {
+  if (a === NARRATION_CUE || b === NARRATION_CUE) return a === b;
   const x = norm(a);
   const y = norm(b);
   if (!x || !y) return false;
@@ -98,6 +99,12 @@ const TINTS = ["var(--pastel-pink)", "var(--pastel-sky)", "var(--pastel-lavender
 /** The World or Scenario itself in a cue: the first portrait beside the message box on those
  *  stories, sent as this so the narrator writes the world's own part there (compose::SCENE_CUE). */
 export const NARRATION_CUE = "[Scene]";
+
+/** The setting owns the scene cue even when play starts from a character. */
+export function sceneCard<T extends { kind: string }>(card: T, setting: T | null): T | null {
+  const source = card.kind === "character" ? setting : card;
+  return source?.kind === "world" || source?.kind === "scenario" ? source : null;
+}
 
 export function tintOf(name: string): string {
   // By first name, so "Mira" in a reply and "Mira Solis" on her card match.

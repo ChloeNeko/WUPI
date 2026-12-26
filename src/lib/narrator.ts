@@ -223,7 +223,9 @@ function story(ctx: NarratorContext) {
     history: ctx.history.map((h) => ({
       id: h.id,
       role: h.role,
-      text: h.text,
+      // Pasted openings can carry the same placeholders as imported cards.
+      // Resolve them for play without changing saved text or earlier AI replies.
+      text: h.role === "player" && !h.afterword ? fill(h.text) : h.text,
       afterword: !!h.afterword,
       epilogue: !!h.epilogue,
       finale: !!h.finale,

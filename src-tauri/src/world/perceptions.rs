@@ -751,6 +751,18 @@ impl World {
         self.db.prepare_cached("SELECT 1 FROM entities WHERE location_id=?1 AND kind='npc' AND alive=1 AND health>5 LIMIT 1 OFFSET 1").map_err(err)?.exists([loc]).map_err(err)
     }
 
+    /// Whether the player is with the one person they've met in the whole story, and nobody else is
+    /// there: two sailors on one small boat. As soon as anyone else is met, it's never true again.
+    pub(crate) fn sole_company(&self) -> Result<bool> {
+        let Some(loc) = self.player()?.map(|p| self.entity_location(p)).transpose()?.flatten() else { return Ok(false) };
+        let met: Vec<(Option<i64>, bool)> = {
+            let mut stmt = self.db.prepare_cached("SELECT e.location_id, e.alive = 1 FROM entities e JOIN knowledge k ON k.subject = 'entity' AND k.subject_id = e.id WHERE e.kind = 'npc' LIMIT 2").map_err(err)?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(err)?
+        };
+        Ok(met == [(Some(loc), true)] && !self.shared_scene()?)
+    }
+
     /// Only a direct information question can omit the rest of the scene.
     /// Keep action, trade, mixed audience and ambiguous turns on the full path.
     pub(crate) fn question_speaker(&self, text: &str, cues: &[String]) -> Result<Option<String>> {
@@ -1302,6 +1314,21 @@ mod tests {
         let oda = npc("Oda");
         let pell = npc("Pell");
         (w, pid, oda, pell)
+    }
+
+    #[test]
+    fn sole_company_is_one_person_met_and_present() {
+        let (w, p, oda, pell) = room();
+        assert!(!w.sole_company().unwrap(), "two people here");
+        w.db.execute("UPDATE entities SET location_id = NULL WHERE id = ?1", [pell]).unwrap();
+        assert!(!w.sole_company().unwrap(), "somebody else has been met");
+        w.db.execute("DELETE FROM knowledge WHERE subject = 'entity' AND subject_id = ?1", [pell]).unwrap();
+        assert!(w.sole_company().unwrap());
+        let here = w.entity_location(p).unwrap();
+        w.db.execute("UPDATE entities SET location_id = ?1 WHERE id = ?2", params![here, pell]).unwrap();
+        assert!(!w.sole_company().unwrap(), "someone not met yet is listening");
+        w.db.execute("UPDATE entities SET location_id = NULL WHERE id IN (?1, ?2)", [oda, pell]).unwrap();
+        assert!(!w.sole_company().unwrap(), "nobody here");
     }
 
     #[test]

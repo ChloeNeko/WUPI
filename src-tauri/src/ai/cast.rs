@@ -48,6 +48,7 @@ impl Ai {
     pub(super) fn dialogue_note(&self, s: &StoryIn, turn: Option<&Resolved>) -> Option<story::Note> {
         let last = s.history.last()?;
         if !s.systems.world
+            || last.cue.iter().any(|name| name.trim() == compose::SCENE_CUE)
             || !s.systems.performer
             || last.role != "player"
             || last.afterword
@@ -99,6 +100,7 @@ impl Ai {
         }
         for part in parts {
             let name = compose::untag(&compose::clean(&part.name)).replace(['[', ']', '\r', '\n'], " ");
+            let voice = super::character::voice(s, &part.name);
             let prompt = if part.heard.contains('?') {
                 let user = format!(
                     "<speaker>{name}</speaker>\n<asking>{}</asking>\n{}\n<question>{}</question>",
@@ -106,7 +108,7 @@ impl Ai {
                     part.view,
                     compose::untag(&compose::clean(&part.heard))
                 );
-                let system = format!("{}\n{}\n{}", prompt::PERSONAL_ANSWER, compose::distance_line(s), prompt::LINE_ONLY);
+                let system = format!("{}{voice}\n{}\n{}", prompt::PERSONAL_ANSWER, compose::distance_line(s), prompt::LINE_ONLY);
                 format!("{}{}{}{}", compose::BOS, compose::turn("system", &system), compose::turn("user", &user), compose::MODEL_OPEN)
             } else {
                 let user = format!(
@@ -115,7 +117,7 @@ impl Ai {
                     part.view,
                     compose::untag(&compose::clean(&part.heard))
                 );
-                let system = format!("{}\n{}", prompt::PERSONAL_LINE, compose::distance_line(s));
+                let system = format!("{}{voice}\n{}", prompt::PERSONAL_LINE, compose::distance_line(s));
                 format!("{}{}{}{}", compose::BOS, compose::turn("system", &system), compose::turn("user", &user), compose::MODEL_OPEN)
             };
             requests.push(Request { speaker: Some(name), prompt });

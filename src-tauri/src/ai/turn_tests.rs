@@ -780,6 +780,23 @@ async fn long_history_preserves_valid_recall_and_drops_superseded_private_and_pl
 }
 
 #[test]
+fn a_first_turn_that_sets_the_scene_is_read_for_bonds_and_the_hour() {
+    let after = |answer: &str| {
+        let mut s = opened("o", SQUARE);
+        s.history.push(message("p", "player", answer));
+        (compose::scene_reply(&s), compose::bonds_prompt(&s, &[]))
+    };
+    let (reply, prompt) = after("“Rough water?” We are aboard our barge, married ten years, as the eveing bells ring.");
+    let reply = reply.unwrap();
+    assert!(reply.contains("married ten years") && !reply.contains("Rough water"), "{reply}");
+    assert!(prompt.contains("<reply>\n") && prompt.contains("married ten years"), "{prompt}");
+    assert_eq!(crate::world::clock::opening_time(&reply), crate::world::clock::opening_time("evening"));
+    // Acting in the introduction's scene sets nothing, so the reading made ahead of it still holds.
+    let (reply, prompt) = after("I walk to the cafe.");
+    assert!(reply.is_none() && !prompt.contains("<reply>\n"));
+}
+
+#[test]
 fn only_a_set_scene_is_built_before_the_answer() {
     assert!(compose::opening_sets_scene(&opened("o", SQUARE)));
     assert!(compose::opening_sets_scene(&opened("o", &format!("{SQUARE} What do you do?"))));

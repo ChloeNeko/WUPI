@@ -1776,7 +1776,7 @@ html.reduce-motion *::after {
   transition: margin-bottom 420ms var(--ease-spring), transform 360ms var(--ease-spring), opacity 220ms var(--ease-out), filter 220ms var(--ease-out);
 }
 .chat-cast-face.is-picked,
-.chat-cast-stack:is(:hover, :focus-within) .chat-cast-face { margin-bottom: var(--fan); }
+.chat-cast-stack:is(:hover, :focus-within) .chat-cast-face:not(:first-child) { margin-bottom: var(--fan); }
 .chat-cast-stack .chat-cast-face:first-child { margin-bottom: 0; }
 .chat-cast-pic {
   width: 100%;

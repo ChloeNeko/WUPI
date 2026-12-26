@@ -170,12 +170,18 @@ pub fn schema_for(view: &TrackerView, directed: bool) -> Value {
 impl ShownIds {
     /// Suppress only discovery operations that without_noops would discard.
     /// Shown numbers are unique across kinds, persistent database IDs aren't.
-    pub fn schema(&self, world: &World, view: &TrackerView, directed: bool) -> Result<Value> {
+    /// Nor is an item the passage never names offered as learned: `tidy` drops every one of those,
+    /// and a small model wrote up to twelve of them a reply, each about the person in the scene.
+    pub fn schema(&self, world: &World, view: &TrackerView, directed: bool, narration: &str) -> Result<Value> {
         let mut known = std::collections::HashSet::new();
         for (subject, ids) in [("location", &self.places), ("entity", &self.people), ("item", &self.items)] {
             for &(shown, real) in ids {
                 if world.noticed(subject, real)? { known.insert(shown); }
             }
+        }
+        let told = words_of(narration);
+        for id in view.carrying.iter().map(|c| c.0).chain(view.items_here.iter().map(|i| i.0)) {
+            if !names_item(&names_of(view, "item", id), &told) { known.insert(id); }
         }
         Ok(schema_inner(view, directed, &known))
     }
@@ -656,13 +662,20 @@ fn spoken_of(view: &TrackerView, narration: &str, quote: &str) -> Option<i64> {
     None
 }
 
+/// Words in a thing's name that don't tell it from another.
+const LINKS: &[&str] = &["a", "an", "the", "of", "some", "small", "old", "with", "and", "pair", "on", "in", "to", "from", "your", "my", "his", "her", "their"];
+
+/// Whether a passage (its words) uses any telling word of an item's name.
+fn names_item(item: &[String], passage: &[String]) -> bool {
+    item.iter().any(|w| !LINKS.contains(&w.as_str()) && passage.iter().any(|t| t == w || t.strip_suffix("'s") == Some(w)))
+}
+
 /// Clears out what a small tracker adds that changes nothing or isn't in the passage: the same
 /// thing learned again and again in one answer (item 17 three times, Token six), a "learn" or
 /// "identify" quoting a lone name, a new thing named with words the passage never uses (Token's
 /// knife came out as the "gutting knife" of the solved examples), and a carried thing
 /// "identified" as one of the people present. Kept changes keep their order.
 pub fn tidy(deltas: Vec<Delta>, view: &TrackerView, narration: &str) -> (Vec<Delta>, Vec<String>) {
-    const LINKS: &[&str] = &["a", "an", "the", "of", "some", "small", "old", "with", "and", "pair", "on", "in", "to", "from", "your", "my", "his", "her", "their"];
     let people: Vec<String> = view.people.iter().map(|p| super::build::simplify(&p.1)).collect();
     let mut learned: Vec<(String, i64)> = Vec::new();
     let mut kept = Vec::with_capacity(deltas.len());
@@ -708,7 +721,7 @@ pub fn tidy(deltas: Vec<Delta>, view: &TrackerView, narration: &str) -> (Vec<Del
                 let item = names_of(view, subject, id);
                 let sentence = words_of(&sentence_of(narration, quote));
                 people.contains(&super::build::simplify(&item.join(" "))) ||
-                    !item.iter().any(|w| !LINKS.contains(&w.as_str()) && sentence.iter().any(|t| t == w || t.strip_suffix("'s") == Some(w)))
+                    !names_item(&item, &sentence)
             } => {
                 notes.push(format!("dropped {} (no clear reference to the item)", d.label()));
             }
@@ -1995,12 +2008,15 @@ mod tests {
         w.learn("location", 2, "known").unwrap();
         w.learn("item", 2, "sensed").unwrap();
         let (shown, ids) = checkpoint().shown();
-        let schema = ids.schema(&w, &shown, false).unwrap();
+        let schema = ids.schema(&w, &shown, false, "The visor of your helmet fogs over. Somebody squints at the permit.").unwrap();
         let ops = schema["properties"]["changes"]["items"]["anyOf"].as_array().unwrap();
         let learn = |kind: &str| ops.iter().find(|o| o["properties"]["subject"]["const"] == kind);
         assert!(learn("entity").is_none());
         assert_eq!(learn("location").unwrap()["properties"]["id"]["enum"], json!([shown.exits[0].0, shown.exits[1].0]));
-        assert!(learn("item").unwrap()["properties"]["id"]["enum"].as_array().unwrap().contains(&json!(shown.carrying[1].0)));
+        // Only the things the passage names: anything else learned would be dropped (tidy).
+        assert_eq!(learn("item").unwrap()["properties"]["id"]["enum"], json!([shown.carrying[1].0, shown.items_here[0].0]));
+        let quiet = ids.schema(&w, &shown, false, "The rain grows louder.").unwrap();
+        assert!(!quiet.to_string().contains(r#""const":"item""#));
         assert!(ops.iter().any(|o| o["properties"]["op"]["const"] == "attitude"));
     }
 

@@ -573,6 +573,13 @@ impl Intent {
             self.travel = None;
             self.actions.retain(|a| a.kind != "move");
         }
+        // Searching turns up what's hidden for good: a choice about something else entirely
+        // once carried a search nobody could read in it, and found what the story was keeping back.
+        if !super::words::affirms(&deed, &["search", "look for", "look around", "look over", "look through", "look under", "look behind", "look inside", "look in", "check", "examin*",
+            "inspect", "investigat*", "rummag*", "comb", "scour", "hunt", "feel around", "feel for", "feel along", "dig", "find", "sweep", "scan", "explor*", "probe", "probing", "pat down", "frisk", "sift",
+            "go through", "poke around", "seek"]) {
+            self.actions.retain(|a| a.kind != "search");
+        }
         for a in self.actions.iter_mut().filter(|a| a.kind == "talk") {
             if let Some(target) = a.target.and_then(|i| scene.thing(i))
                 && !super::words::any(text, &[&target.name]) {
@@ -3599,6 +3606,23 @@ mod tests {
         let back = s2.unpin(&pinned);
         assert_eq!(back.actions[0].target, Some(local(&s2, "tallow candle")));
         assert_ne!(local(&s, "tallow candle"), local(&s2, "tallow candle"));
+    }
+
+    #[test]
+    fn a_choice_only_searches_when_its_words_do() {
+        let (w, ..) = tavern();
+        let s = w.scene().unwrap();
+        let kept = |text: &str| {
+            let mut i = Intent { actions: vec![Action { kind: "search".into(), ..Default::default() }, Action { kind: "talk".into(), ..Default::default() }], ..Default::default() };
+            i.check_choice(&s, text);
+            i.actions.iter().any(|a| a.kind == "search")
+        };
+        for yes in ["Search the cellar.", "I check behind the barrels.", "Look for another way out.", "Rummage through the crates.", "I'm examining the wall."] {
+            assert!(kept(yes), "{yes}");
+        }
+        for no in ["Offer the ferryman a seat.", "“Search the cellar,” I tell her.", "Lean closer and say nothing."] {
+            assert!(!kept(no), "{no}");
+        }
     }
 
     #[test]

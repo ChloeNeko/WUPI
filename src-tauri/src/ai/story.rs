@@ -540,6 +540,14 @@ pub fn render_scene(history: &[MessageIn], i: usize, state: &StoryState, shared:
     render(m, state)
 }
 
+/// The same with every word in it, for when the only person the player has ever met is the one
+/// they're with (World::sole_company): what the two of them whispered is theirs to go on from.
+pub fn render_whole(history: &[MessageIn], i: usize, state: &StoryState) -> String {
+    let m = &history[i];
+    if m.role == "narrator" && super::prose::planning(&m.text) { return String::new(); }
+    render(m, state)
+}
+
 fn render(m:&MessageIn,state:&StoryState)->String {
     if m.role == "player" && m.afterword {
         compose::afterword_turn(&m.text)

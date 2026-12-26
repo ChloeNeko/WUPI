@@ -401,6 +401,11 @@ mod tests {
         // Alone with the storyteller, there's nobody to keep it from.
         let alone = super::super::story::render_scene(&h, 0, &Default::default(), false);
         assert!(alone.contains("The key is copper."), "{alone}");
+        // A whisper waits for the one it was meant for, unless they're all there ever was.
+        let h = told(&["I whisper to Oda, “The key is copper.”", "Oda nods. “Copper,” she breathes."]);
+        let whispered = |i| (super::super::story::render_scene(&h, i, &Default::default(), false), super::super::story::render_whole(&h, i, &Default::default()));
+        assert!(!whispered(0).0.contains("copper") && whispered(0).1.contains("The key is copper."));
+        assert!(!whispered(1).0.contains("Copper") && whispered(1).1.contains("“Copper,” she breathes."));
     }
 
     #[test]

@@ -45,7 +45,13 @@ pub fn opening_time(text: &str) -> Option<i64> {
         ("night", 21 * HOUR + 30),
         ("moonlight", 22 * HOUR),
     ];
-    let t = super::words::normalize(text);
+    let mut t = super::words::normalize(text);
+    // "The eveing bell": a letter left out of one of the long ones.
+    for (word, _) in WORDS.iter().filter(|(w, _)| w.len() >= 7 && !w.contains(' ')) {
+        for i in 1..word.len() {
+            t = t.replace(&format!(" {}{} ", &word[..i], &word[i + 1..]), &format!(" {word} "));
+        }
+    }
     WORDS.iter().filter_map(|(w, at)| super::words::positions(&t, w).into_iter().min().map(|p| (p, *at))).min_by_key(|(p, _)| *p).map(|(_, at)| at)
 }
 
@@ -225,6 +231,8 @@ mod tests {
         assert_eq!(opening_time("The evening tide drags the boats in as the market closes."), Some(18 * HOUR + 30));
         assert_eq!(opening_time("At first light the gulls are already screaming; by morning the quay is full."), Some(6 * HOUR));
         assert_eq!(opening_time("The cellar smells of brine."), None);
+        assert_eq!(opening_time("They sit together over the eveing paper."), Some(18 * HOUR + 30));
+        assert_eq!(opening_time("In the mourning hall nobody speaks, even now."), None);
     }
 
     #[test]
