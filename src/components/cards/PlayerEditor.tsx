@@ -14,7 +14,7 @@ interface PlayerEditorProps {
 
 export function PlayerEditor({ initial, isNew, onClose }: PlayerEditorProps) {
   const { players, savePlayer, deletePlayer } = useLibrary();
-  const [editing, patch] = useEditing(initial, isNew, players, onClose);
+  const [editing, patch, changed] = useEditing(initial, isNew, players, onClose);
   const player = editing ?? initial;
 
   return (
@@ -29,6 +29,7 @@ export function PlayerEditor({ initial, isNew, onClose }: PlayerEditorProps) {
         savePlayer({ ...player, name: player.name.trim(), nickname: player.nickname?.trim() || undefined });
         onClose();
       }}
+      changed={changed}
       onBack={onClose}
       onDelete={
         isNew

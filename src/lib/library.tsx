@@ -150,7 +150,8 @@ export function useLibrary() {
  * What an editor shows and saves: the item as the library has it now, with only the fields the
  * user changed on top. So a change WUPI makes while the editor is open (another field, or the
  * same one before the user touched it) isn't reverted by Save. Null once the item is gone,
- * deleted somewhere else; the editor closes then rather than bringing it back.
+ * deleted somewhere else; the editor closes then rather than bringing it back. Last, whether
+ * anything differs from what's saved.
  */
 export function useEditing<T extends { id: string }>(initial: T, isNew: boolean, list: T[], onGone: () => void) {
   const [edits, setEdits] = useState<Partial<T>>({});
@@ -167,5 +168,6 @@ export function useEditing<T extends { id: string }>(initial: T, isNew: boolean,
   useEffect(() => {
     if (gone) leave.current();
   }, [gone]);
-  return [item, patch] as const;
+  const changed = () => !!base && Object.entries(edits).some(([k, v]) => JSON.stringify(v ?? null) !== JSON.stringify(base[k as keyof T] ?? null));
+  return [item, patch, changed] as const;
 }

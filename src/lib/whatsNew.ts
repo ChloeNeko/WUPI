@@ -17,6 +17,28 @@ export interface News {
 
 export const WHATS_NEW: News[] = [
   {
+    version: "0.5.4",
+    hello: "A tiny update to make your stories extra comfy!",
+    items: [
+      {
+        title: "Hop Right Back In",
+        text: "Leave a story and its picture waits in the bottom left corner. One click and you're back, with your unsent words right where you left them!",
+      },
+      {
+        title: "No More Lost Edits",
+        text: "Going back to your story with changes you didn't save? I'll ask you first, so nothing cute gets lost.",
+      },
+      {
+        title: "Imperial or Metric",
+        text: "Distances is called Measurement now, and it does height, weight and temperature too. Pick your favorite in General!",
+      },
+      {
+        title: "Updates Wait for You",
+        text: "If you like to update by hand, I won't ever start one on my own. Pinky promise!",
+      },
+    ],
+  },
+  {
     version: "0.5.3",
     hello: "So many cute little things for you this time!",
     items: [

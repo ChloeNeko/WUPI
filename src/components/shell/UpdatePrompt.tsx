@@ -39,8 +39,11 @@ export function UpdatePrompt() {
   // it never felt automatic: both updates in Chloe's logs were installed by hand from the paw
   // menu before WUPI was ever closed (Dec 2026).
   useEffect(() => {
-    if (asking && !ask) void installUpdate();
-  }, [asking, ask]);
+    if (!asking || ask) return;
+    if (prefs.updateMode === "auto") void installUpdate();
+    // Set to update by hand, but looked for before the saved Settings were read: it waits.
+    else dismissPrompt();
+  }, [asking, ask, prefs.updateMode]);
 
   useEffect(() => {
     if (!asking || !ask) return;

@@ -502,7 +502,7 @@ export class ToolRunner {
           description: p.description,
           perspective: p.perspective,
           length: p.length,
-          distance: p.distance,
+          measurement: p.distance === "kilometers" ? "metric" : "imperial",
           // Each story keeps its own choices drawer; there's only an answer while one is open.
           ...(open ? { suggest_choices: !!open.choicesOpen } : {}),
           show_story_updates: p.changeNotices,
@@ -524,7 +524,7 @@ export class ToolRunner {
           description: "description",
           perspective: "perspective",
           length: "length",
-          distance: "distance",
+          measurement: "distance",
           show_story_updates: "changeNotices",
           background: "background",
           reduce_motion: "reduceMotion",
@@ -542,7 +542,9 @@ export class ToolRunner {
         const before: Partial<Prefs> = {};
         for (const [k, key] of Object.entries(map)) {
           if (a[k] === undefined) continue;
-          const v = typeof a[k] === "string" ? (a[k] as string).trim() : a[k];
+          let v = typeof a[k] === "string" ? (a[k] as string).trim() : a[k];
+          // Saved as the unit it's told in (prefs DISTANCES).
+          if (k === "measurement") v = v === "metric" ? "kilometers" : "miles";
           (patch as Record<string, unknown>)[key] = v;
           (before as Record<string, unknown>)[key] = env.prefs[key];
         }

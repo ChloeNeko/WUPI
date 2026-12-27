@@ -19,11 +19,13 @@ export const RESPONSE_LENGTHS: { id: ResponseLength; label: string }[] = [
   { id: "flexible", label: "Flexible" },
 ];
 
-/** What distances are told in, in the story and on the Chronicle's map. The world itself keeps kilometers. */
+/** Settings > General > Measurement: what distances, heights, weights and temperatures are told in, in
+    the story and (distances) on the Chronicle's map. Saved as the unit of distance; the world always
+    keeps kilometers. */
 export type Distance = "miles" | "kilometers";
 export const DISTANCES: { id: Distance; label: string }[] = [
-  { id: "miles", label: "Miles" },
-  { id: "kilometers", label: "Kilometers" },
+  { id: "miles", label: "Imperial" },
+  { id: "kilometers", label: "Metric" },
 ];
 
 export const UPDATE_MODES: { id: UpdateMode; label: string }[] = [

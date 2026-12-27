@@ -16,7 +16,7 @@ interface CodexEditorProps {
 
 export function CodexEditor({ initial, isNew, onClose }: CodexEditorProps) {
   const { codex: all, cards, players, saveCodex, deleteCodex } = useLibrary();
-  const [editing, patch] = useEditing(initial, isNew, all, onClose);
+  const [editing, patch, changed] = useEditing(initial, isNew, all, onClose);
   const codex = editing ?? initial;
   const { icon, color } = CODEX_META;
 
@@ -61,6 +61,7 @@ export function CodexEditor({ initial, isNew, onClose }: CodexEditorProps) {
       color={color}
       canSave={codex.name.trim().length > 0}
       onSave={save}
+      changed={changed}
       onBack={onClose}
       onDelete={
         isNew

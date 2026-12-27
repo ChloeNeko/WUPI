@@ -85,6 +85,7 @@ import {
 } from "@/lib/narrator";
 import { TEXT_SCALE, usePrefs } from "@/lib/prefs";
 import { phaseOf, setSkyPhase, setSkyTint } from "@/lib/sky";
+import { keepPlace, placeOf } from "@/lib/storyPlace";
 import { cn, composing, showMessage } from "@/lib/utils";
 
 export interface ChatPlayer {
@@ -434,7 +435,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
   const [picked, setPicked] = useState(-1);
   const [draft] = useState(() => {
     const store = textStore();
-    store.set(initial.draft ?? "");
+    store.set(initial.draft ?? placeOf(initial.id)?.words ?? "");
     return store;
   });
   const setDraft = draft.set;
@@ -539,7 +540,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const editRef = useRef<HTMLTextAreaElement>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const stick = useRef(!at);
+  const stick = useRef(!at && !placeOf(initial.id)?.at);
   const abortRef = useRef<AbortController | null>(null);
   // A narrator run is under way. Set and cleared synchronously, unlike `busy`, so two clicks
   // landing before a render (New Life, Give Up) can't both start one.
@@ -796,6 +797,25 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
   useLayoutEffect(() => {
     if (at) showMessage(at);
   }, [at]);
+
+  /* Back from another page: where it was left. Leaving keeps the words not sent yet and, unless
+     it's at the newest message, the message at the top of the screen. */
+  useLayoutEffect(() => {
+    const was = placeOf(chatId)?.at;
+    const box = listRef.current;
+    const el = was && !at ? document.getElementById(`turn-${was.id}`) : null;
+    if (was && el && box) box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - was.offset;
+    return () => {
+      const top = box?.getBoundingClientRect().top ?? 0;
+      const seen = stick.current ? undefined : [...(box?.querySelectorAll('[id^="turn-"]') ?? [])].find((m) => m.getBoundingClientRect().bottom > top);
+      keepPlace(chatId, {
+        words: mimicRef.current !== null && mimicFull.current ? mimicFull.current : draft.get(),
+        at: seen ? { id: seen.id.slice(5), offset: seen.getBoundingClientRect().top - top } : null,
+      });
+    };
+    // Once, on opening and on leaving.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   /* Keep the newest message in view. */
   useLayoutEffect(() => {

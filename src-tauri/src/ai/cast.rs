@@ -108,7 +108,7 @@ impl Ai {
                     part.view,
                     compose::untag(&compose::clean(&part.heard))
                 );
-                let system = format!("{}{voice}\n{}\n{}", prompt::PERSONAL_ANSWER, compose::distance_line(s), prompt::LINE_ONLY);
+                let system = format!("{}{voice}\n{}\n{}", prompt::PERSONAL_ANSWER, compose::measure_line(s), prompt::LINE_ONLY);
                 format!("{}{}{}{}", compose::BOS, compose::turn("system", &system), compose::turn("user", &user), compose::MODEL_OPEN)
             } else {
                 let user = format!(
@@ -117,7 +117,7 @@ impl Ai {
                     part.view,
                     compose::untag(&compose::clean(&part.heard))
                 );
-                let system = format!("{}{voice}\n{}", prompt::PERSONAL_LINE, compose::distance_line(s));
+                let system = format!("{}{voice}\n{}", prompt::PERSONAL_LINE, compose::measure_line(s));
                 format!("{}{}{}{}", compose::BOS, compose::turn("system", &system), compose::turn("user", &user), compose::MODEL_OPEN)
             };
             requests.push(Request { speaker: Some(name), prompt });

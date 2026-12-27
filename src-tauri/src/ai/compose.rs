@@ -40,7 +40,7 @@ pub struct ProfileIn {
     /// short, medium, long or flexible.
     #[serde(default)]
     pub length: String,
-    /// miles (also when left out) or kilometers.
+    /// Settings' Measurement: miles for imperial (also when left out), kilometers for metric.
     #[serde(default)]
     pub distance: String,
 }
@@ -248,13 +248,14 @@ pub fn style_block(s: &StoryIn) -> String {
         "flexible" => prompt::STYLE_FLEXIBLE.to_string(),
         _ => format!("{} {}", prompt::STYLE_MEDIUM, prompt::STYLE_PACE),
     });
-    lines.push(distance_line(s).to_string());
+    lines.push(measure_line(s).to_string());
     format!("<style>\n{}\n</style>\n", lines.join("\n"))
 }
 
-/// Which measures distances are told in, for whoever tells them. The world itself keeps kilometers.
-pub fn distance_line(s: &StoryIn) -> &'static str {
-    if s.profile.distance == "kilometers" { prompt::STYLE_KILOMETERS } else { prompt::STYLE_MILES }
+/// Which measures distances, heights, weights and temperatures are told in, for whoever tells them.
+/// The world itself keeps kilometers.
+pub fn measure_line(s: &StoryIn) -> &'static str {
+    if s.profile.distance == "kilometers" { prompt::STYLE_METRIC } else { prompt::STYLE_IMPERIAL }
 }
 
 impl StoryIn {
@@ -1347,12 +1348,14 @@ mod kind_tests {
     }
 
     #[test]
-    fn distances_are_told_in_miles_unless_the_player_picked_kilometers() {
+    fn measurements_are_imperial_unless_the_player_picked_metric() {
         let mut s = story("character", None);
-        assert!(style_block(&s).contains("miles and feet"), "settings saved before there was a choice");
+        let style = style_block(&s);
+        assert!(["miles", "feet", "pounds", "Fahrenheit"].iter().all(|u| style.contains(u)), "settings saved before there was a choice: {style}");
         s.profile.distance = "kilometers".into();
         let style = style_block(&s);
-        assert!(style.contains("kilometers and meters") && !style.contains("miles"), "{style}");
+        assert!(["kilometers", "meters", "kilograms", "Celsius"].iter().all(|u| style.contains(u)), "{style}");
+        assert!(!["miles", "feet", "pounds", "Fahrenheit"].iter().any(|u| style.contains(u)), "{style}");
     }
 
     #[test]

@@ -1,9 +1,10 @@
 import { ChevronLeft, Trash2, type LucideIcon } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/common/Button";
 import { SaveButton } from "@/components/common/SaveButton";
 import { Page, PageHeader } from "@/components/common/Page";
 import { ImagePicker } from "@/components/cards/ImagePicker";
+import { watchUnsaved } from "@/lib/unsaved";
 
 interface EditorShellProps {
   title: string;
@@ -13,7 +14,10 @@ interface EditorShellProps {
   image?: string | null;
   onImage?: (img: string | null) => void;
   canSave: boolean;
-  onSave: () => void;
+  /** Saves and closes. True when the page has something to ask about it next. */
+  onSave: () => boolean | void;
+  /** Whether anything isn't saved yet. */
+  changed: () => boolean;
   onBack: () => void;
   onDelete?: () => void;
   /** Extra controls under the art, like the Solo or Group switch. */
@@ -22,8 +26,13 @@ interface EditorShellProps {
 }
 
 /** Shared layout for creating and editing cards: art on the left, fields on the right. */
-export function EditorShell({ title, icon, color, image, onImage, canSave, onSave, onBack, onDelete, belowImage, children }: EditorShellProps) {
+export function EditorShell({ title, icon, color, image, onImage, canSave, onSave, changed, onBack, onDelete, belowImage, children }: EditorShellProps) {
   const [confirming, setConfirming] = useState(false);
+
+  // As it is when it's asked for, not when the editor opened.
+  const now = useRef({ canSave, onSave, changed });
+  now.current = { canSave, onSave, changed };
+  useEffect(() => watchUnsaved(() => (now.current.changed() ? { canSave: now.current.canSave, save: () => now.current.onSave() } : null)), []);
 
   useEffect(() => {
     if (!confirming) return;
@@ -59,7 +68,7 @@ export function EditorShell({ title, icon, color, image, onImage, canSave, onSav
                 <Trash2 className={confirming ? "animate-pulse" : undefined} />
               </Button>
             )}
-            <SaveButton color={color} disabled={!canSave} onClick={onSave} />
+            <SaveButton color={color} disabled={!canSave} onClick={() => void onSave()} />
           </>
         }
       />

@@ -10,6 +10,7 @@ import { AssistantChat } from "@/components/shell/AssistantChat";
 import { ApiNotice } from "@/components/shell/ApiNotice";
 import { LoadFailed } from "@/components/shell/LoadFailed";
 import { PawMenu } from "@/components/shell/PawMenu";
+import { StoryReturn } from "@/components/shell/StoryReturn";
 import { UpdateAlert } from "@/components/shell/UpdateAlert";
 import { UpdatePrompt } from "@/components/shell/UpdatePrompt";
 import { Updating } from "@/components/shell/Updating";
@@ -53,6 +54,10 @@ function Shell() {
       return null;
     }
   });
+
+  /** The story last played, a click away from every other page (StoryReturn). */
+  const [lastPlayed, setLastPlayed] = useState(playing);
+  if (playing && playing !== lastPlayed) setLastPlayed(playing);
 
   /** The message it opens on, when it was found by searching. */
   const [playAt, setPlayAt] = useState<string>();
@@ -152,6 +157,8 @@ function Shell() {
   }, [chats, bin, cards, chatsReady, libraryReady, binRead, deleteCard]);
   const story = playing ? chats.find((c) => c.id === playing) : undefined;
   const storyCard = story ? cards.find((c) => c.id === story.cardId) : undefined;
+  const left = !playing && lastPlayed ? chats.find((c) => c.id === lastPlayed) : undefined;
+  const leftCard = left ? cards.find((c) => c.id === left.cardId) : undefined;
   const storySetting = story?.setting ? cards.find((c) => c.id === story.setting) : undefined;
   const scene = story ? (story.background === undefined ? (storyCard?.background ?? storySetting?.background ?? null) : story.background) : null;
 
@@ -180,6 +187,7 @@ function Shell() {
     <>
       <Backdrop matte={!!playing || noSky} reroll={playing ? `play-${playing}` : `${page}-${visit}`} image={scene} />
       {reveal.paw && <PawMenu />}
+      {phase === "app" && left && leftCard && <StoryReturn card={leftCard} onReturn={() => play(left.id)} />}
       <QuickHub current={playing ? null : page} onNavigate={go} shown={reveal.hub} forceOpen={reveal.hubOpen} keys={phase === "app"} />
       {reveal.cat && <AssistantChat page={page} playing={playing} go={go} play={play} openCards={openCards} />}
 

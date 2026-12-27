@@ -34,7 +34,7 @@ function Note({ children }: { children: ReactNode }) {
 export function CardEditor({ initial, isNew, onClose, onLinked }: CardEditorProps) {
   const { cards, saveCard, setSetting, deleteCard } = useLibrary();
   const { chats } = useChats();
-  const [editing, patch] = useEditing(initial, isNew, cards, onClose);
+  const [editing, patch, changed] = useEditing(initial, isNew, cards, onClose);
   const card = editing ?? initial;
   const meta = KIND_BY_ID[card.kind];
   const color = meta.color;
@@ -89,6 +89,7 @@ export function CardEditor({ initial, isNew, onClose, onLinked }: CardEditorProp
     const arrived = isWorld ? joined.map((c) => c.id) : [card.id];
     const stories = setting ? arrived.flatMap((id) => storiesToBring(chats, id, setting.id)).sort((a, b) => b.updatedAt - a.updatedAt) : [];
     if (setting && stories.length) onLinked(setting, stories);
+    return !!setting && stories.length > 0;
   };
 
   return (
@@ -100,6 +101,7 @@ export function CardEditor({ initial, isNew, onClose, onLinked }: CardEditorProp
       onImage={(image) => patch({ image })}
       canSave={card.name.trim().length > 0}
       onSave={save}
+      changed={() => home !== undefined || changed()}
       onBack={onClose}
       belowImage={
         <>

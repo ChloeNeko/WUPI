@@ -123,7 +123,7 @@ export function GeneralForm({ color }: { color: string }) {
         />
       </Question>
 
-      <Question label="Distances">
+      <Question label="Measurement">
         <Segmented
           className="self-start"
           value={prefs.distance}
