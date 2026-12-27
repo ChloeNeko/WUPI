@@ -244,6 +244,8 @@ pub fn run() {
             start_logs();
             moved.iter().for_each(|m| logs::line(m));
             logs::line(&format!("[folder] {}", folder::root().display()));
+            // Before the AI opens the models.
+            setup::tidy_models().iter().for_each(|n| logs::line(n));
             // A restore that was cut off is settled before the AI or the page opens a story.
             backup::recover(&folder::data()).iter().for_each(|n| logs::line(n));
 
@@ -321,8 +323,8 @@ pub fn run() {
             setup::setup_status,
             setup::setup_engine,
             setup::setup_stable,
-            setup::setup_model_link,
-            setup::setup_model_links,
+            setup::setup_model,
+            setup::setup_model_use,
             setup::setup_model_pick,
             setup::setup_sampler_defaults,
             setup::setup_cancel,
@@ -358,8 +360,6 @@ pub fn run() {
             ai::ai_api_profile_delete,
             ai::ai_local_get,
             ai::ai_local_set,
-            ai::ai_phrases_get,
-            ai::ai_phrases_forget,
             ai::ai_nudge_read,
             ai::ai_memory_reset,
             ai::ai_narrate,

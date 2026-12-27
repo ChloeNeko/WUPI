@@ -83,7 +83,7 @@ export function ProfileForm({ color }: { color: string }) {
         <Textarea
           id="profile-description"
           value={prefs.description}
-          placeholder="How WUPI describes you."
+          placeholder="How the WUPI Assistant describes you."
           maxLength={4000}
           onChange={(e) => setPrefs({ description: e.target.value })}
         />

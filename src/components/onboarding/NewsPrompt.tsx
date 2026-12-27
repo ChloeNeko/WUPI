@@ -40,7 +40,7 @@ export function NewsPrompt() {
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [system, setSystem] = useState<SystemInfo | null>(null);
   const [looking, setLooking] = useState(true);
-  const [pick, setPick] = useState<Pick>("gemma");
+  const [pick, setPick] = useState<Pick>("low");
   const [step, setStep] = useState<Step>("local");
   const [shown, setShown] = useState(false);
   const [finishing, setFinishing] = useState(false);

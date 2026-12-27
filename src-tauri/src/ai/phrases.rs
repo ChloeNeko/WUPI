@@ -42,8 +42,6 @@ const MAX_KEPT_RATIO: f64 = 0.25;
 pub const MAX_LEARNED: usize = 40;
 /// Narrator replies remembered per story.
 pub const MAX_GENERATED: usize = 200;
-/// Phrases the player told WUPI to forget, kept so they're never learned again.
-const MAX_FORGOTTEN: usize = 400;
 
 /// Words too common to make a phrase on their own.
 pub const STOPWORDS: &[&str] = &[
@@ -231,7 +229,7 @@ fn dedupe(mut phrases: Vec<String>) -> Vec<String> {
 struct Book {
     /// Each story's counts, by chat id.
     stories: HashMap<String, Vec<Stat>>,
-    /// Never learned again.
+    /// Taken off by the player, back when Settings listed them: never learned again.
     forgotten: Vec<String>,
 }
 
@@ -320,29 +318,9 @@ pub fn forget_story(chat: &str) {
     }
 }
 
-/// Every phrase learned now, for Settings.
+/// Every phrase learned now.
 pub fn learned() -> Vec<String> {
     STORE.get().and_then(|s| s.book.read().ok().map(|b| b.learned())).unwrap_or_default()
-}
-
-/// The player took a phrase off the list: it's never learned again.
-pub fn forget(phrase: &str) -> Result<(), String> {
-    let s = STORE.get().ok_or("the learned phrases aren't loaded")?;
-    let key = words(phrase).join(" ");
-    if key.is_empty() {
-        return Ok(());
-    }
-    let mut book = s.book.write().map_err(|_| "the learned phrases are locked".to_string())?;
-    if !book.forgotten.contains(&key) {
-        book.forgotten.push(key.clone());
-        if book.forgotten.len() > MAX_FORGOTTEN {
-            let cut = book.forgotten.len() - MAX_FORGOTTEN;
-            book.forgotten.drain(..cut);
-        }
-    }
-    crate::logs::line(&format!("[phrases] forgotten for good: \"{key}\""));
-    save(s, &book);
-    Ok(())
 }
 
 /// The learned phrases this story's narrator is steered past, as words. A phrase with a word

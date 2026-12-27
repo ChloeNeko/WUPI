@@ -1,23 +1,23 @@
-import { Brain, Check, Cpu, FolderOpen, LoaderCircle, RotateCcw, Sparkles, X, type LucideIcon } from "lucide-react";
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { Brain, Check, Cpu, LoaderCircle, RotateCcw, Sparkles, X, type LucideIcon } from "lucide-react";
+import type { CSSProperties, ReactNode } from "react";
 import { Button } from "@/components/common/Button";
+import { CustomModel } from "@/components/settings/CustomModel";
 import {
   ENGINE_BYTES,
-  LOCAL_MODEL,
+  HIGH_MODEL,
+  LOW_MODEL,
   MEMORY_MODEL,
-  QWEN_MODEL,
   STABLE_BYTES,
   VENDOR_LABEL,
   bytes,
   cancelPlan,
   fileName,
-  isGemma,
-  isQwen,
-  pickModel,
+  jobsFor,
   planNow,
   rate,
   recommendedPick,
   retryPlan,
+  startPlan,
   timeLeft,
   usePlan,
   vendorOf,
@@ -83,18 +83,18 @@ function Choice({ on, disabled, onClick, title, sub, badge }: { on: boolean; dis
     >
       {badge && <span className="plan-badge">{badge}</span>}
       <span className="font-display text-[15px] font-semibold tracking-wide">{title}</span>
-      <span className="text-[12.5px] text-muted-foreground">{sub}</span>
+      <span className="max-w-full truncate text-[12.5px] text-muted-foreground">{sub}</span>
     </button>
   );
 }
 
 /**
  * What WUPI needs to run on this PC, said simply: the engines and the memory, which come by
- * themselves for the graphics card WUPI found, and the local model, the one choice: Gemma 4
- * (E4B), which only keeps track, Qwen 4 (35B), which also tells the story, or a .gguf already on
- * this PC. The one this PC runs best is marked. Shared by the setup, the 0.2.1 popup and Settings > Local; the
- * download itself is started by whoever shows it (lib/setup startPlan). `onChanged` runs when a
- * model file on this PC was chosen.
+ * themselves for the graphics card WUPI found, and the local model, the one choice: Low, which only
+ * keeps track, High, which also tells the story, or Custom, one of the player's own. The one this PC
+ * runs best is marked. Shared by the setup and the 0.2.1 popup, which start the download (lib/setup
+ * startPlan); one from a pasted link starts here. `onChanged` runs when a model file on this PC was
+ * chosen.
  */
 export function LocalPlan({
   status,
@@ -112,32 +112,16 @@ export function LocalPlan({
   onChanged: () => void;
 }) {
   const plan = usePlan();
-  const [choosing, setChoosing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const vendor = vendorOf(system, backend);
-  const gemma = isGemma(status);
-  const qwen = isQwen(status);
-  const own = pick === "own";
+  const own = pick === "custom";
+  const has = (p: Pick) => status.pick === p || status[p].ok;
   const best = recommendedPick(system);
   // The local model picked, still to download.
-  const model = pick === "gemma" && !gemma ? LOCAL_MODEL.bytes : pick === "qwen" && !qwen ? QWEN_MODEL.bytes : 0;
+  const model = own || has(pick) ? 0 : (pick === "low" ? LOW_MODEL : HIGH_MODEL).bytes;
   const engines = (status.engine.ok ? 0 : ENGINE_BYTES[backend]) + (status.stable.ok ? 0 : STABLE_BYTES[backend]);
   const need = engines + (status.embed.ok ? 0 : MEMORY_MODEL.bytes) + model;
   const tight = !!system && system.free > 0 && need + 2 * 1024 ** 3 > system.free;
   const locked = plan.running;
-
-  const choose = async () => {
-    setChoosing(true);
-    setError(null);
-    try {
-      if (await pickModel("narrator")) onChanged();
-    } catch (e) {
-      const why = String(e);
-      setError(why.charAt(0).toUpperCase() + why.slice(1));
-    } finally {
-      setChoosing(false);
-    }
-  };
 
   return (
     <div className="flex flex-col gap-3">
@@ -169,43 +153,35 @@ export function LocalPlan({
         color="var(--pastel-pink)"
         title="Your Local Model"
         text={
-          pick === "gemma"
+          pick === "low"
             ? "Keeps track of everything in your stories behind the scenes, while an online storyteller tells the story."
             : "Keeps track of everything in your stories behind the scenes. It tells the story too, unless you connect a storyteller."
         }
-        size={pick === "gemma" ? LOCAL_MODEL.bytes : pick === "qwen" ? QWEN_MODEL.bytes : 0}
-        ready={own ? status.narrator.ok : pick === "qwen" ? qwen : gemma}
+        size={pick === "low" ? LOW_MODEL.bytes : pick === "high" ? HIGH_MODEL.bytes : 0}
+        ready={has(pick)}
       >
         <div className="mt-4 grid grid-cols-3 gap-2" role="radiogroup" aria-label="Your Local Model">
           <Choice
-            on={pick === "gemma"}
+            on={pick === "low"}
             disabled={locked}
-            onClick={() => onPick("gemma")}
-            title={LOCAL_MODEL.name}
-            sub={`Tracker Only · ${gemma ? "On Your PC" : bytes(LOCAL_MODEL.bytes)}`}
-            badge={best === "gemma" ? "Recommended" : undefined}
+            onClick={() => onPick("low")}
+            title="Low"
+            sub={`${LOW_MODEL.name} · ${has("low") ? "On Your PC" : bytes(LOW_MODEL.bytes)}`}
+            badge={best === "low" ? "Recommended" : undefined}
           />
           <Choice
-            on={pick === "qwen"}
+            on={pick === "high"}
             disabled={locked}
-            onClick={() => onPick("qwen")}
-            title={QWEN_MODEL.name}
-            sub={`Tracker and Storyteller · ${qwen ? "On Your PC" : bytes(QWEN_MODEL.bytes)}`}
-            badge={best === "qwen" ? "Recommended" : undefined}
+            onClick={() => onPick("high")}
+            title="High"
+            sub={`${HIGH_MODEL.name} · ${has("high") ? "On Your PC" : bytes(HIGH_MODEL.bytes)}`}
+            badge={best === "high" ? "Recommended" : undefined}
           />
-          <Choice on={own} disabled={locked} onClick={() => onPick("own")} title="My Own Model" sub="A .gguf File on Your PC" />
+          <Choice on={own} disabled={locked} onClick={() => onPick("custom")} title="Custom" sub={(status.custom.ok && fileName(status.custom.path)) || "Your Own Model"} />
         </div>
         {own && (
-          <div className="mt-3 flex items-center gap-3">
-            <span className={cn("min-w-0 flex-1 truncate text-[13.5px]", status.narrator.ok ? "text-muted-foreground" : "text-faint")}>
-              {status.narrator.ok ? fileName(status.narrator.path) : "No File Chosen Yet"}
-            </span>
-            <Button variant="glass" size="icon" aria-label="Choose a File on Your PC" disabled={locked || choosing} onClick={() => void choose()}>
-              {choosing ? <LoaderCircle className="animate-spin" /> : <FolderOpen />}
-            </Button>
-          </div>
+          <CustomModel className="mt-3" disabled={locked} onFile={onChanged} onLink={(link) => void startPlan(jobsFor(status, backend, "custom", link))} />
         )}
-        {error && <p className="mt-2 text-[13px] leading-relaxed text-destructive">{error}</p>}
       </Part>
 
       <div className="flex min-h-10 items-center justify-between gap-4 px-2 text-[13px]">

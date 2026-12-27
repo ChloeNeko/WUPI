@@ -1094,7 +1094,7 @@ impl Ai {
         let world = World::open(&self.paths.world_db(&id))?;
         if let Ok(meta) = fs::metadata(&self.paths.embed_model) {
             let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-            let file = self.paths.embed_model.file_name().unwrap_or_default().to_string_lossy();
+            let file = crate::setup::memory_name(&self.paths.embed_model);
             world.use_encoder(&format!("retrieval-v1:{file}:{}:{modified}", meta.len()))?;
         }
         let w = Arc::new(StdMutex::new(world));
@@ -4227,19 +4227,6 @@ pub fn ai_local_get() -> local::LocalConfig {
     local::config()
 }
 
-/// The phrases learned from the player's rerolls and edits (phrases.rs), for Settings > Local.
-#[tauri::command]
-pub fn ai_phrases_get() -> Vec<String> {
-    phrases::learned()
-}
-
-/// Takes a learned phrase off the list for good.
-#[tauri::command]
-pub fn ai_phrases_forget(phrase: String) -> Result<Vec<String>, String> {
-    phrases::forget(&phrase)?;
-    Ok(phrases::learned())
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NudgeOut {
@@ -5216,22 +5203,41 @@ pub async fn ai_info(ai: State<'_, AiState>) -> Result<EngineInfo, String> {
             context: engine::SLOT_CTX,
             saves: saves.iter().filter(|s| s.iter().any(|(f, _)| f.file_name().is_some_and(|n| n == "world.db"))).count(),
             saves_bytes: saves.iter().flatten().map(|(_, n)| n).sum(),
-            cache_bytes: folder(&p.kv_dir()).iter().map(|(_, n)| n).sum(),
+            cache_bytes: clearable(&p.kv_dir()).iter().map(|(_, n)| n).sum(),
         }
     })
     .await
     .map_err(|e| e.to_string())
 }
 
-/// Settings > Storage: removes the narrator caches saved for stories (a few hundred MB each).
-/// Nothing is lost: a story without one rebuilds its cache the next time it's opened, which
-/// takes a few seconds longer. Returns the bytes freed.
+/// What Settings > Storage counts as the cache, and clears: the stories' saved caches (a few hundred
+/// MB each) and the word lists read from the model's file, older versions' too. What isn't: the note
+/// on whose caches these are (engine.rs), and a backup's scratch files, which may be in use.
+fn clearable(cache: &std::path::Path) -> Vec<(std::path::PathBuf, u64)> {
+    let ours = |f: &std::path::Path| {
+        let name = f.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        name.ends_with(".bin") || (name.ends_with(".json") && ["bans", "layout"].iter().any(|s| name.starts_with(s)))
+    };
+    folder(cache).into_iter().filter(|(f, _)| ours(f)).collect()
+}
+
+/// Settings > Storage: clears the cache. Nothing is lost: a story without one rebuilds its cache the
+/// next time it's opened, which takes a few seconds longer, and the word lists are read again the
+/// next time the AI starts. Returns the bytes freed.
 #[tauri::command]
 pub async fn ai_clear_cache(ai: State<'_, AiState>) -> Result<u64, String> {
     let ai = ai.get()?;
     let dir = ai.paths.kv_dir();
     tauri::async_runtime::spawn_blocking(move || {
-        folder(&dir).into_iter().filter(|(f, _)| f.extension().is_some_and(|x| x == "bin")).filter(|(f, _)| fs::remove_file(f).is_ok()).map(|(_, n)| n).sum()
+        let mut freed = 0;
+        for (f, n) in clearable(&dir) {
+            match fs::remove_file(&f) {
+                Ok(()) => freed += n,
+                Err(e) => eprintln!("[cache] couldn't remove {}: {e}", f.display()),
+            }
+        }
+        eprintln!("[cache] cleared from Settings: {freed} bytes");
+        freed
     })
     .await
     .map_err(|e| e.to_string())
@@ -5245,11 +5251,30 @@ pub fn ai_open_folder(app: tauri::AppHandle, ai: State<'_, AiState>, which: Stri
     let dir = match which.as_str() {
         "saves" => ai.paths.saves_dir(),
         "logs" => crate::logs::root().unwrap_or_else(|| ai.paths.logs_dir()),
-        "models" => ai.paths.narrator_model.parent().map(std::path::Path::to_path_buf).ok_or("no models folder")?,
         _ => return Err("unknown folder".into()),
     };
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     app.opener().open_path(dir.to_string_lossy().into_owned(), None::<&str>).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn clearing_the_cache_leaves_nothing_of_what_is_counted() {
+        let dir = std::env::temp_dir().join(format!("wupi-cache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("WebView")).unwrap();
+        for f in ["story.bin", "bans2-1-2.json", "bans5-1-2.json", "layout2-1-2.json", "model.txt", "backup-1.db"] {
+            fs::write(dir.join(f), "four").unwrap();
+        }
+        assert_eq!(clearable(&dir).iter().map(|(_, n)| n).sum::<u64>(), 16);
+        clearable(&dir).iter().for_each(|(f, _)| fs::remove_file(f).unwrap());
+        assert!(clearable(&dir).is_empty());
+        assert!(dir.join("model.txt").is_file() && dir.join("backup-1.db").is_file() && dir.join("WebView").is_dir());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

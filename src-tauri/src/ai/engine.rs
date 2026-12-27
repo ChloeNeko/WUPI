@@ -188,7 +188,8 @@ impl Paths {
     /// a WUPI folder laid out the old way (see `find_root`).
     pub fn resolve(data: PathBuf, resources: Option<PathBuf>, chosen: Option<(PathBuf, PathBuf, PathBuf)>) -> Result<Paths, String> {
         if let Some((exe, narrator, embed)) = chosen.filter(|(e, n, m)| e.is_file() && n.is_file() && m.is_file()) {
-            let lora = narrator.parent().map(|d| d.join("interpreter-lora.gguf")).filter(|p| p.is_file());
+            // Beside the model, or in Models itself for one in a folder of its own there (setup.rs).
+            let lora = narrator.ancestors().skip(1).take(2).map(|d| d.join("interpreter-lora.gguf")).find(|p| p.is_file());
             return Ok(Paths { server_exe: exe, narrator_model: narrator, embed_model: embed, interpreter_lora: lora, data });
         }
         Self::locate(data, resources)
@@ -693,14 +694,16 @@ pub struct Engine {
 
 /// The stories' saved caches (`<story>.bin`) belong to the model that made them. Cache\model.txt
 /// says which that was; started on another, they go, so none is ever read by the wrong model.
-/// With no note yet (an older WUPI), the caches are kept and the note written.
+/// With no note yet (an older WUPI), the caches are kept and the note written. A model that was only
+/// moved or renamed is still the same one: its size and date tell, not its path.
 fn forget_other_models_caches(p: &Paths) {
     let dir = p.kv_dir();
     let meta = fs::metadata(&p.narrator_model).ok();
     let mtime = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
     let this = format!("{}\n{}\n{mtime}", p.narrator_model.display(), meta.map(|m| m.len()).unwrap_or(0));
     let note = dir.join("model.txt");
-    if let Ok(before) = fs::read_to_string(&note) && before != this {
+    let which = |note: &str| note.split_once('\n').map(|(_, model)| model.to_string());
+    if let Ok(before) = fs::read_to_string(&note) && which(&before) != which(&this) {
         let mut gone = 0;
         for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let f = e.path();

@@ -6,7 +6,7 @@ import { engineInfo, type EngineInfo } from "@/lib/narrator";
 import { cn } from "@/lib/utils";
 
 /** A setting on one line: what it is on the left, the control or the value on the right. */
-export function Row({ label, dim, className, children }: { label: string; dim?: boolean; className?: string; children: ReactNode }) {
+export function Row({ label, dim, className, children }: { label: ReactNode; dim?: boolean; className?: string; children: ReactNode }) {
   return (
     <div className={cn("settings-row flex min-h-16 items-center justify-between gap-6 border-b border-[var(--border)] py-4 last:border-b-0", className)}>
       <span className={cn("shrink-0 font-display text-[15px] font-medium tracking-wide transition-opacity duration-300", dim && "opacity-40")}>{label}</span>

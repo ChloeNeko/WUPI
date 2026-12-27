@@ -47,7 +47,7 @@ export interface Segment {
   text: string;
   offset: number;
   speech: boolean;
-  /** Between asterisks, the asterisks included (Settings > Appearance > Asterisks). */
+  /** Between asterisks, the asterisks included (Settings > Appearance > Asterisk). */
   act: boolean;
   marks: string;
   /** The person named here, when the player character knows them (lib/names.ts). */

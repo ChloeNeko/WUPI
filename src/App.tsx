@@ -10,8 +10,10 @@ import { AssistantChat } from "@/components/shell/AssistantChat";
 import { ApiNotice } from "@/components/shell/ApiNotice";
 import { LoadFailed } from "@/components/shell/LoadFailed";
 import { PawMenu } from "@/components/shell/PawMenu";
+import { UpdateAlert } from "@/components/shell/UpdateAlert";
 import { UpdatePrompt } from "@/components/shell/UpdatePrompt";
 import { Updating } from "@/components/shell/Updating";
+import { WhatsNew } from "@/components/shell/WhatsNew";
 import { startPhase } from "@/lib/setup";
 import { checkForUpdates } from "@/lib/update";
 import { NAV_BY_ID, type PageId } from "@/lib/nav";
@@ -88,7 +90,7 @@ function Shell() {
 
   // A new WUPI is looked for at every launch, unless updates are set to be checked by hand
   // (Settings > About); one found asks what to do or installs on closing (UpdatePrompt).
-  const { prefs } = usePrefs();
+  const { prefs, setPrefs } = usePrefs();
   const updateMode = prefs.updateMode;
   useEffect(() => {
     if ((isTauri() || import.meta.env.DEV) && updateMode !== "manual") void checkForUpdates(true);
@@ -158,7 +160,16 @@ function Shell() {
     return (
       <>
         <Backdrop matte={false} reroll="setup" />
-        {phase === "setup" && <Setup onDone={(tour) => (tour ? startTour() : endTour())} />}
+        {phase === "setup" && (
+          <Setup
+            onDone={(tour) => {
+              // Everything is new to someone who just set WUPI up, so there's no What's New.
+              setPrefs({ whatsNew: __APP_VERSION__ });
+              if (tour) startTour();
+              else endTour();
+            }}
+          />
+        )}
         <UpdatePrompt />
         <Updating />
       </>
@@ -191,6 +202,8 @@ function Shell() {
       {phase === "tour" && <Tour onReveal={setReveal} go={go} openCards={openCards} onEnd={endTour} />}
       {/* An install from before 0.2.1: what's new, and the local model it needs now. */}
       {phase === "app" && <NewsPrompt />}
+      {phase === "app" && <WhatsNew />}
+      {phase === "app" && <UpdateAlert />}
       <LoadFailed />
       <Downloads />
       {phase === "app" && (

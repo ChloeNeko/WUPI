@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, Check, Compass, Cpu, Download, ExternalLink, Har
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { PawLogo } from "@/components/brand/PawLogo";
 import { Button } from "@/components/common/Button";
-import { Input } from "@/components/common/Field";
+import { Input, SecretInput } from "@/components/common/Field";
 import { ModelSelect } from "@/components/common/ModelSelect";
 import { Select } from "@/components/common/Select";
 import { LocalPlan } from "@/components/onboarding/LocalPlan";
@@ -180,7 +180,7 @@ function Line({ label, children }: { label: string; children: ReactNode }) {
 export const apiReady = (c: ApiConfig | null) => !!c && !!c.key.trim() && !!c.model.trim() && !!c.baseUrl.trim();
 
 /** The storyteller's step, shared with the 0.2.1 popup: a provider, its key and the model.
-    `required` with a local model that only keeps track (Gemma 4 (E4B)). */
+    `required` with a local model that only keeps track (Low). */
 export function StorytellerStep({ config, setConfig, required = false }: { config: ApiConfig | null; setConfig: (c: ApiConfig) => void; required?: boolean }) {
   const [status, setStatus] = useState<ApiStatus | null>(null);
 
@@ -200,7 +200,7 @@ export function StorytellerStep({ config, setConfig, required = false }: { confi
       title="Connect a Storyteller"
       sub={
         required
-          ? "Gemma 4 (E4B) keeps track of everything on your PC, so an online model tells the story."
+          ? "The Low model keeps track of everything on your PC, so an online model tells the story."
           : "Recommended for the best stories: an online model writes them while your PC keeps track of everything. You can skip this and connect one later in Settings, under Online."
       }
     />
@@ -230,14 +230,11 @@ export function StorytellerStep({ config, setConfig, required = false }: { confi
           </Line>
         )}
         <Line label="API Key">
-          <Input
+          <SecretInput
             className="max-w-sm"
             aria-label="API Key"
-            type="password"
             value={config.key}
             placeholder="Paste Your Key"
-            spellCheck={false}
-            autoComplete="off"
             onChange={(e) => set({ key: e.target.value })}
           />
           {keyPage && (
@@ -356,7 +353,7 @@ function Ready({ name, downloading, onTour, onSkip, busy }: { name: string; down
 
 /**
  * The first-run setup, on its own screen over the sky: a name, then what WUPI needs on this PC
- * (the engines and memory picked for its graphics card, and the local model: Gemma E4B or one of
+ * (the engines and memory picked for its graphics card, and the local model: Low, High or one of
  * the player's own; the downloads start here and keep going in the background), then an online
  * storyteller (recommended, can be skipped), then the tour or straight in. `onDone(tour)` hands
  * over to the app.
@@ -367,7 +364,7 @@ export function Setup({ onDone }: { onDone: (tour: boolean) => void }) {
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [system, setSystem] = useState<SystemInfo | null>(null);
   const [looking, setLooking] = useState(true);
-  const [pick, setPick] = useState<Pick>("gemma");
+  const [pick, setPick] = useState<Pick>("low");
   const [step, setStep] = useState<Step>("hello");
   const [finishing, setFinishing] = useState(false);
   const storyteller = useStoryteller();

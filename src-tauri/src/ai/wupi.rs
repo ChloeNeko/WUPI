@@ -376,6 +376,7 @@ pub(super) fn tools(r: &RefsIn) -> Vec<Value> {
             ("asterisks", o(choice(&["gray", "pink", "red", "coral", "amber", "gold", "lime", "mint", "teal", "sky", "blue", "lavender"])), false),
             ("text_size", o(choice(&["tiny", "small", "medium", "large", "huge"])), false),
             ("updates", o(choice(&["auto", "ask", "manual"])), false),
+            ("update_alerts", o(json!({ "type": "boolean" })), false),
         ]),
         tool("go_to", vec![("page", o(choice(&["home", "explore", "cards", "codex", "saves", "player", "settings"])), true)]),
         tool("list_stories", vec![]),

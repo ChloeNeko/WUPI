@@ -1935,8 +1935,8 @@ html.reduce-motion *::after {
 }
 .chat-tools-btn svg {
   --cat-ink: oklch(0.21 0.018 295);
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   filter: drop-shadow(0 4px 10px oklch(0 0 0 / 45%));
   transition: filter 280ms var(--ease-out);
 }
@@ -2529,38 +2529,94 @@ html.reduce-motion *::after {
 .home-engine.is-down:hover,
 .home-engine.is-down:focus-visible { transform: scale(1.05); }
 
-/* Settings > Appearance: the story's text in the colors and at the size picked. */
-.settings-sample p {
-  margin: 0;
-  font-size: calc(16.5px * var(--chat-scale, 1));
-  line-height: 1.78;
-  color: var(--story-text, oklch(0.92 0.01 300));
-  transition: font-size 260ms var(--ease-out), color 260ms ease;
+/* Settings > Appearance: the text settings' names, in the colors and at the size picked. */
+.style-name { transition: font-size 260ms var(--ease-out), color 260ms ease; }
+/* Settings > Online: how the connection is doing. --c is its state's color. */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 15px 0 13px;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--c) 9%, transparent);
+  border: 1px solid color-mix(in oklch, var(--c) 22%, transparent);
 }
-.settings-sample .speech { color: var(--speech); transition: color 260ms ease; }
-.settings-sample .act { color: var(--asterisk); transition: color 260ms ease; }
+/* Settings > Local: a banned word, and the one being typed. --c is the page's color. */
+.word-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 7px 0 13px;
+  border-radius: 999px;
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: color-mix(in oklch, var(--c) 55%, var(--foreground));
+  background: color-mix(in oklch, var(--c) 12%, transparent);
+  border: 1px solid color-mix(in oklch, var(--c) 26%, transparent);
+  animation: chat-dialog-in 320ms var(--ease-spring) backwards;
+}
+.word-chip button {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  color: inherit;
+  opacity: 0.6;
+  outline: none;
+  transition: opacity 160ms, background 160ms;
+}
+.word-chip button:is(:hover, :focus-visible) { opacity: 1; background: color-mix(in oklch, var(--c) 28%, transparent); }
+.word-chip button svg { width: 11px; height: 11px; }
+.word-chip.is-new { padding: 0 13px; background: transparent; border-style: dashed; border-color: color-mix(in oklch, var(--c) 45%, transparent); }
+.word-chip.is-new input { background: none; border: 0; outline: none; color: var(--foreground); font: inherit; letter-spacing: inherit; }
+/* Settings > About: the version, which opens its What's New. */
+.version-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-family: var(--font-display);
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  color: var(--muted-foreground);
+  background: oklch(1 0 0 / 4%);
+  border: 1px solid var(--border);
+  outline: none;
+  transition: color 200ms, border-color 200ms, transform 320ms var(--ease-spring);
+}
+.version-pill svg { width: 13px; height: 13px; color: var(--pastel-pink); }
+.version-pill:is(:hover, :focus-visible) { color: var(--foreground); border-color: color-mix(in oklch, var(--pastel-pink) 40%, transparent); transform: scale(1.05); }
+/* The eye in a key's box stands in for the browser's own. */
+input::-ms-reveal { display: none; }
 /* Splits a section into groups (components/settings/parts.tsx Divider). The row above it lets
    the divider's own line stand in for its border. */
 .settings-row:has(+ .settings-divider) { border-bottom-color: transparent; }
 .settings-divider {
   display: flex;
   align-items: center;
-  gap: 14px;
-  margin: 14px 0 2px;
+  gap: 16px;
+  margin: 26px 0 10px;
   font-family: var(--font-display);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--muted-foreground);
+  letter-spacing: 0.04em;
+  color: var(--pastel-pink);
 }
 .settings-divider::before,
 .settings-divider::after {
   content: "";
-  height: 1px;
+  height: 2px;
   flex: 1;
-  background: linear-gradient(90deg, transparent, var(--border-strong) 30%, var(--border-strong) 70%, transparent);
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, color-mix(in oklch, var(--pastel-pink) 38%, transparent));
 }
+.settings-divider::after { transform: scaleX(-1); }
 
 /* First-run welcome (Welcome.tsx). --c is each tile's own pastel. */
 .welcome {
@@ -2643,6 +2699,40 @@ html.reduce-motion *::after {
 .update-bob { animation: update-bob 2.4s ease-in-out infinite; }
 @keyframes update-bob {
   50% { transform: translateY(-6px) rotate(-4deg); }
+}
+
+/* The paw's bubble when a new WUPI comes out (shell/UpdateAlert), and its wave. */
+.update-alert {
+  --bubble: color-mix(in oklch, var(--pastel-pink) 15%, oklch(0.2 0.018 295));
+  --edge: color-mix(in oklch, var(--pastel-pink) 42%, transparent);
+  background: var(--bubble);
+  border: 1px solid var(--edge);
+  box-shadow: 0 8px 26px oklch(0 0 0 / 40%), 0 0 22px color-mix(in oklch, var(--pastel-pink) 16%, transparent);
+  transform-origin: -10px 50%;
+  animation: update-alert-in 520ms var(--ease-spring) both;
+}
+.update-alert::before {
+  content: "";
+  position: absolute;
+  left: -7px;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  margin-top: -7px;
+  rotate: 45deg;
+  border-radius: 0 0 0 4px;
+  background: var(--bubble);
+  border: 1px solid var(--edge);
+  border-top-color: transparent;
+  border-right-color: transparent;
+  clip-path: polygon(0 0, 100% 100%, 0 100%);
+}
+@keyframes update-alert-in { from { opacity: 0; transform: translateX(-10px) scale(0.6); } }
+.paw-wave { animation: paw-wave 1.5s ease-in-out 3; }
+@keyframes paw-wave {
+  15%, 45% { transform: rotate(-14deg); }
+  30%, 60% { transform: rotate(12deg); }
+  75%, 100% { transform: none; }
 }
 
 /* The setup's own screen (onboarding/Setup.tsx): just the sky behind it. */

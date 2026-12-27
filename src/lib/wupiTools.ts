@@ -514,6 +514,7 @@ export class ToolRunner {
           asterisks: p.asterisk,
           text_size: p.textSize,
           updates: p.updateMode,
+          update_alerts: p.updateAlerts,
         };
       }
       case "change_settings": {
@@ -532,6 +533,7 @@ export class ToolRunner {
           asterisks: "asterisk",
           text_size: "textSize",
           updates: "updateMode",
+          update_alerts: "updateAlerts",
         };
         // Suggest Choices belongs to the open story, not to the app.
         const choices = a.suggest_choices;

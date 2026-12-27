@@ -1,0 +1,86 @@
+/**
+ * What's New: a little note after every update (shell/WhatsNew), opened again from the version
+ * number in Settings > About. Every release needs its own entry at the top of this list, and
+ * scripts/release.ts won't release without one.
+ *
+ * How they're written: sweet, girly and simple, the way you'd tell a friend. Short everyday words,
+ * only what the player will notice, and never a dash between words (release.ts checks that too).
+ *
+ * Plain data with nothing imported, so the release script can read it as well.
+ */
+export interface News {
+  version: string;
+  /** One line under the title. */
+  hello: string;
+  items: { title: string; text: string }[];
+}
+
+export const WHATS_NEW: News[] = [
+  {
+    version: "0.5.3",
+    hello: "So many cute little things for you this time!",
+    items: [
+      {
+        title: "Update Alerts",
+        text: "If a new WUPI comes out while you have me open, a little bubble pops up next to the paw to tell you! Want some quiet? Click the bell in About and it goes shh.",
+      },
+      {
+        title: "Sweet Little Notes",
+        text: "Like this one! You'll get one after every update. Click the version number in About to read it again.",
+      },
+      {
+        title: "Local Is Super Easy Now",
+        text: "Just pick Low, High or Custom and you're all set! If the model is already on your PC, it swaps with one click.",
+      },
+      {
+        title: "Your Models Are Safe",
+        text: "They got short and simple names, and you don't have to download anything again. Yay!",
+      },
+      {
+        title: "Pretty Colors",
+        text: "In Appearance, Story Text, Dialogue and Asterisk now wear the color you pick. Text Size grows and shrinks too!",
+      },
+      {
+        title: "Peek at Your Key",
+        text: "Your API key has a tiny eye next to it now, so you can take a look whenever you want.",
+      },
+      {
+        title: "A Cache That Really Clears",
+        text: "Oopsie, that button wasn't doing much before. Now it sweeps everything up!",
+      },
+      {
+        title: "A Cuter Kitty",
+        text: "The cat next to your message box lost that funny line on its face. So precious!",
+      },
+    ],
+  },
+];
+
+const parts = (v: string) => v.split(".").map((n) => Number.parseInt(n, 10) || 0);
+
+/** Below 0 when `a` is the older version, above 0 when it's the newer one. */
+export function compareVersions(a: string, b: string): number {
+  const [x, y] = [parts(a), parts(b)];
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
+  return 0;
+}
+
+/** The entry for exactly this version. */
+export const newsFor = (version: string, all: News[] = WHATS_NEW): News | null => all.find((n) => n.version === version) ?? null;
+
+/**
+ * What to show on version `now` after `seen` was the last one read, newest first: everything in
+ * between. With nothing read yet (updating from before these notes) only the current version's.
+ */
+export function newsSince(seen: string, now: string, all: News[] = WHATS_NEW): News[] {
+  if (!seen) return all.filter((n) => n.version === now);
+  return all.filter((n) => compareVersions(n.version, seen) > 0 && compareVersions(n.version, now) <= 0).sort((a, b) => compareVersions(b.version, a.version));
+}
+
+/** What's wrong with an entry's words, or null: an empty one, or a dash used as punctuation. */
+export function newsProblem(n: News): string | null {
+  const words = [n.hello, ...n.items.flatMap((i) => [i.title, i.text])];
+  if (!n.items.length || words.some((w) => !w.trim())) return "has an empty line";
+  const dash = words.find((w) => /[‒-―]|--|\s-\s/.test(w));
+  return dash ? `has a dash in "${dash}"` : null;
+}

@@ -47,7 +47,7 @@ export function Select<T extends string>({ value, options, onChange, label, colo
         aria-expanded={open}
         aria-label={label}
         onClick={() => setOpen((o) => !o)}
-        className="glass flex h-11 w-full items-center justify-between gap-4 rounded-2xl px-4 font-display text-[14px] font-medium tracking-wide text-foreground/90 outline-none transition-colors hover:text-foreground"
+        className="glass flex h-11 w-full items-center justify-between gap-2.5 rounded-2xl px-4 font-display text-[14px] font-medium tracking-wide text-foreground/90 outline-none transition-colors hover:text-foreground"
       >
         {current?.label}
         <ChevronDown className={cn("size-4 text-muted-foreground transition-transform duration-300", open && "rotate-180")} strokeWidth={2.2} />
@@ -73,7 +73,7 @@ export function Select<T extends string>({ value, options, onChange, label, colo
                 setOpen(false);
               }}
               className={cn(
-                "flex h-10 w-full items-center justify-between gap-3 rounded-2xl px-3 text-left font-display text-[14px] font-medium tracking-wide outline-none transition-colors",
+                "flex h-10 w-full items-center justify-between gap-1.5 rounded-2xl px-3 text-left font-display text-[14px] font-medium tracking-wide outline-none transition-colors",
                 on ? "text-foreground" : "text-muted-foreground hover:bg-white/[0.06] hover:text-foreground focus-visible:bg-white/[0.06]",
               )}
               style={on ? { background: `color-mix(in oklch, ${color} 12%, transparent)` } : undefined}

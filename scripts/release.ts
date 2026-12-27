@@ -7,6 +7,10 @@
  *   bun release --no-release    bump and build, but don't publish (the files stay in the bundle folder)
  *   bun release --notes "Faster stories and a new sky."   (left out, the release has no description)
  *
+ * Before releasing, write the new version's What's New at the top of src/lib/whatsNew.ts: cute,
+ * girly, simple words and no dashes. Every WUPI shows it once after updating, and nothing is
+ * published without it.
+ *
  * It sets the version everywhere, builds the signed 64 bit installer, publishes WupiSetup.exe and
  * latest.json as a GitHub release on ChloeNeko/WUPI, commits and tags the version, and pushes main
  * and the tag, so the source on GitHub always matches the release. Every installed WUPI finds the
@@ -24,6 +28,7 @@
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { newsFor, newsProblem } from "../src/lib/whatsNew";
 
 const REPO = "ChloeNeko/WUPI";
 const ROOT = join(import.meta.dir, "..");
@@ -85,6 +90,10 @@ const notes = notesAt >= 0 && args[notesAt + 1] ? args[notesAt + 1] : "";
 if (!existsSync(KEY)) fail(`The signing key isn't at ${KEY}`);
 for (const f of [KEY, `${KEY}.pub`]) if (!run("git", ["check-ignore", "-q", f], { quiet: true }).ok) fail(`Git doesn't ignore ${f}, so it could end up on GitHub. Put /Keys/ back in .gitignore.`);
 if (publish) {
+  const news = newsFor(version);
+  if (!news) fail(`There's no What's New for ${version}. Write one at the top of src/lib/whatsNew.ts first.`);
+  const wrong = newsProblem(news);
+  if (wrong) fail(`The What's New for ${version} ${wrong}. Fix it in src/lib/whatsNew.ts first.`);
   if (!run("gh", ["--version"], { quiet: true }).ok) fail("The GitHub CLI isn't installed. Run: winget install GitHub.cli (then open a new terminal)");
   if (!run("gh", ["auth", "status"], { quiet: true }).ok) fail("Sign the GitHub CLI in first: gh auth login");
   if (run("gh", ["release", "view", tag, "--repo", REPO], { quiet: true }).ok) fail(`${tag} is already released.`);

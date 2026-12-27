@@ -1,9 +1,9 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ExternalLink, LoaderCircle, Plug, RefreshCw, RotateCcw, Trash2, Unplug } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { BubblyPlus } from "@/components/common/BubblyPlus";
 import { Button } from "@/components/common/Button";
-import { Input } from "@/components/common/Field";
+import { Input, SecretInput } from "@/components/common/Field";
 import { ModelSelect } from "@/components/common/ModelSelect";
 import { Segmented } from "@/components/common/Segmented";
 import { Select } from "@/components/common/Select";
@@ -188,11 +188,11 @@ export function OnlineSection({ color }: { color: string }) {
       </Row>
       {draft && !online && (
         <Row label="Status">
-          <Light color={API_STATE.off.color} label={API_STATE.off.label} />
-          <Button variant="glass" disabled={busy} onClick={connect}>
-            <Plug />
-            Connect
-          </Button>
+          <Connection state="off">
+            <Button variant="glass" size="icon" aria-label="Connect" disabled={busy} onClick={connect}>
+              <Plug />
+            </Button>
+          </Connection>
         </Row>
       )}
       {draft && online && <Profile draft={draft} set={set} status={status} color={color} busy={busy} onDisconnect={disconnect} onDelete={remove} />}
@@ -200,9 +200,21 @@ export function OnlineSection({ color }: { color: string }) {
   );
 }
 
+/** How the connection is doing on a soft pill in its own color, then its buttons, a step apart. */
+function Connection({ state, children }: { state: ApiStatus["state"]; children?: ReactNode }) {
+  const s = API_STATE[state];
+  return (
+    <div className="flex items-center gap-5">
+      <span className="status-pill" style={{ "--c": s.color } as CSSProperties}>
+        <Light color={s.color} label={s.label} pulse={state === "checking"} />
+      </span>
+      {children && <div className="flex items-center gap-2.5">{children}</div>}
+    </div>
+  );
+}
+
 /** The profile in use: its name, provider, address, key and model, and what the model takes. */
 function Profile({ draft, set, status, color, busy, onDisconnect, onDelete }: { draft: ApiConfig; set: (p: Partial<ApiConfig>) => void; status: ApiStatus | null; color: string; busy: boolean; onDisconnect: () => void; onDelete: () => void }) {
-  const s = API_STATE[status?.state ?? "off"];
   const custom = draft.provider === "custom";
   const keyPage = KEY_PAGES[draft.provider];
   // What the connected model takes. Thinking and the sampler only show once that's known, and
@@ -215,19 +227,19 @@ function Profile({ draft, set, status, color, busy, onDisconnect, onDelete }: { 
   return (
     <>
       <Row label="Status">
-        <Light color={s.color} label={s.label} pulse={status?.state === "checking"} />
-        {/* Nothing to connect or disconnect until the key and model are in. */}
-        {apiReady(draft) && (
-          <>
-            <Button variant="glass" size="icon" aria-label="Reconnect" disabled={status?.state === "checking"} onClick={checkApi}>
-              {status?.state === "checking" ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
-            </Button>
-            <Button variant="glass" disabled={busy} onClick={onDisconnect}>
-              <Unplug />
-              Disconnect
-            </Button>
-          </>
-        )}
+        <Connection state={status?.state ?? "off"}>
+          {/* Nothing to connect or disconnect until the key and model are in. */}
+          {apiReady(draft) && (
+            <>
+              <Button variant="glass" size="icon" aria-label="Reconnect" disabled={status?.state === "checking"} onClick={checkApi}>
+                {status?.state === "checking" ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
+              </Button>
+              <Button variant="glass" size="icon" aria-label="Disconnect" disabled={busy} onClick={onDisconnect}>
+                <Unplug />
+              </Button>
+            </>
+          )}
+        </Connection>
       </Row>
       {status?.state === "failed" && status.error && <Note error>{status.error}</Note>}
       <Row label="Profile Name">
@@ -259,7 +271,7 @@ function Profile({ draft, set, status, color, busy, onDisconnect, onDelete }: { 
         />
       </Row>
       <Row label="API Key">
-        <Input className="max-w-md" aria-label="API Key" type="password" value={draft.key} placeholder="Paste Your Key" spellCheck={false} autoComplete="off" onChange={(e) => set({ key: e.target.value })} />
+        <SecretInput className="max-w-md" aria-label="API Key" value={draft.key} placeholder="Paste Your Key" onChange={(e) => set({ key: e.target.value })} />
         {keyPage && (
           <Button variant="glass" size="icon" aria-label="Get a Key" onClick={() => void openUrl(keyPage).catch(() => window.open(keyPage, "_blank"))}>
             <ExternalLink />

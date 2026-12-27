@@ -9,8 +9,8 @@ import { dismissPrompt, installOnClose, installUpdate, useUpdate } from "@/lib/u
  * A new version found at launch, with updates set to Ask Before Update: install it now (WUPI
  * closes and opens again on it), have it installed when WUPI closes, or never ask again (Update
  * Automatically from then on; Settings > About changes it back). Set to Update Automatically, it
- * installs at launch without asking and WUPI opens again on it. Closing the popup leaves the
- * update in the paw menu.
+ * installs at launch without asking and WUPI opens again on it. Opened from the bubble beside the
+ * paw (UpdateAlert) it always asks. Closing the popup leaves the update in the paw menu.
  */
 export function UpdatePrompt() {
   const u = useUpdate();
@@ -18,7 +18,7 @@ export function UpdatePrompt() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const asking = u.asking && u.phase === "available";
-  const ask = prefs.updateMode === "ask";
+  const ask = prefs.updateMode === "ask" || u.chosen;
 
   const later = async (forGood: boolean) => {
     setBusy(true);
@@ -88,9 +88,11 @@ export function UpdatePrompt() {
         <p className="mt-5 min-h-5 max-w-sm text-[12.5px] leading-relaxed text-faint">
           {error ? <span className="text-destructive">{error}</span> : "Install Now restarts WUPI. Otherwise it installs when you shut WUPI down or restart it."}
         </p>
-        <button type="button" className="setup-link mt-2" disabled={busy} onClick={() => void later(true)}>
-          Don't Ask Again
-        </button>
+        {prefs.updateMode === "ask" && (
+          <button type="button" className="setup-link mt-2" disabled={busy} onClick={() => void later(true)}>
+            Don't Ask Again
+          </button>
+        )}
       </div>
     </div>
   );

@@ -6,6 +6,7 @@ import { MenuDivider, MenuItem, PopMenu } from "@/components/common/Menu";
 import { useDismiss } from "@/lib/hooks";
 import { restart, shutdown, sleep } from "@/lib/system";
 import { checkForUpdates, installUpdate, useUpdate, type UpdatePhase } from "@/lib/update";
+import { cn } from "@/lib/utils";
 
 export function PawMenu() {
   const [open, setOpen] = useState(false);
@@ -59,7 +60,8 @@ export function PawMenu() {
           className="paw-glow absolute inset-0 m-auto size-10"
           style={{ maskImage: `url(${paw})`, WebkitMaskImage: `url(${paw})` }}
         />
-        <PawLogo className="relative size-10" />
+        {/* It waves while its bubble is out (UpdateAlert). */}
+        <PawLogo className={cn("relative size-10", update.alert && "paw-wave")} />
         {/* A new version is waiting: a small mint light on the paw. */}
         {update.phase === "available" && (
           <span className="absolute top-1 right-1 size-2.5 animate-pulse rounded-full bg-[var(--pastel-mint)] shadow-[0_0_10px_var(--pastel-mint)]" aria-hidden />

@@ -127,13 +127,13 @@ export async function engineInfo(): Promise<EngineInfo | null> {
   return invoke<EngineInfo>("ai_info");
 }
 
-/** Removes the narrator caches saved for stories. Returns the bytes freed. */
+/** Clears the cache (the stories' saved caches, and lists read from the model). Returns the bytes freed. */
 export async function clearCache(): Promise<number> {
   if (!isTauri()) return 0;
   return invoke<number>("ai_clear_cache");
 }
 
-export function openFolder(which: "saves" | "logs" | "models") {
+export function openFolder(which: "saves" | "logs") {
   if (isTauri()) void invoke("ai_open_folder", { which }).catch(() => {});
 }
 

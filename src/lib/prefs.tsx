@@ -186,6 +186,10 @@ export interface Prefs extends Profile {
    *  (ask, shell/UpdatePrompt), or isn't looked for at all (manual: Settings > About and the paw
    *  menu still check). */
   updateMode: UpdateMode;
+  /** A new version that comes out while WUPI is open says so in a bubble beside the paw (shell/UpdateAlert). */
+  updateAlerts: boolean;
+  /** The last version whose What's New was read (shell/WhatsNew). Empty until the first. */
+  whatsNew: string;
   /** WUPI makes backups on its own, about one a day (src-tauri/src/backup/auto.rs reads this). */
   autoBackup: boolean;
   systems: Systems;
@@ -211,6 +215,8 @@ const DEFAULTS: Prefs = {
   prediction: false,
   dictionary: [],
   updateMode: "ask",
+  updateAlerts: true,
+  whatsNew: "",
   autoBackup: true,
   systems: SYSTEMS_ON,
 };
@@ -292,6 +298,8 @@ function clean(raw: unknown): Prefs {
         asterisk: oneOf(saved.asterisk, ASTERISKS, DEFAULTS.asterisk),
         background: oneOf(background, BACKGROUNDS, DEFAULTS.background),
         updateMode: oneOf(saved.updateMode ?? (askUpdates === false ? "auto" : undefined), UPDATE_MODES, DEFAULTS.updateMode),
+        updateAlerts: saved.updateAlerts !== false,
+        whatsNew: typeof saved.whatsNew === "string" ? saved.whatsNew : "",
         systems: { ...SYSTEMS_OFF, ...saved.systems },
         dictionary: Array.isArray(saved.dictionary) ? saved.dictionary.filter((w): w is string => typeof w === "string") : [],
       };
@@ -305,6 +313,8 @@ function clean(raw: unknown): Prefs {
 interface PrefsCtx {
   prefs: Prefs;
   setPrefs: (patch: Partial<Prefs>) => void;
+  /** Settings were read from disk; until then they're the copy kept in the WebView. */
+  ready: boolean;
 }
 
 const Ctx = createContext<PrefsCtx | null>(null);
@@ -371,7 +381,7 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
 
   const setPrefs = (patch: Partial<Prefs>) => setState((p) => ({ ...p, ...patch }));
 
-  return <Ctx.Provider value={{ prefs, setPrefs }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ prefs, setPrefs, ready: read }}>{children}</Ctx.Provider>;
 }
 
 export function usePrefs() {

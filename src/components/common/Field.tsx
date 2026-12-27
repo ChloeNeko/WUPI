@@ -1,4 +1,5 @@
-import type { InputHTMLAttributes, ReactNode, TextareaHTMLAttributes } from "react";
+import { Eye, EyeOff } from "lucide-react";
+import { useState, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
 
 const FIELD =
@@ -9,6 +10,28 @@ const FIELD =
 
 export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
   return <input className={cn(FIELD, "h-11", className)} {...props} />;
+}
+
+/** Something private (an API key): dots, until the eye at its end is clicked. `className` sizes the whole field. */
+export function SecretInput({ className, ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, "type">) {
+  const [shown, setShown] = useState(false);
+  const Icon = shown ? EyeOff : Eye;
+  return (
+    <div className={cn("relative w-full", className)}>
+      <Input {...props} type={shown ? "text" : "password"} spellCheck={false} autoComplete="off" className="pr-12" />
+      <button
+        type="button"
+        aria-label={shown ? "Hide" : "Show"}
+        aria-pressed={shown}
+        // The box keeps the focus, and the cursor its place.
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => setShown((s) => !s)}
+        className="absolute top-1/2 right-1.5 grid size-8 -translate-y-1/2 place-items-center rounded-xl text-muted-foreground outline-none transition-colors hover:bg-white/[0.06] hover:text-foreground focus-visible:bg-white/[0.06]"
+      >
+        <Icon className="size-[18px]" strokeWidth={1.9} />
+      </button>
+    </div>
+  );
 }
 
 export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {

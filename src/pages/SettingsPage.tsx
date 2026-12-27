@@ -1,4 +1,6 @@
 import {
+  Bell,
+  BellOff,
   Check,
   CircleUser,
   Cloud,
@@ -12,10 +14,11 @@ import {
   Palette,
   RotateCcw,
   SlidersHorizontal,
+  Sparkles,
   Upload,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PawLogo } from "@/components/brand/PawLogo";
 import { Button } from "@/components/common/Button";
 import { Toggle } from "@/components/common/Field";
@@ -34,6 +37,7 @@ import { useLibrary } from "@/lib/library";
 import { autoBackups, backUp, clearCache, openFolder, resetMemory, restoreBackup } from "@/lib/narrator";
 import { NAV_BY_ID } from "@/lib/nav";
 import { ASTERISKS, BACKGROUNDS, DIALOGUES, STORY_TEXTS, TEXT_SCALE, TEXT_SIZES, UPDATE_MODES, usePrefs, type Swatch } from "@/lib/prefs";
+import { hasNews, openWhatsNew } from "@/components/shell/WhatsNew";
 import { checkForUpdates, installUpdate, useUpdate } from "@/lib/update";
 import { cn } from "@/lib/utils";
 
@@ -93,27 +97,19 @@ function Appearance({ color }: { color: string }) {
       </Row>
 
       <Divider>Text Style</Divider>
-      <Row label="Story Text">
+      {/* Each name wears what's picked for it, so the choice shows without opening a story. */}
+      <Row label={<span className="style-name" style={{ color: "var(--story-text)" }}>Story Text</span>}>
         <Swatches value={prefs.storyText} options={STORY_TEXTS} onChange={(storyText) => setPrefs({ storyText })} />
       </Row>
-      <Row label="Dialogue">
+      <Row label={<span className="style-name" style={{ color: "var(--speech)" }}>&ldquo;Dialogue&rdquo;</span>}>
         <Swatches value={prefs.dialogue} options={DIALOGUES} onChange={(dialogue) => setPrefs({ dialogue })} />
       </Row>
-      <Row label="Asterisks">
+      <Row label={<span className="style-name" style={{ color: "var(--asterisk)" }}>*Asterisk*</span>}>
         <Swatches value={prefs.asterisk} options={ASTERISKS} onChange={(asterisk) => setPrefs({ asterisk })} />
       </Row>
-      <Row label="Text Size">
+      <Row label={<span className="style-name" style={{ fontSize: `${TEXT_SCALE[prefs.textSize]}em` }}>Text Size</span>}>
         <Segmented value={prefs.textSize} onChange={(textSize) => setPrefs({ textSize })} options={TEXT_SIZES.map((t) => ({ ...t, color }))} />
       </Row>
-      {/* The story's text in the colors and at the size picked, so the choice can be seen without opening a story. */}
-      <div className="settings-sample py-5" style={{ "--chat-scale": TEXT_SCALE[prefs.textSize] } as CSSProperties}>
-        <p>
-          Rain drums on the tavern roof while the fire crackles low, and the smell of spiced cider drifts between the crowded tables. Across the room, the old ranger
-          sets down her mug and studies you for a long moment. <span className="act">*She slides a worn silver coin across the table.*</span>{" "}
-          <span className="speech">&ldquo;Took you long enough. The north road is closed, and the only way through is the forest nobody comes back from.&rdquo;</span>{" "}
-          She leans closer, voice dropping. <span className="speech">&ldquo;So, are you still in?&rdquo;</span>
-        </p>
-      </div>
     </>
   );
 }
@@ -143,6 +139,10 @@ function Storage({ info, reload }: Loaded) {
   const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
   const [working, setWorking] = useState<"memory" | "backup" | "restore" | null>(null);
   const [warning, setWarning] = useState(false);
+  /** The cache was just cleared: its button says so for a moment. */
+  const [cleared, setCleared] = useState(false);
+  const clearedTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(clearedTimer.current), []);
   const { prefs, setPrefs } = usePrefs();
   const [auto, setAuto] = useState<Awaited<ReturnType<typeof autoBackups>>>(null);
   useEffect(() => {
@@ -167,7 +167,15 @@ function Storage({ info, reload }: Loaded) {
   };
 
   const clear = async () => {
-    await clearCache().catch(() => 0);
+    setNote(null);
+    try {
+      await clearCache();
+      setCleared(true);
+      window.clearTimeout(clearedTimer.current);
+      clearedTimer.current = window.setTimeout(() => setCleared(false), 2000);
+    } catch (e) {
+      setNote({ text: reason(e), error: true });
+    }
     reload();
   };
 
@@ -222,19 +230,25 @@ function Storage({ info, reload }: Loaded) {
 
   return (
     <>
-      {info && (
-        <Row label="Story Cache">
-          <Value>{size(info.cacheBytes)}</Value>
-          <ConfirmButton label="Clear Story Cache" confirmLabel="Confirm Clear" disabled={info.cacheBytes === 0} onConfirm={() => void clear()}>
-            <Eraser />
-          </ConfirmButton>
-        </Row>
-      )}
       <Row label="Logs">
         <Button variant="glass" size="icon" aria-label="Open Logs Folder" onClick={() => openFolder("logs")}>
           <FolderOpen />
         </Button>
       </Row>
+      {info && (
+        <Row label="Cache">
+          <Value>{info.cacheBytes > 0 ? size(info.cacheBytes) : "Empty"}</Value>
+          {cleared ? (
+            <Button variant="glass" size="icon" aria-label="Cache Cleared" className="text-[var(--pastel-mint)] disabled:opacity-100" disabled>
+              <Check />
+            </Button>
+          ) : (
+            <ConfirmButton label="Clear Cache" confirmLabel="Click Again to Clear" disabled={info.cacheBytes === 0} onConfirm={() => void clear()}>
+              <Eraser />
+            </ConfirmButton>
+          )}
+        </Row>
+      )}
       <Row label="Memory">
         {working === "memory" ? (
           <LoaderCircle className="size-[18px] animate-spin text-muted-foreground" aria-hidden />
@@ -259,10 +273,6 @@ function Storage({ info, reload }: Loaded) {
       )}
 
       <Divider>Backups</Divider>
-      <Row label="Automatic Backups">
-        {auto?.last && <Value>{`${new Date(auto.last).toLocaleDateString()} · ${size(auto.bytes)}`}</Value>}
-        <Toggle label="Automatic Backups" checked={prefs.autoBackup} onChange={(autoBackup) => setPrefs({ autoBackup })} />
-      </Row>
       <Row label="Create Backup">
         <Button variant="glass" size="icon" aria-label="Create Backup" disabled={!!working} onClick={() => void createBackup()}>
           {working === "backup" ? <LoaderCircle className="animate-spin" /> : <Download />}
@@ -274,6 +284,10 @@ function Storage({ info, reload }: Loaded) {
         </Button>
       </Row>
       {note && <Note error={note.error}>{note.text}</Note>}
+      <Row label="Automatic Backups">
+        {auto?.last && <Value>{`${new Date(auto.last).toLocaleDateString()} · ${size(auto.bytes)}`}</Value>}
+        <Toggle label="Automatic Backups" checked={prefs.autoBackup} onChange={(autoBackup) => setPrefs({ autoBackup })} />
+      </Row>
     </>
   );
 }
@@ -300,13 +314,33 @@ function About({ color }: { color: string }) {
       <PawLogo className="size-16" />
       <p className="font-display text-3xl font-semibold tracking-wide">WUPI</p>
       <p className="font-display text-sm font-medium tracking-wide text-muted-foreground">World User Performance Interface</p>
-      <p className="font-display text-xs tracking-[0.2em] text-faint">{__APP_VERSION__}</p>
-      {/* Checking or installing, and what happens when a new version turns up at launch. */}
+      {/* The version, which opens its What's New again. */}
+      {hasNews() ? (
+        <button type="button" aria-label={`What's New in Version ${__APP_VERSION__}`} className="version-pill" onClick={openWhatsNew}>
+          <Sparkles aria-hidden />
+          {__APP_VERSION__}
+        </button>
+      ) : (
+        <p className="font-display text-xs tracking-[0.2em] text-faint">{__APP_VERSION__}</p>
+      )}
+      {/* Checking or installing, what happens when a new version turns up at launch, and whether
+          one that comes out while WUPI is open says so. */}
       <div className="mt-4 flex items-center gap-3">
         <Button variant="glass" size="icon-lg" aria-label={label} onClick={() => void check()}>
           <Icon className={update === "checking" ? "animate-spin" : undefined} />
         </Button>
-        <Select className="w-56" label="Updates" value={prefs.updateMode} options={UPDATE_MODES} color={color} onChange={(updateMode) => setPrefs({ updateMode })} />
+        <Select className="w-[12.9rem] whitespace-nowrap" label="Updates" value={prefs.updateMode} options={UPDATE_MODES} color={color} onChange={(updateMode) => setPrefs({ updateMode })} />
+        <Button
+          variant="glass"
+          size="icon-lg"
+          role="switch"
+          aria-checked={prefs.updateAlerts}
+          aria-label="Update Alerts"
+          className={prefs.updateAlerts ? "text-[var(--pastel-butter)] hover:text-[var(--pastel-butter)]" : "text-faint"}
+          onClick={() => setPrefs({ updateAlerts: !prefs.updateAlerts })}
+        >
+          {prefs.updateAlerts ? <Bell /> : <BellOff />}
+        </Button>
       </div>
       {/* Only the answer is spelled out; the button itself is an icon like every other. */}
       <p className="h-5 font-display text-[13px] font-medium tracking-wide text-muted-foreground">
