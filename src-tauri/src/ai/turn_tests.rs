@@ -545,6 +545,177 @@ async fn the_opening_place_is_built_while_the_introduction_is_read() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+const DETAILS: &str = "<details/>";
+
+/// `model`, with ways out of the square and words for them when it's asked.
+fn model_with_ways(prompt: &str) -> Option<String> {
+    let last = prompt.rsplit("<|turn>user").next().unwrap_or(prompt);
+    if last.contains(DETAILS) {
+        return Some(json!({ "area": "A harbor town that lives off herring.", "exits": { "Harbor Office": "Where every cargo is written down.", "Net Loft": "It smells of tar." } }).to_string());
+    }
+    if last.contains(START) {
+        return Some(
+            json!({ "area": { "name": "Westport", "kind": "settlement" }, "place": { "name": "East Square", "kind": "square", "summary": "A wet square." },
+                "exits": [{ "name": "Harbor Office", "kind": "building", "way": "door" }, { "name": "Net Loft", "kind": "building", "way": "stairs" }] })
+            .to_string(),
+        );
+    }
+    model(prompt)
+}
+
+fn summaries(ai: &Ai, chat: &str) -> Vec<(String, String)> {
+    let world = ai.world(chat).unwrap();
+    let w = lock(&world);
+    let mut q = w.db.prepare("SELECT name, summary FROM locations ORDER BY name").unwrap();
+    q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+}
+
+/// How often the opening's place, and then its details, were asked for.
+fn openings(fake: &Fake) -> (usize, usize) {
+    let of = |mark: &str| fake.slot(SLOT_BUILDER).iter().filter(|p| p.contains(mark)).count();
+    (of(START), of(DETAILS))
+}
+
+/// The first reply doesn't wait for what it never reads; it's all there before the next turn, and
+/// taking that reply back or writing it again leaves it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_reply_comes_before_the_openings_details() {
+    let fake = Fake::new(model_with_ways);
+    let (ai, dir) = start("details", &fake);
+    let mut s = opened("later", "Fog.");
+    s.history.push(message("p1", "player", "I start on the steps of East Square, with rain on my collar."));
+    let note = ai.resolve_turn(&s).await.unwrap().unwrap().note;
+    assert!(note.contains("Harbor Office") && note.contains("A wet square."), "{note}");
+    assert_eq!(openings(&fake), (1, 0), "only what the reply needs");
+    assert!(summaries(&ai, "later").iter().all(|(n, said)| said.is_empty() || n == "East Square"));
+
+    s.history.push(message("n1", "narrator", "The rain keeps on."));
+    prewarm_story(ai.clone(), s.clone()).await.unwrap();
+    let whole = summaries(&ai, "later");
+    let said = |n: &str| whole.iter().find(|(name, _)| name == n).unwrap().1.clone();
+    assert_eq!((said("Westport"), said("Net Loft")), ("A harbor town that lives off herring.".into(), "It smells of tar.".into()));
+    assert_eq!(openings(&fake), (1, 1));
+    s.history[2] = message("n1", "narrator", "The rain lets up at last.");
+    prewarm_story(ai.clone(), s.clone()).await.unwrap();
+    s.history.pop();
+    prewarm_story(ai.clone(), s.clone()).await.unwrap();
+    assert_eq!((summaries(&ai, "later"), openings(&fake)), (whole, (1, 1)), "nothing is lost or asked for twice");
+
+    // Another first turn is another opening: everything starts over.
+    s.history[1] = message("p1", "player", "I start on the steps of East Square, in blazing sun.");
+    ai.resolve_turn(&s).await.unwrap().unwrap();
+    assert_eq!(openings(&fake), (2, 1));
+    drop(ai);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A story with no introduction keeps its world when its first turn is edited. What the turn
+/// brought in goes with it, and is asked for again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn details_taken_back_with_their_turn_are_asked_for_again() {
+    let fake = Fake::new(model_with_ways);
+    let (ai, dir) = start("details-back", &fake);
+    let mut s = story(json!([{ "id": "p1", "role": "player", "text": "I stand on the steps of East Square, waiting for the boat." }]));
+    ai.resolve_turn(&s).await.unwrap().unwrap();
+    ai.finish_opening(&s, queue::TURN, "p1").await.unwrap();
+    let whole = summaries(&ai, "turns");
+    assert!(whole.iter().all(|(_, said)| !said.is_empty()), "{whole:?}");
+    ai.finish_opening(&s, queue::TURN, "p1").await.unwrap();
+    assert_eq!(openings(&fake).1, 1, "nothing is missing now");
+    lock(&ai.world("turns").unwrap()).undo(&["p1".into()]).unwrap();
+    assert!(summaries(&ai, "turns").iter().any(|(_, said)| said.is_empty()));
+    s.history[0].text = "I stand on the steps of East Square, and the boat is late.".into();
+    ai.finish_opening(&s, queue::TURN, "p1").await.unwrap();
+    assert_eq!(summaries(&ai, "turns"), whole);
+    drop(ai);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A first turn that heads through one of the ways on needs to know what's there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_turn_that_leaves_waits_for_the_details() {
+    let fake = Fake::new(|p| {
+        // The interpreter: through the door, by the id its scene gives it.
+        let state = p.rsplit("<|turn>user").next().and_then(|l| l.split_once("<state>\n")).and_then(|(_, l)| l.split_once("\n</state>"));
+        if let Some(state) = state.and_then(|(s, _)| serde_json::from_str::<Value>(s).ok()) {
+            let id = state["exits"].as_array().unwrap().iter().find(|e| e[1] == "Harbor Office").map(|e| e[0].clone());
+            return Some(json!({ "goes": "leaves", "actions": [{ "kind": "move", "target": id }], "travel": null }).to_string());
+        }
+        model_with_ways(p)
+    });
+    let (ai, dir) = start("details-move", &fake);
+    let mut s = opened("moves", "Fog.");
+    s.history.push(message("p1", "player", "I start in East Square and walk into the Harbor Office."));
+    ai.resolve_turn(&s).await.unwrap().unwrap();
+    let (_, asked) = openings(&fake);
+    let place = stands_at(&ai, "moves");
+    assert!((asked, place.as_str()) == (1, "Harbor Office"), "{asked} {place}");
+    let built = fake.wrote("<build/>");
+    assert!(built.iter().any(|p| p.contains("Where every cargo is written down.") && p.contains("lives off herring")), "{built:?}");
+    drop(ai);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The place a first turn sets is built while it's typed, and used only for those very words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scene_the_player_types_is_built_before_they_send_it() {
+    let fake = Fake::new(model_with_ways);
+    let (ai, dir) = start("draft", &fake);
+    let typed = |chat: &str, intro: &str, text: &str| {
+        let mut s = opened(chat, intro);
+        s.history.push(message("draft", "player", text));
+        s
+    };
+    let built = |chat: &str| {
+        let ahead = lock(&ai.drafts).get(chat).cloned().unwrap();
+        async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while lock(&ahead.whole).is_none() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap()
+        }
+    };
+    const SCENE: &str = "I start on the steps of East Square, with rain on my collar.";
+    let mut s = typed("same", "Fog.", SCENE);
+    for _ in 0..2 {
+        ai.clone().start_ahead(&s);
+    }
+    built("same").await;
+    assert_eq!(openings(&fake), (1, 1), "once, details and all");
+    assert!(lock(&ai.world("same").unwrap()).player().unwrap().is_none(), "nothing is written to the world yet");
+    s.history[1] = message("p1", "player", SCENE);
+    ai.resolve_turn(&s).await.unwrap().unwrap();
+    assert_eq!((openings(&fake), stands_at(&ai, "same").as_str()), ((1, 1), "East Square"));
+    assert!(summaries(&ai, "same").iter().all(|(_, said)| !said.is_empty()));
+    // Too late to be of any use.
+    ai.clone().start_ahead(&typed("same", "Fog.", "I start somewhere else entirely, on a hill."));
+    assert_eq!(openings(&fake), (1, 1));
+
+    // Other words were sent: what was built from the first ones is never used.
+    let mut s = typed("changed", "Fog.", SCENE);
+    ai.clone().start_ahead(&s);
+    built("changed").await;
+    s.history[1] = message("p1", "player", "I start on the steps of East Square at noon.");
+    ai.resolve_turn(&s).await.unwrap().unwrap();
+    assert_eq!(openings(&fake), (3, 2));
+    assert!(fake.slot(SLOT_BUILDER).last().unwrap().contains("at noon"));
+
+    // Nothing to build from: a few letters, words to the storyteller, spoken words alone, or a
+    // turn that acts where the introduction already put them.
+    for (intro, text) in [("Fog.", "I st"), ("Fog.", "OOC: how long can my opening be?"), ("Fog.", "\"Is anyone there at all?\""), (SQUARE, "I walk over to the boy on the steps.")] {
+        assert!(!compose::draft_sets_start(&typed("none", intro, text)), "{text}");
+    }
+    assert!(compose::draft_sets_start(&typed("none", SQUARE, "I am in my kitchen in Atlanta.")));
+    let mut late = typed("none", "Fog.", SCENE);
+    late.history.insert(1, message("p0", "player", "I look up."));
+    assert!(!compose::draft_sets_start(&late), "the story is under way");
+    drop(ai);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A Character's story brought into a World or Scenario: a new save that goes on from where the
 /// first one stands, with the setting around it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -794,6 +965,12 @@ fn a_first_turn_that_sets_the_scene_is_read_for_bonds_and_the_hour() {
     // Acting in the introduction's scene sets nothing, so the reading made ahead of it still holds.
     let (reply, prompt) = after("I walk to the cafe.");
     assert!(reply.is_none() && !prompt.contains("<reply>\n"));
+
+    // An introduction that leaves the scene to the player: whatever they answer sets it.
+    let mut s = opened("o", "Write your own opening here.");
+    s.history.push(message("p", "player", "I dry the plates while my wife hums at the sink."));
+    assert!(compose::scene_reply(&s).is_some_and(|r| r.contains("my wife")));
+    assert!(compose::bonds_prompt(&s, &[]).contains("<reply>\nI dry the plates while my wife"));
 }
 
 #[test]

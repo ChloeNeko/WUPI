@@ -69,6 +69,7 @@ import {
   RESTART,
   newLife,
   opening,
+  draftAhead,
   prewarm,
   readNudge,
   recap,
@@ -111,6 +112,12 @@ type Pending = { id: string; fresh: boolean } | null;
 const POP_HALF = 176;
 /** How long an introduction must stay on screen before the world is set up again for it. */
 const INTRO_SETTLE_MS = 2000;
+/** The same for the first turn being typed: how long its words have to stay as they are before the
+    place they set is built ahead of Send. Longer each time they change after all, and hardly any
+    for a text pasted in whole. */
+const DRAFT_SETTLE_MS = 1500;
+const DRAFT_SETTLE_MAX_MS = 8000;
+const PASTED_SETTLE_MS = 200;
 
 /* A typo or a rephrase, not a different deed: a few characters changed, at most about a twelfth
    of the message. Those keep what happened without asking. */
@@ -1053,6 +1060,36 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
      story goes on from that introduction like any card's. */
   const designing = quick && messages.every((m) => m.premise);
   const premiseText = messageText(messages.find((m) => m.premise) ?? { id: "", role: "player", versions: [""], current: 0 });
+  /* The first turn often sets the scene itself, and building its place was most of the wait for the
+     first reply. So it's built while the player types and reads their words over (ai_draft_ahead);
+     the turn uses it only if they send those very words. */
+  const unplayed = !busy && !designing && !ended && !legacy && systems.world && messages.every((m) => m.role !== "player" || m.premise);
+  useEffect(() => {
+    if (!unplayed) return;
+    let timer = 0;
+    let asked = 0;
+    let length = draft.get().length;
+    const settle = () => {
+      window.clearTimeout(timer);
+      const text = smartQuotes(draft.get().trim());
+      const pasted = draft.get().length - length > 40;
+      length = draft.get().length;
+      if (!text) return;
+      const wait = pasted ? PASTED_SETTLE_MS : Math.min(DRAFT_SETTLE_MS * 1.4 ** asked, DRAFT_SETTLE_MAX_MS);
+      timer = window.setTimeout(() => {
+        if (mimicRef.current !== null) return;
+        asked += 1;
+        draftAhead(ctxFor([...messages, { id: "draft", role: "player", versions: [text], current: 0 }]));
+      }, wait);
+    };
+    const stop = draft.subscribe(settle);
+    settle();
+    return () => {
+      stop();
+      window.clearTimeout(timer);
+    };
+  }, [unplayed, messages, draft, ctxFor]);
+
   // The world is set up for the introduction once the new card has reached ctxFor.
   const designed = useRef(false);
   const cardDescription = card.description;

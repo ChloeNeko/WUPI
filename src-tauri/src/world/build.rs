@@ -653,6 +653,62 @@ impl StartIn {
     }
 }
 
+impl StartIn {
+    /// The opening as its first request answers it, for the second to carry on from when the
+    /// answer itself no longer matches (a name put right, the player's own entry dropped).
+    pub(crate) fn outline(&self) -> String {
+        let (a, p) = (&self.area, &self.place);
+        json!({
+            "area": { "name": a.name, "kind": a.kind, "wealth": a.wealth, "size": a.size, "danger": a.danger },
+            "place": { "name": p.name, "kind": p.kind, "light": p.light, "summary": p.summary },
+            "exits": self.exits.iter().map(|e| json!({ "name": e.name, "kind": e.kind, "way": e.way, "hidden": e.hidden })).collect::<Vec<_>>(),
+            "people": self.people,
+            "items": self.items.iter().map(|i| json!({ "name": i.name, "category": i.category, "value": i.value, "holder": i.holder, "for_sale": i.for_sale, "hidden": i.hidden })).collect::<Vec<_>>(),
+            "features": self.features.iter().map(|f| json!({ "name": f.name, "kind": f.kind, "hidden": f.hidden, "danger": f.danger })).collect::<Vec<_>>()
+        })
+        .to_string()
+    }
+
+    /// The ways on, by name, for `details_schema`.
+    pub(crate) fn exit_names(&self) -> Vec<String> {
+        self.exits.iter().map(|e| clean(&e.name, 60)).filter(|n| !n.is_empty()).collect()
+    }
+
+    /// Puts the second request's answer where it belongs.
+    pub(crate) fn fill(&mut self, d: &DetailsIn) {
+        self.area.summary = d.area.clone();
+        for e in &mut self.exits {
+            e.summary = d.exit(&e.name).unwrap_or_default().to_string();
+        }
+    }
+}
+
+/// What an opening leaves out until its first reply is written, because nothing in that reply
+/// reads it: what the wider place is like, and each place a way on leads to. Only the places
+/// built next are made from it (place_brief).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct DetailsIn {
+    #[serde(default)]
+    pub area: String,
+    /// By the exit's name.
+    #[serde(default)]
+    pub exits: std::collections::HashMap<String, String>,
+}
+
+impl DetailsIn {
+    fn exit(&self, name: &str) -> Option<&str> {
+        let key = simplify(name);
+        self.exits.get(name).or_else(|| self.exits.iter().find(|(n, _)| simplify(n) == key).map(|(_, s)| s)).map(String::as_str)
+    }
+}
+
+/// The places around an opening that still have no words of their own (World::blanks).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, serde::Serialize)]
+pub struct Blanks {
+    pub area: Option<i64>,
+    pub exits: Vec<(i64, String)>,
+}
+
 /// A place filled in ahead of the player, from the Cartographer.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct BuildIn {
@@ -846,6 +902,11 @@ fn exit_schema() -> Value {
     obj(json!({ "name": name(), "kind": { "enum": PLACE_KINDS }, "way": { "enum": WAYS }, "summary": text(200), "hidden": int(0, 10) }))
 }
 
+/// A way on in the opening: what's there comes with the opening's details.
+fn start_exit_schema() -> Value {
+    obj(json!({ "name": name(), "kind": { "enum": PLACE_KINDS }, "way": { "enum": WAYS }, "hidden": int(0, 10) }))
+}
+
 fn cast_schema(max_tier: i64) -> Value {
     obj(json!({
         "name": name(),
@@ -862,12 +923,14 @@ fn cast_schema(max_tier: i64) -> Value {
     }))
 }
 
+/// An item is its name and what the engine needs to know of it. It was once asked for a sentence
+/// about itself too, and so was every feature: nothing ever read them, and they were half of what
+/// a place's furnishings took to write.
 fn item_schema(people: usize) -> Value {
     // Counted from 1: the model counts people the way people do (it was off by one from 0).
     let holder = if people == 0 { json!({ "type": "null" }) } else { json!({ "anyOf": [{ "type": "null" }, int(1, people as i64)] }) };
     obj(json!({
         "name": name(),
-        "what": text(200),
         "category": { "enum": CATEGORIES },
         "value": { "enum": VALUES },
         "holder": holder,
@@ -877,18 +940,37 @@ fn item_schema(people: usize) -> Value {
 }
 
 fn feature_schema() -> Value {
-    obj(json!({ "name": name(), "what": text(200), "kind": { "enum": FEATURE_KINDS }, "hidden": int(0, 10), "danger": int(0, 10) }))
+    obj(json!({ "name": name(), "kind": { "enum": FEATURE_KINDS }, "hidden": int(0, 10), "danger": int(0, 10) }))
 }
 
+/// The opening's first request: everything its first reply can show or act on. What's left is
+/// `details_schema`.
 pub fn start_schema() -> Value {
     obj(json!({
-        "area": obj(json!({ "name": name(), "kind": { "enum": AREA_KINDS }, "wealth": { "enum": WEALTH }, "size": { "enum": SIZES }, "danger": int(0, 10), "summary": text(400) })),
+        "area": obj(json!({ "name": name(), "kind": { "enum": AREA_KINDS }, "wealth": { "enum": WEALTH }, "size": { "enum": SIZES }, "danger": int(0, 10) })),
         "place": obj(json!({ "name": name(), "kind": { "enum": PLACE_KINDS }, "light": { "enum": ["bright", "dim", "dark"] }, "summary": text(400) })),
-        "exits": arr(exit_schema(), 1, 5),
+        "exits": arr(start_exit_schema(), 1, 5),
         "people": arr(cast_schema(10), 0, 8),
         "items": arr(item_schema(8), 0, 10),
         "features": arr(feature_schema(), 0, 6)
     }))
+}
+
+/// The opening's second request, with a line for each of these exits under its own name.
+pub fn details_schema(exits: &[String]) -> Value {
+    let mut props = serde_json::Map::new();
+    props.insert("area".into(), text(400));
+    let ways: serde_json::Map<String, Value> = exits.iter().map(|n| (n.clone(), text(200))).collect();
+    // An object with nothing in it would let the model write anything there.
+    if !ways.is_empty() {
+        props.insert("exits".into(), obj(Value::Object(ways)));
+    }
+    obj(Value::Object(props))
+}
+
+/// Token room for `details_schema`'s answer at its longest.
+pub fn details_tokens(exits: usize) -> u32 {
+    140 + 80 * exits as u32
 }
 
 #[cfg(test)]
@@ -944,7 +1026,7 @@ impl Budget {
         80 + 260 * (self.people_max + self.hostiles) as u32
     }
     pub fn things_tokens(&self) -> u32 {
-        60 + 100 * self.items_max as u32 + 90 * self.features_max as u32
+        60 + 60 * self.items_max as u32 + 50 * self.features_max as u32
     }
 }
 
@@ -1600,6 +1682,40 @@ impl World {
         Ok(place)
     }
 
+    /// What `apply_start` left without words: the area around this place and the places its ways
+    /// on lead to, those the world only knows by name.
+    pub fn blanks(&self, place: i64) -> Result<Blanks> {
+        let area = self
+            .db
+            .query_row("SELECT a.id FROM locations p JOIN locations a ON a.id = p.parent_id WHERE p.id = ?1 AND a.summary = ''", params![place], |r| r.get(0))
+            .optional()
+            .map_err(err)?;
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT DISTINCT l.id, l.name FROM routes r JOIN locations l ON l.id = CASE WHEN r.a = ?1 THEN r.b ELSE r.a END
+                 WHERE (r.a = ?1 OR r.b = ?1) AND l.built = 0 AND l.summary = '' ORDER BY l.id",
+            )
+            .map_err(err)?;
+        let rows = stmt.query_map(params![place], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+        Ok(Blanks { area, exits: rows.collect::<std::result::Result<_, _>>().map_err(err)? })
+    }
+
+    /// Fills those in, except any that got words of their own meanwhile. Call with the turn set.
+    pub fn describe(&self, b: &Blanks, d: &DetailsIn) -> Result<()> {
+        let tx = self.tx()?;
+        let put = |id: i64, name: Option<&str>, said: &str| {
+            self.db.execute("UPDATE locations SET summary = ?2 WHERE id = ?1 AND summary = '' AND name = COALESCE(?3, name)", params![id, said, name]).map_err(err)
+        };
+        if let Some(id) = b.area {
+            put(id, None, &clean(&d.area, 400))?;
+        }
+        for (id, name) in &b.exits {
+            put(*id, Some(name), &clean(d.exit(name).unwrap_or_default(), 200))?;
+        }
+        tx.commit().map_err(err)
+    }
+
     /// A place filled in ahead of the player. Returns false (and changes nothing) if it was
     /// already built, so two builds of the same place can't both land.
     pub fn apply_build(&self, referee: &mut Referee, loc: i64, b: &BuildIn, budget: &Budget) -> Result<bool> {
@@ -2130,6 +2246,47 @@ mod tests {
             "features": [ { "name": "smoky hearth", "what": "a fire that smokes", "kind": "object", "hidden": 0, "danger": 0 } ]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn an_opening_is_asked_for_in_two_parts() {
+        let s = start_schema();
+        assert!(s["properties"]["area"]["properties"].get("summary").is_none() && s["properties"]["place"]["properties"].get("summary").is_some());
+        for part in ["exits", "items", "features"] {
+            let props = &s["properties"][part]["items"]["properties"];
+            assert!(props.get("name").is_some() && props.get("summary").is_none() && props.get("what").is_none(), "{part}");
+        }
+        assert!(s["properties"]["people"]["items"]["properties"].get("goals").is_some(), "the first reply can show them");
+        let mut st = start();
+        let second = details_schema(&st.exit_names());
+        assert_eq!(second["properties"]["exits"]["required"], json!(["Harbor Street", "Cellar"]));
+        assert!(details_schema(&[])["properties"].get("exits").is_none(), "nothing there is left open");
+        // The answer goes on from an outline that reads back as the same opening.
+        let again: StartIn = serde_json::from_str(&st.outline()).unwrap();
+        assert_eq!((again.people.len(), again.items[1].holder, again.exits[1].hidden), (2, Some(1), 6));
+        assert!(again.area.summary.is_empty() && again.place.summary == st.place.summary);
+        let d: DetailsIn = serde_json::from_value(json!({ "area": "Rain and herring.", "exits": { "the cellar": "Dry, for once." } })).unwrap();
+        st.fill(&d);
+        assert_eq!((st.area.summary.as_str(), st.exits[0].summary.as_str(), st.exits[1].summary.as_str()), ("Rain and herring.", "", "Dry, for once."));
+    }
+
+    #[test]
+    fn details_fill_only_what_is_still_blank() {
+        let w = World::in_memory().unwrap();
+        let p = w.add_entity("player", "Wren", None, 2).unwrap();
+        let whole = w.apply_start(&mut Referee::seeded(3), p, &start()).unwrap();
+        assert_eq!(w.blanks(whole).unwrap(), Blanks::default());
+        let w = World::in_memory().unwrap();
+        let p = w.add_entity("player", "Wren", None, 2).unwrap();
+        let bare: StartIn = serde_json::from_str(&start().outline()).unwrap();
+        let place = w.apply_start(&mut Referee::seeded(3), p, &bare).unwrap();
+        let b = w.blanks(place).unwrap();
+        assert!(b.area.is_some());
+        assert_eq!(b.exits.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["Harbor Street", "Cellar"]);
+        w.db.execute("UPDATE locations SET summary = 'Built since.' WHERE id = ?1", params![b.exits[0].0]).unwrap();
+        w.describe(&b, &serde_json::from_value(json!({ "area": "Rain and herring.", "exits": { "Harbor Street": "Late.", "Cellar": "Dry, for once." } })).unwrap()).unwrap();
+        let said = |id: i64| w.db.query_row("SELECT summary FROM locations WHERE id = ?1", params![id], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!((said(b.area.unwrap()), said(b.exits[0].0), said(b.exits[1].0)), ("Rain and herring.".into(), "Built since.".into(), "Dry, for once.".into()));
     }
 
     #[test]

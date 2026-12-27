@@ -308,6 +308,8 @@ pub struct Ai {
     /// The place each story opens in, being built or built while its introduction is read
     /// (start_ahead), by chat.
     starts: StdMutex<HashMap<String, Arc<StartAhead>>>,
+    /// The same, from the first turn the player is typing.
+    drafts: StdMutex<HashMap<String, Arc<StartAhead>>>,
     /// Stories the Archivist is reading now, and the newest reading asked for meanwhile
     /// (keep_threads).
     reading: StdMutex<HashMap<String, Option<(Arc<StoryIn>, u64)>>>,
@@ -436,8 +438,9 @@ enum Open {
     NewLife,
 }
 
-/// A story's opening place, built from its introduction before the player answers. It's only used
-/// when the answer leaves the introduction's place as it is (compose::answer_keeps_start).
+/// A story's opening place, built before the player answers: from its introduction, only used
+/// when the answer leaves the introduction's place as it is (compose::answer_keeps_start), or
+/// from the first turn they're still typing, only used when that's what they send.
 struct StartAhead {
     /// The exact request it answers.
     prompt: String,
@@ -445,7 +448,30 @@ struct StartAhead {
     claim: tokio::sync::watch::Sender<Claim>,
     /// None while it's on its way, then the answer read and as written, or nothing.
     done: tokio::sync::watch::Receiver<Option<Option<(build::StartIn, String)>>>,
+    /// The same place with its details too, when there was time for them.
+    whole: StdMutex<Option<build::StartIn>>,
 }
+
+/// The place a story opens in, as the Cartographer has it so far.
+struct Opening {
+    start: build::StartIn,
+    /// The request it answers, and the answer its details carry on from.
+    ask: String,
+    answer: String,
+    /// Its details are in it already.
+    whole: bool,
+}
+
+/// An opening's details still to come (Ai::finish_opening), in the world's meta under BLANKS.
+#[derive(Serialize, serde::Deserialize)]
+struct Unfinished {
+    /// The opening's request without its unchanging start, and its answer.
+    ask: String,
+    answer: String,
+    blanks: build::Blanks,
+}
+
+const BLANKS: &str = "opening_blanks";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Claim {
@@ -458,6 +484,12 @@ enum Claim {
 /// How long the opening place keeps being written once the player does something, before the turn
 /// says whether it wants it. The turn gets there in milliseconds.
 const CLAIM_WAIT: Duration = Duration::from_millis(1500);
+
+/// Whether two versions of an opening have the same people under the same names, so an answer
+/// written for one still reads true for the other.
+fn same_people(a: &build::StartIn, b: &build::StartIn) -> bool {
+    a.people.iter().map(|p| &p.name).eq(b.people.iter().map(|p| &p.name))
+}
 
 /// Runs a job up to three times, with a short pause between tries. Returns the last error if
 /// every try fails.
@@ -555,6 +587,7 @@ impl Ai {
             building: StdMutex::new(HashMap::new()),
             sheets: StdMutex::new(HashMap::new()),
             starts: Default::default(),
+            drafts: Default::default(),
             used: StdMutex::new(HashMap::new()),
             reading: StdMutex::new(HashMap::new()),
             doc_vecs: StdMutex::new(HashMap::new()),
@@ -1701,29 +1734,38 @@ impl Ai {
         }
     }
 
-    /// Builds the place the story opens in from its introduction, in the background, when the
-    /// introduction says where that is. Nothing is written to the world: the first turn takes it
-    /// (take_start), even half written, or drops it. It was the longest wait of a story by far,
-    /// 10 to 20 seconds, while the GPU had sat idle through the introduction.
+    /// The names of the places a story already has, while its player stands nowhere yet: its
+    /// opening place is still to be made.
+    fn unopened(&self, chat: &str) -> Option<Vec<String>> {
+        let world = self.world(chat).ok()?;
+        let w = lock(&world);
+        match w.player().ok()? {
+            Some(p) if w.entity_location(p).ok()?.is_some() => None,
+            _ => w.known_place_names(30).ok(),
+        }
+    }
+
+    /// Builds the place the story opens in, in the background: from its introduction, when that
+    /// says where it is, or from the first turn the player is typing (`s` ends on it, unsent),
+    /// when that turn sets the scene itself. Nothing is written to the world: the first turn
+    /// takes it (take_start), even half written, or drops it. It was the longest wait of a story
+    /// by far, 10 to 20 seconds, while the GPU had sat idle through the introduction and all the
+    /// typing after it.
     fn start_ahead(self: Arc<Self>, s: &StoryIn) {
-        if s.history.iter().any(|m| m.role == "player") || !compose::opening_sets_scene(s) || prompt::CARTOGRAPHER.trim().is_empty() {
+        let typed = s.history.iter().any(|m| m.role == "player");
+        let ready = if typed { s.legacy.is_none() && compose::draft_sets_start(s) } else { compose::opening_sets_scene(s) };
+        if !ready || prompt::CARTOGRAPHER.trim().is_empty() {
             return;
         }
-        let known = {
-            let Ok(world) = self.world(&s.chat_id) else { return };
-            let w = lock(&world);
-            match (w.player().ok().flatten().map(|p| w.entity_location(p)), w.known_place_names(30)) {
-                (None | Some(Ok(None)), Ok(k)) => k,
-                _ => return,
-            }
-        };
-        let prompt = compose::cartographer_opening_prompt(s, &known);
+        let Some(known) = self.unopened(&s.chat_id) else { return };
+        let prompt = if typed { compose::cartographer_start_prompt(s, &known) } else { compose::cartographer_opening_prompt(s, &known) };
         let (claim, mut asked) = tokio::sync::watch::channel(Claim::Open);
         let (tell, done) = tokio::sync::watch::channel(None);
+        let ahead = Arc::new(StartAhead { prompt: prompt.clone(), claim, done, whole: Default::default() });
         {
-            let mut starts = lock(&self.starts);
+            let mut starts = lock(if typed { &self.drafts } else { &self.starts });
             match starts.get(&s.chat_id) {
-                // The same introduction, built or on its way.
+                // The same words, built or on its way.
                 Some(a) if a.prompt == prompt && !matches!(*a.done.borrow(), Some(None)) => return,
                 Some(a) => drop(a.claim.send_replace(Claim::Dropped)),
                 None => {}
@@ -1731,13 +1773,21 @@ impl Ai {
             if starts.len() >= SHEETS_MAX {
                 starts.retain(|_, a| a.done.borrow().is_none());
             }
-            starts.insert(s.chat_id.clone(), Arc::new(StartAhead { prompt: prompt.clone(), claim, done }));
+            starts.insert(s.chat_id.clone(), ahead.clone());
         }
         let player = compose::clean(&s.player.name);
-        lock(&self.used).entry(s.chat_id.clone()).or_default().insert(SLOT_BUILDER);
+        let chat = s.chat_id.clone();
+        lock(&self.used).entry(chat.clone()).or_default().insert(SLOT_BUILDER);
         tokio::spawn(async move {
             let body = profiles::data(SLOT_BUILDER, &prompt, 1600, 0.6, build::start_schema());
-            let made = self.gpu.run_claimed(queue::PREFETCH, &mut asked, CLAIM_WAIT, llama::complete_full(&self.http, &self.engine.narrator, body)).await;
+            let call = async {
+                // The story may have begun while this waited for the GPU.
+                if self.unopened(&chat).is_none() {
+                    return Err("the story has begun".to_string());
+                }
+                llama::complete_full(&self.http, &self.engine.narrator, body).await
+            };
+            let made = self.gpu.run_claimed(queue::PREFETCH, &mut asked, CLAIM_WAIT, call).await;
             let mut made = match made {
                 Some(Ok((text, _))) => serde_json::from_str::<build::StartIn>(text.trim()).ok().map(|st| (st, text)),
                 _ => None,
@@ -1750,36 +1800,81 @@ impl Ai {
             {
                 let mut fixed = st.clone();
                 tokio::select! {
-                    _ = self.fix_start(queue::PREFETCH, &prompt, text, &player, &[], &mut fixed) => *st = fixed,
+                    _ = self.fix_start(queue::PREFETCH, &prompt, text, &player, &[], &mut fixed) => {
+                        if !same_people(st, &fixed) {
+                            *text = fixed.outline();
+                        }
+                        *st = fixed;
+                    }
                     _ = asked.changed() => {}
                 }
             }
             if made.is_some() {
-                eprintln!("[ai] the opening place was built while the introduction was read");
+                eprintln!("[ai] the opening place was built while {}", if typed { "the first turn was typed" } else { "the introduction was read" });
             }
-            let _ = tell.send(Some(made));
+            let _ = tell.send(Some(made.clone()));
+            // Still nothing sent: the details too, so nothing is left for after the first reply.
+            let Some((mut st, answer)) = made else { return };
+            let exits = st.exit_names();
+            let details = self
+                .gpu
+                .run(queue::PREFETCH, "cartographer details ahead", || async {
+                    if *asked.borrow() != Claim::Open {
+                        return Err("the first turn was sent".to_string());
+                    }
+                    llama::complete(&self.http, &self.engine.narrator, Self::details(&prompt, &answer, &exits)).await
+                })
+                .await;
+            if let Some(d) = details.ok().and_then(|t| serde_json::from_str(t.trim()).ok()) {
+                st.fill(&d);
+                *lock(&ahead.whole) = Some(st);
+            }
         });
     }
 
-    /// The opening place built ahead, for a first turn that leaves it as it is, waiting for the
-    /// rest when it's half written. None: it has to be built now.
-    async fn take_start(&self, s: &StoryIn, known: &[String]) -> Option<(build::StartIn, String, String)> {
-        let ahead = lock(&self.starts).get(&s.chat_id).cloned()?;
-        let changed = ahead.prompt != compose::cartographer_opening_prompt(s, known);
-        if changed || !compose::answer_keeps_start(s) {
-            eprintln!("[ai] opening rebuild: {}", if changed { "introduction or setting changed" } else { "first answer changes the scene" });
-            ahead.claim.send_replace(Claim::Dropped);
-            lock(&self.starts).remove(&s.chat_id);
-            return None;
-        }
+    /// The opening's second request (build::details_schema).
+    fn details(ask: &str, answer: &str, exits: &[String]) -> Value {
+        profiles::data(SLOT_BUILDER, &compose::cartographer_next(ask, answer, "<details/>"), build::details_tokens(exits.len()), 0.6, build::details_schema(exits))
+    }
+
+    /// The opening place built ahead, for a first turn that leaves it as it is or is the very one
+    /// it was built from, waiting for the rest when it's half written. None: it has to be built
+    /// now.
+    async fn take_start(&self, s: &StoryIn, known: &[String]) -> Option<Opening> {
+        let find = |from: &StdMutex<HashMap<String, Arc<StartAhead>>>| lock(from).get(&s.chat_id).cloned();
+        let drop_from = |from: &StdMutex<HashMap<String, Arc<StartAhead>>>| {
+            if let Some(a) = lock(from).remove(&s.chat_id) {
+                a.claim.send_replace(Claim::Dropped);
+            }
+        };
+        let sent = compose::cartographer_start_prompt(s, known);
+        let (ahead, from) = match find(&self.drafts).filter(|a| a.prompt == sent) {
+            Some(a) => {
+                drop_from(&self.starts);
+                (a, &self.drafts)
+            }
+            None => {
+                drop_from(&self.drafts);
+                let a = find(&self.starts)?;
+                let changed = a.prompt != compose::cartographer_opening_prompt(s, known);
+                if changed || !compose::answer_keeps_start(s) {
+                    eprintln!("[ai] opening rebuild: {}", if changed { "introduction or setting changed" } else { "first answer changes the scene" });
+                    drop_from(&self.starts);
+                    return None;
+                }
+                (a, &self.starts)
+            }
+        };
         ahead.claim.send_replace(Claim::Taken);
         let mut done = ahead.done.clone();
         let made = done.wait_for(Option::is_some).await.ok().and_then(|d| d.clone().flatten());
-        if made.is_none() {
-            lock(&self.starts).remove(&s.chat_id);
-        }
-        if made.is_some() { eprintln!("[ai] reused the opening place"); }
-        made.map(|(st, answer)| (st, answer, ahead.prompt.clone()))
+        let Some((start, answer)) = made else {
+            lock(from).remove(&s.chat_id);
+            return None;
+        };
+        eprintln!("[ai] reused the opening place");
+        let whole = lock(&ahead.whole).clone();
+        Some(Opening { whole: whole.is_some(), start: whole.unwrap_or(start), ask: ahead.prompt.clone(), answer })
     }
 
     /// Reads a job's unchanging start into its slot in the background, unless the story has
@@ -1842,22 +1937,36 @@ impl Ai {
             if !needs_place || prompt::CARTOGRAPHER.trim().is_empty() {
                 return None;
             }
-            if let Some((mut st, answer, prompt)) = self.take_start(s, &known).await {
-                let existing = lock(&world).people_names().unwrap_or_default();
-                self.fix_start(prio, &prompt, &answer, &player_name, &existing, &mut st).await;
-                return Some(Ok(st));
-            }
-            let prompt = compose::cartographer_start_prompt(s, &known);
-            lock(&self.used).entry(s.chat_id.clone()).or_default().insert(SLOT_BUILDER);
-            let first = self.ask_text::<build::StartIn>(prio, "cartographer start", || profiles::data(SLOT_BUILDER, &prompt, 1600, 0.6, build::start_schema())).await;
-            Some(match first {
-                Ok((mut st, answer)) => {
-                    let existing = lock(&world).people_names().unwrap_or_default();
-                    self.fix_start(prio, &prompt, &answer, &player_name, &existing, &mut st).await;
-                    Ok(st)
+            let mut o = match self.take_start(s, &known).await {
+                Some(o) => o,
+                None => {
+                    let ask = compose::cartographer_start_prompt(s, &known);
+                    lock(&self.used).entry(s.chat_id.clone()).or_default().insert(SLOT_BUILDER);
+                    match self.ask_text::<build::StartIn>(prio, "cartographer start", || profiles::data(SLOT_BUILDER, &ask, 1600, 0.6, build::start_schema())).await {
+                        Ok((start, answer)) => Opening { start, ask, answer, whole: false },
+                        Err(e) => return Some(Err(e)),
+                    }
                 }
-                Err(e) => Err(e),
-            })
+            };
+            let existing = lock(&world).people_names().unwrap_or_default();
+            let was = o.start.clone();
+            self.fix_start(prio, &o.ask, &o.answer, &player_name, &existing, &mut o.start).await;
+            if !same_people(&was, &o.start) {
+                o.answer = o.start.outline();
+            }
+            // Nobody is waiting for a reply: the details now. A New Life's area may be part of a
+            // town they name.
+            if !o.whole && prio != queue::TURN {
+                let exits = o.start.exit_names();
+                match self.ask::<build::DetailsIn>(prio, "cartographer details", || Self::details(&o.ask, &o.answer, &exits)).await {
+                    Ok(d) => {
+                        o.start.fill(&d);
+                        o.whole = true;
+                    }
+                    Err(e) => eprintln!("[ai] the opening's details have to wait: {e}"),
+                }
+            }
+            Some(Ok(o))
         };
         let (sheet, start) = tokio::join!(sheet, start);
         let mut w = lock(&world);
@@ -1873,8 +1982,13 @@ impl Ai {
         }
         if needs_place {
             match start {
-                Some(Ok(st)) => {
-                    w.apply_start(&mut referee, player, &st)?;
+                Some(Ok(o)) => {
+                    let place = w.apply_start(&mut referee, player, &o.start)?;
+                    // What the first reply does without comes once it's written (finish_opening).
+                    let blanks = if o.whole { Default::default() } else { w.blanks(place)? };
+                    let rest = o.ask.strip_prefix(&compose::cartographer_prefix(s)).filter(|_| blanks != Default::default());
+                    let kept = rest.map(|ask| Unfinished { ask: ask.into(), answer: o.answer, blanks }).and_then(|u| serde_json::to_string(&u).ok());
+                    w.set_meta(BLANKS, &kept.unwrap_or_default())?;
                 }
                 other => {
                     if let Some(Err(e)) = other {
@@ -1894,6 +2008,36 @@ impl Ai {
             }
         }
         eprintln!("[ai] story setup ({}ms): sheet {}, place {}", started.elapsed().as_millis(), needs_sheet, needs_place);
+        Ok(())
+    }
+
+    /// The details of the opening place its first reply didn't wait for: what the area around it
+    /// is like, and the places its ways on lead to. Asked for once that reply is written, or by a
+    /// turn that heads for one of them. Journaled under `turn`, whose own changes must be the
+    /// newest there are: taking that turn back leaves them to be asked for again. Does nothing
+    /// when none are missing.
+    async fn finish_opening(&self, s: &StoryIn, prio: u8, turn: &str) -> Result<(), String> {
+        let world = self.world(&s.chat_id)?;
+        let Some(kept) = lock(&world).meta(BLANKS)?.filter(|k| !k.is_empty()) else { return Ok(()) };
+        let Ok(u) = serde_json::from_str::<Unfinished>(&kept) else { return Ok(()) };
+        let started = std::time::Instant::now();
+        let ask = compose::cartographer_prefix(s) + &u.ask;
+        let exits: Vec<String> = u.blanks.exits.iter().map(|(_, n)| n.clone()).collect();
+        lock(&self.used).entry(s.chat_id.clone()).or_default().insert(SLOT_BUILDER);
+        let d: build::DetailsIn = self.ask(prio, "cartographer details", || Self::details(&ask, &u.answer, &exits)).await?;
+        retry_busy(|| {
+            let mut w = lock(&world);
+            // The story started over meanwhile, or something else filled them in.
+            if w.meta(BLANKS)?.as_deref() != Some(kept.as_str()) {
+                return Ok(());
+            }
+            w.set_turn(turn, "")?;
+            let r = w.describe(&u.blanks, &d).and_then(|_| w.set_meta(BLANKS, ""));
+            w.set_turn("", "")?;
+            r
+        })
+        .await?;
+        eprintln!("[ai] the opening's details are in ({}ms)", started.elapsed().as_millis());
         Ok(())
     }
 
@@ -2445,6 +2589,10 @@ impl Ai {
         // A mood only counts when the player's own words show it: an action alone shows none.
         if !crate::world::growth::mood_shown(&last.text, &intent.mood) {
             intent.mood = "none".into();
+        }
+        // Heading for somewhere the opening only has a name for yet: what's there comes first.
+        if (intent.travel.is_some() || intent.actions.iter().any(|a| a.kind == "move")) && let Err(e) = self.finish_opening(s, queue::TURN, &last.id).await {
+            eprintln!("[ai] couldn't finish the opening before the player left it: {e}");
         }
         // Walking into a place that isn't built yet (prefetch hasn't got to it): build it now.
         for a in intent.actions.iter().filter(|a| a.kind == "move") {
@@ -4260,6 +4408,19 @@ pub async fn ai_prewarm(ai: State<'_, AiState>, story: StoryIn) -> Result<Fate, 
     prewarm_story(ai.get()?, story).await
 }
 
+/// The first turn of a story as it's being typed: `story` ends on it, though it isn't sent. When
+/// it sets the scene, the place it sets is built meanwhile (Ai::start_ahead). Nothing is kept of
+/// one that's changed before it's sent.
+#[tauri::command]
+pub async fn ai_draft_ahead(ai: State<'_, AiState>, story: StoryIn) -> Result<(), String> {
+    let ai = ai.get()?;
+    if story.systems.world && !ai.engine.narrator.is_offline() {
+        ai.engine.narrator.ready().await?;
+        ai.start_ahead(&story);
+    }
+    Ok(())
+}
+
 /// ai_prewarm's work, callable without the app (the lab tests drive a whole story with it).
 async fn prewarm_story(ai: Arc<Ai>, story: StoryIn) -> Result<Fate, String> {
     let chat = story.chat_id.clone();
@@ -4332,6 +4493,23 @@ async fn prewarm_story(ai: Arc<Ai>, story: StoryIn) -> Result<Fate, String> {
     // Everything here holds the narrator slot, and the player's next turn (or an epilogue, or
     // a New Life) waits behind it, so each part has a time limit: a model call that never
     // answers once wedged a New Life for 15 minutes (playtest 3).
+    // What the opening place left out so its first reply came sooner. Before anything of that
+    // reply's is applied: taking the reply back then leaves these as they are.
+    if world_on && let Some(reply) = story.history.last().filter(|m| m.role == "narrator") {
+        let read = {
+            let world = ai.world(&chat)?;
+            let w = lock(&world);
+            w.meta(&format!("tracked:{}", reply.id))?.is_some() || w.meta(&format!("performed:{}", reply.id))?.is_some()
+        };
+        let turn = story.history.iter().rev().find(|m| m.role == "player" && !m.afterword).map_or("", |m| m.id.as_str());
+        if !read {
+            match tokio::time::timeout(PREP_LIMIT, ai.finish_opening(&story, queue::PREP, turn)).await {
+                Ok(Err(e)) => eprintln!("[ai] couldn't finish the opening: {e}"),
+                Err(_) => eprintln!("[ai] finishing the opening took too long, left for later"),
+                Ok(Ok(())) => {}
+            }
+        }
+    }
     let before = ai.player_at(&chat);
     let tracked = if !(world_on && sys.tracker) {
         Ok(None)
@@ -4830,6 +5008,7 @@ impl Ai {
         lock(&self.used).remove(chat_id);
         lock(&self.building).retain(|(c, _), _| c != chat_id);
         lock(&self.starts).remove(chat_id);
+        lock(&self.drafts).remove(chat_id);
         let mut slot = self.slot0.lock().await;
         if slot.as_deref() == Some(chat_id) {
             *slot = None;

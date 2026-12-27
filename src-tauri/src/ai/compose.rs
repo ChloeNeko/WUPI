@@ -1065,9 +1065,9 @@ fn first_reply(s: &StoryIn) -> Option<String> {
 }
 
 /// The player's first turn, its dialogue taken out, when it sets the scene itself rather than
-/// acting in the introduction's.
+/// acting in the introduction's. An introduction that sets no scene leaves all of it to them.
 pub fn scene_reply(s: &StoryIn) -> Option<String> {
-    first_reply(s).filter(|_| !answer_keeps_start(s))
+    first_reply(s).filter(|_| !opening_sets_scene(s) || !answer_keeps_start(s))
 }
 
 /// Whether the introduction says where the story starts, so its place can be built before the
@@ -1083,6 +1083,19 @@ pub fn opening_sets_scene(s: &StoryIn) -> bool {
     }
     let opening = clean(&speech::without(opening_text(s)));
     opening.trim().chars().count() >= 80 && !opening.contains(['[', '{']) && !crate::world::words::any(&opening, &ASKS)
+}
+
+/// Whether the player's first turn, unsent and last in `s`, already says enough to build the
+/// opening place from: it opens the story itself, or answers an introduction whose own place
+/// won't do. The story has nothing else in it yet.
+pub fn draft_sets_start(s: &StoryIn) -> bool {
+    let Some((draft, before)) = s.history.split_last() else { return false };
+    let opens = before.is_empty() || (before.len() == 1 && before[0].role == "narrator" && !before[0].opening && !before[0].epilogue);
+    if draft.role != "player" || draft.afterword || !opens || speech::is_ooc(&draft.text) {
+        return false;
+    }
+    let said = if before.is_empty() { clean(&speech::without(opening_text(s))) } else { first_reply(s).unwrap_or_default() };
+    said.trim().chars().count() >= 10 && (before.is_empty() || !opening_sets_scene(s) || !answer_keeps_start(s))
 }
 
 /// Whether the player's answer leaves the introduction's place as it stands: they act in it, and

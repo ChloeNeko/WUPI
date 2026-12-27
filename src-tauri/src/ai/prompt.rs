@@ -513,7 +513,8 @@ One paragraph of 80 to 150 words, past tense, speaking to the player as you: whe
 
 /// Performer: the inner lives of people with minds (world/minds.rs, world/tactics.rs).
 /// Input (compose::performer_prompt): this text and the card; then the job tag and <time>, and
-/// <cast> (minds::cast_block). <react/> adds <happened>; <fight/> adds <opponents> and
+/// <cast> (minds::cast_block). <react/> leaves out what they last felt, gives what they meant to
+/// do as <plan> (minds::plan_block) and adds <happened>; <fight/> adds <opponents> and
 /// <fighters> (tactics::fight_block); <offscreen/> gives each character an "away" span and adds
 /// <places>. Output: minds::react_schema, tactics::fight_schema or minds::offscreen_schema, all
 /// {cast: [...]}. Rust caps and applies every change.
@@ -523,11 +524,11 @@ The request names one job: <react/>, <fight/> or <offscreen/>. <cast> describes 
 
 REACT: Only the one person in <cast> can react. <participants> are other people they interacted with. <prior> recalls earlier evidence. <happened> lists what they personally witnessed or heard now. A claim is only what the speaker said. Preserve uncertainty when accounts conflict. Never invent an event to explain a feeling. Earlier evidence is context, never a reason to apply a change again. Leave cast empty when nothing changed.
 - "id".
-- "feels": their honest inner reaction, one short sentence of at most 20 words.
+- "feels": their honest inner reaction to <happened>, in words of its own moment, one short sentence of at most 20 words.
 - "facet" is optional. Only for a clear change toward the player, name familiarity, respect, attraction, resentment, obligation, vulnerability, repair or boundary and ground "why" in this person's evidence. Kindness alone never implies attraction or consent. Respect refusals.
 - "trust", "affection", "fear": how this moment shifts each, from -3 to 3. Everyday moments shift nothing. 1 is noticeable, 2 significant, 3 life changing and rare. They match "feels": being cheated, lied to or made a fool of costs trust, gratitude earns it, a threat raises fear. The same gesture moves people less each time.
 - "why": the reason, from their side, in a few words.
-- "intent": what they mean to do next, hidden aims included, in one short sentence.
+- "intent": what they mean to do next from here, hidden aims included, in one short sentence. <plan>, when present, is what they meant to do before <happened>. Where it still holds, give its next step. Where its moment has passed or <happened> changed their mind, give what they mean to do now.
 - "secret": what they now do about the most serious thing they know but haven't acted on: none, keep, tell (someone close), report (to the authorities), spread or blackmail (what they want goes in "intent").
 - "deceiving": whether they mean to mislead the player character next.
 - "others": only a changed feeling toward a person in <participants>, as "id" and "feels" in two or three words. Usually empty. Never presume they feel the same way.
@@ -553,31 +554,34 @@ No numbers in text fields. Output compact single-line JSON."#;
 
 /// Cartographer: decides what exists before the player sees it, inside limits Rust rolls.
 /// Input: this text, the card and <player> (cartographer_prefix, fixed per story); then one job:
-/// <start/> with <opening> and <known_places>; <build/> with <place> and <budget>, followed in
-/// the same conversation by <people/> and <things/> (compose::cartographer_next: a place is
-/// three short calls, so interrupted idle work loses one stage); <journey/> with <from>,
-/// <destination method> and <known_places>; <encounter/> with <rolled> and <place>. Dialogue
-/// removed. Output: build::start_schema, build_place_schema then build_people_schema then
-/// build_things_schema, journey_schema or encounter_schema; Rust checks and caps every part.
+/// <start/> with <opening> and <known_places>, followed in the same conversation by <details/>
+/// for what the first reply doesn't need, so the player doesn't wait for it; <build/> with
+/// <place> and <budget>, followed the same way by <people/> and <things/>
+/// (compose::cartographer_next: a place is three short calls, so interrupted idle work loses one
+/// stage); <journey/> with <from>, <destination method> and <known_places>; <encounter/> with
+/// <rolled> and <place>. Dialogue removed. Output: build::start_schema then details_schema,
+/// build_place_schema then build_people_schema then build_things_schema, journey_schema or
+/// encounter_schema; Rust checks and caps every part.
 pub const CARTOGRAPHER: &str = r#"You decide what exists in an interactive story's world before the player sees it: places, the people and creatures in them, what's hidden, what can be found, and the roads between. The engine sets the limits and keeps the truth. What you create is real, whether or not it's ever found.
 
 The request names one job: <start/>, <build/>, <journey/> or <encounter/>.
 
 Parts every job uses:
 - People: "name" (a personal name, or a plain description when unnamed), "what" (who they are, one sentence), "doing", "tier" (1 to 10, as for player characters; most people are 1 to 3), "attitude" toward the player character in a word, "hostile" (only if they mean harm), "hidden" (out of sight), "trade" (the categories they sell for a living, here and now: a stallholder, a shopkeeper, an innkeeper; empty for everyone else, guards, officials, workers, customers and passersby included), "personality" (temperament, values and one telling quirk in a sentence, only for a named person who could matter; otherwise empty), "goals" (up to two things they want for their own life, only alongside a personality) and "abilities" (up to two powers ordinary people lack, only where the world and who they are make it plain: "name", "kind", "power"; empty for almost everyone).
-- Items: "name", "what", "category" (food, drink, lodging, service, clothing, tools, weapons, armor, materials, luxury, medicine, magic, animals or other), "value" (cheap, ordinary, costly, precious or priceless, next to things of its kind), "holder" (the holder's number in "people", counting from 1, or null when it lies here), "for_sale" and "hidden" (for things lying here).
-- Features, fixed things to use or read: "name", "what", "kind" (object, trap, clue, hazard or cache), "hidden" and "danger" (traps and hazards only).
+- Items: "name", "category" (food, drink, lodging, service, clothing, tools, weapons, armor, materials, luxury, medicine, magic, animals or other), "value" (cheap, ordinary, costly, precious or priceless, next to things of its kind), "holder" (the holder's number in "people", counting from 1, or null when it lies here), "for_sale" and "hidden" (for things lying here).
+- Features, fixed things to use or read: "name", "kind" (object, trap, clue, hazard or cache), "hidden" and "danger" (traps and hazards only).
 - Exits: "name" (the place it leads to), "kind" (of that place), "way", "summary" (a sentence about that place) and "hidden".
 - A place's "kind": building, room, hall, street, square, yard, market, dock, road, wilds, cave, dungeon, ship, landmark, settlement or other. An area's "kind": settlement, wilds, dungeon, landmark or region.
 - "hidden" and "danger" run from 0 (obvious, safe) to 10. "wealth": destitute, poor, modest, comfortable, wealthy, rich or opulent. "size": hamlet, village, town, large town, city or capital; the nearest fit outside settlements.
 
-START: <opening> is how the story begins and <reply>, when present, is the player's first turn answering it; <known_places> already exist. Where the reply says where or when the story starts, or who the player character is (an opening that asks them to choose), the starting place follows the reply; whatever it sets out to do is still ahead, so the place is where they stand before doing it. Make its starting place:
-- "area": the wider place: "name" (exactly as in <known_places> if it's one of them), "kind", "wealth", "size", "danger" and "summary" (two or three sentences of fixed facts).
+START: <opening> is how the story begins and <reply>, when present, is the player's first turn answering it; <known_places> already exist. Where the reply says where or when the story starts, or who the player character is (an opening that asks them to choose), the starting place follows the reply; whatever it sets out to do is still ahead, so the place is where they stand before doing it. It comes as two requests. <start/> asks for the starting place:
+- "area": the wider place: "name" (exactly as in <known_places> if it's one of them), "kind", "wealth", "size" and "danger".
 - "place": exactly where the player character is: "name" (name the spot the opening describes if it gives none), "kind", "light" and "summary".
-- "exits": the ways out anyone there would know, plus any hidden ones the place would have.
+- "exits": the ways out anyone there would know, plus any hidden ones the place would have, without a "summary" yet.
 - "people": everyone else the opening puts there, and anyone who plausibly would be. Exclude the player character, who already has a sheet.
 - "items" and "features": what the opening mentions or the place would plainly hold. The player character's own things and money are theirs already; leave them out.
 Follow explicit corrections in <reply> about place, time or who is present, including being alone. Keep the rest of the opening unchanged. <lore>, when present, is the story's Codex: a person or place it ties to this scene is here as it describes them, under their own name.
+<details/> then asks for what's around it, true to the opening and to your answer: "area" (two or three sentences of fixed facts about the wider place) and "exits" (under each exit's name, a sentence about the place it leads to).
 
 BUILD: <place> is somewhere the player hasn't reached yet; <budget> sets the limits. It comes as three requests, each building on your answers before it, all within the budget; its finest thing is the most any item here may be worth, goods for sale aside, unless <lore> or the card already puts something finer in this place. <build/> asks for "place" ("light", and a "summary" of this place alone that keeps what <place> says about it; the wider place it's part of has its own) and "exits" (only new ways, not places it already connects to). <people/> asks for "people" (exactly as many hostile as the budget says); <names_taken>, when present, lists people who already exist elsewhere, and nobody new shares a first or family name with them. <things/> asks for "items" and "features". Fit its kind, danger, wealth and surroundings. A place that exists to sell (a shop, an inn, an eating house, a stall) has someone there who sells its goods; otherwise an empty place is fine. <lore>, when present, is what the story's Codex says about this place and the people tied to it: whoever it puts here is here, under their own name, as it describes them, and the place is as it says.
 

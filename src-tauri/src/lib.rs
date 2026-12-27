@@ -364,6 +364,7 @@ pub fn run() {
             ai::ai_memory_reset,
             ai::ai_narrate,
             ai::ai_prewarm,
+            ai::ai_draft_ahead,
             ai::ai_untrack,
             ai::ai_epilogue,
             ai::ai_opening,

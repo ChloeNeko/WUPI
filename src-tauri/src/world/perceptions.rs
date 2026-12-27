@@ -852,7 +852,7 @@ impl World {
                     participants += &format!("id {other}: {}\n", excerpt(who));
                 }
             }
-            let mut cast = self.cast_block(&[*id], player, false)?;
+            let mut cast = self.react_block(*id, player)? + &self.plan_block(*id)?;
             let history = self.bond_history(*id, p)?;
             if !history.is_empty() {
                 cast += &format!("\n<prior_reactions>Past feelings toward the player, subjective and possibly outdated.\n{history}</prior_reactions>");
@@ -1418,7 +1418,10 @@ mod tests {
         let text = "“So Oda? Thank you for coming.” I say trying to smile.";
         w.record_perceptions(text, Some("Wren")).unwrap();
         w.record_aloud(text, Some("Wren"), "").unwrap();
+        // What she last felt isn't in her request to be given back; what she meant to do is its own part.
+        w.db.execute("UPDATE npc_minds SET thoughts='Tired of the rain.', intent='Mend the net.' WHERE entity_id=?1", [oda]).unwrap();
         let jobs = w.reaction_jobs("turn", "reply", "Wren").unwrap();
+        assert!(jobs[0].body.contains("<plan>Mend the net.</plan>") && !jobs[0].body.contains("Tired of") && !jobs[0].body.contains("Intends:"), "{}", jobs[0].body);
         assert_eq!(jobs.iter().map(|j| j.id).collect::<Vec<_>>(), [oda]);
         assert!(jobs[0].involves_player);
         assert!(w.perceived_turn(pell, "turn", "reply").unwrap().is_empty());

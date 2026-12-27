@@ -386,6 +386,14 @@ pub fn offscreen_schema(ids: &[i64], places: &[i64]) -> Value {
     json!({ "type": "object", "properties": { "cast": { "type": "array", "maxItems": ids.len(), "items": item } }, "required": ["cast"] })
 }
 
+/// A plan given back unchanged this many times in a row isn't shown again: the next one is new.
+const PLAN_REPEATS: u32 = 2;
+
+/// A plan whatever its case and punctuation.
+fn plan_mark(intent: &str) -> String {
+    format!("{:x}", fnv(&super::build::simplify(intent)))
+}
+
 struct Mind {
     name: String,
     personality: String,
@@ -585,6 +593,11 @@ impl World {
                 _ => (0, 0, 0),
             };
             let intent = tidy(intent, 160);
+            // The player's word starts a plan afresh, even one already being kept to.
+            let kept = format!("plan_kept:{id}");
+            if !intent.is_empty() && self.meta(&kept)?.is_some() {
+                self.set_meta(&kept, "")?;
+            }
             let t = (m.trust + dt).clamp(-FEELING_MAX, FEELING_MAX);
             let a = (m.affection + da).clamp(-FEELING_MAX, FEELING_MAX);
             let f = (m.fear + df).clamp(0, FEELING_MAX);
@@ -613,6 +626,37 @@ impl World {
     /// The Performer's <cast>: each character as data, feelings as words. `away` adds how long
     /// each has been out of the player's sight (for <offscreen>).
     pub fn cast_block(&self, ids: &[i64], player: &str, away: bool) -> Result<String> {
+        self.cast_lines(ids, player, away, true)
+    }
+
+    /// The same for one person about to react, without what they last felt and meant to do. Shown
+    /// under the names of the very fields it was to fill, the model gave both back word for word
+    /// every turn (friend's logs, Dec 2026): the storyteller heard one mood and one plan for six
+    /// replies running. How they feel about the player is still there, and so is the plan, in
+    /// words of its own (plan_block).
+    pub(super) fn react_block(&self, id: i64, player: &str) -> Result<String> {
+        self.cast_lines(&[id], player, false, false)
+    }
+
+    /// What someone about to react meant to do before this, as <plan>, or nothing: no plan, or
+    /// one they've already given back unchanged so often that its moment is surely gone. One they
+    /// hide from the player is never let go of that way.
+    pub(super) fn plan_block(&self, id: i64) -> Result<String> {
+        let Some(m) = self.mind(id)?.filter(|m| !m.intent.is_empty()) else { return Ok(String::new()) };
+        if !m.deceiving && self.plan_repeats(id, &m.intent)? >= PLAN_REPEATS {
+            return Ok(String::new());
+        }
+        Ok(format!("\n<plan>{}</plan>", m.intent.replace(['<', '>'], " ")))
+    }
+
+    /// How many reactions in a row gave this plan back as it was.
+    fn plan_repeats(&self, id: i64, intent: &str) -> Result<u32> {
+        let kept = self.meta(&format!("plan_kept:{id}"))?.unwrap_or_default();
+        let (plan, times) = kept.split_once(',').unwrap_or_default();
+        Ok(if plan == plan_mark(intent) { times.parse().unwrap_or(0) } else { 0 })
+    }
+
+    fn cast_lines(&self, ids: &[i64], player: &str, away: bool, inner: bool) -> Result<String> {
         let now = self.now()?;
         let mut out = String::from("<cast>\n");
         for &id in ids {
@@ -628,10 +672,10 @@ impl World {
                 out += &format!("With {player}: {s}\n");
             }
             out += &format!("Toward {player}: {} them, {} them, {} them.\n", trust_word(m.trust), affection_word(m.affection), fear_word(m.fear));
-            if !m.thoughts.is_empty() {
+            if inner && !m.thoughts.is_empty() {
                 out += &format!("Feels: {}\n", m.thoughts);
             }
-            if !m.intent.is_empty() {
+            if inner && !m.intent.is_empty() {
                 out += &format!("Intends: {}\n", m.intent);
             }
             let mem = self.memories_of(id, MEMORIES_SHOWN)?;
@@ -701,7 +745,12 @@ impl World {
             let f = (m.fear + allowed_shift(m.fear, r.fear)).clamp(0, FEELING_MAX);
             let feels = tidy(&r.feels, 200);
             let intent = tidy(&r.intent, 160);
-            if !feels.is_empty() && feels != m.thoughts {
+            if !intent.is_empty() && plan_mark(&intent) == plan_mark(&m.intent) {
+                let times = self.plan_repeats(r.id, &m.intent)? + 1;
+                self.set_meta(&format!("plan_kept:{}", r.id), &format!("{},{times}", plan_mark(&intent)))?;
+            }
+            // Felt again in the same words, it lasts on from now.
+            if !feels.is_empty() {
                 self.episode(r.id, "emotion", "mood", &feels, false, Some(now + 180))?;
             }
             if let Some(p) = player && !r.peer_only {
@@ -1190,6 +1239,60 @@ mod tests {
         w.undo(&["nudge2".into(), "nudge".into()]).unwrap();
         let m = w.mind(oda).unwrap().unwrap();
         assert_eq!((m.trust, m.affection, m.fear), (-2, 0, 0));
+    }
+
+    #[test]
+    fn someone_reacting_is_not_handed_their_last_answer_to_give_back() {
+        let (mut w, town, p, oda) = town();
+        let answer = |feels: &str, intent: &str| Reaction { feels: feels.into(), intent: intent.into(), ..react(oda, 0, 0, 0) };
+        let mut turn = 0;
+        let mut take = |w: &mut World, r: Reaction| {
+            turn += 1;
+            w.set_turn(&format!("n{turn}"), "").unwrap();
+            w.apply_reactions(&[r], &[oda]).unwrap();
+            w.set_turn("", "").unwrap();
+        };
+        take(&mut w, answer("The rain has her on edge.", "Bar the cellar door."));
+        let asked = w.react_block(oda, "Wren").unwrap();
+        assert!(asked.contains("Toward Wren:") && !asked.contains("on edge") && !asked.contains("Bar the cellar"), "{asked}");
+        assert_eq!(w.plan_block(oda).unwrap(), "\n<plan>Bar the cellar door.</plan>");
+        // Those who plan fights and days away, and the storyteller, still get both.
+        assert!(w.cast_block(&[oda], "Wren", false).unwrap().contains("Feels: The rain has her on edge.\nIntends: Bar the cellar door."));
+        assert!(w.people_note(town, p, "Wren").unwrap().unwrap().contains("Intends: Bar the cellar door."));
+
+        // Given back twice as it was, its moment is gone: the next plan is a new one.
+        take(&mut w, answer("Wren is stalling.", "bar the cellar door"));
+        assert!(!w.plan_block(oda).unwrap().is_empty());
+        take(&mut w, answer("Enough of this.", "Bar the cellar door."));
+        assert!(w.plan_block(oda).unwrap().is_empty());
+        w.undo(&["n3".into()]).unwrap();
+        assert!(!w.plan_block(oda).unwrap().is_empty(), "taken back with its turn");
+        take(&mut w, answer("Enough of this.", "Bar the cellar door."));
+        assert!(w.plan_block(oda).unwrap().is_empty());
+        // The player's word starts it afresh, and a plan hidden from the player is kept.
+        w.set_turn("nudge", "").unwrap();
+        w.set_aims(&[(oda, "Bar the cellar door.".into(), String::new())]).unwrap();
+        w.set_turn("", "").unwrap();
+        assert!(!w.plan_block(oda).unwrap().is_empty());
+        for _ in 0..4 {
+            take(&mut w, Reaction { deceiving: true, ..answer("Wren suspects nothing.", "Bar the cellar door.") });
+        }
+        assert!(!w.plan_block(oda).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_mood_felt_again_lasts_on() {
+        let (mut w, _, _, oda) = town();
+        let calm = Reaction { feels: "Glad of the quiet.".into(), ..react(oda, 0, 0, 0) };
+        for turn in ["n1", "n2"] {
+            w.set_turn(turn, "").unwrap();
+            w.apply_reactions(std::slice::from_ref(&calm), &[oda]).unwrap();
+            w.advance(120).unwrap();
+            w.set_turn("", "").unwrap();
+        }
+        assert_eq!(w.mind(oda).unwrap().unwrap().thoughts, "Glad of the quiet.");
+        w.advance(120).unwrap();
+        assert!(w.mind(oda).unwrap().unwrap().thoughts.is_empty());
     }
 
     #[test]

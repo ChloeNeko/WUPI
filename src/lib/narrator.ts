@@ -314,6 +314,12 @@ export async function prewarm(ctx: NarratorContext): Promise<Fate | null> {
   return invoke<Fate>("ai_prewarm", { story: story(ctx) });
 }
 
+/** The story's first turn as it's being typed, last in `ctx.history` though it isn't sent: a place
+ *  it sets is built meanwhile, so the first reply comes sooner. */
+export function draftAhead(ctx: NarratorContext) {
+  if (isTauri()) void invoke("ai_draft_ahead", { story: story(ctx) }).catch(() => {});
+}
+
 /**
  * The "Previously" recap for a player coming back after time away: one paragraph, or null when
  * they weren't gone long or the story is too short. For the player's eyes only; it never
