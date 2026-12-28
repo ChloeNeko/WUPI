@@ -1077,6 +1077,22 @@ pub fn spot_kind_of(name: &str) -> Option<&'static str> {
 /// first turn, "push into the Half Tide" (the card's inn on the quay), became a settlement two
 /// hours away past the cliffs, and every later visit to the inn went there.
 pub fn in_town_spot(mut j: JourneyIn, in_town: bool, asked: &str) -> JourneyIn {
+    // A known but unrelated place selected by the cartographer must not
+    // replace the room the player named or supply its description.
+    let name = simplify(asked);
+    if in_town && j.exists && (matches!(name.as_str(), "elevator" | "lift") ||
+        [" room", " lab", " laboratory", " chamber", " office"].iter().any(|suffix|name.ends_with(suffix))) {
+        if !super::scene_change::may_mean(asked, &j.name) {
+            j.name = clean(asked, 60);
+            j.summary.clear();
+            j.kind = spot_kind_of(asked).unwrap_or("other").into();
+        } else if !j.nearby {
+            j.kind = spot_kind_of(asked).unwrap_or("other").into();
+        }
+        j.nearby = true;
+        j.legs.clear();
+        return j;
+    }
     if !in_town || j.nearby || !j.exists {
         return j;
     }
@@ -1824,12 +1840,8 @@ impl World {
         }
         let mut people = Vec::new();
         for e in v.entities.iter().filter(|e| e.state != SENSED && e.condition != "dead") {
-            let (detail, activity): (String, String) = self
-                .db
-                .query_row("SELECT e.detail, COALESCE(m.doing, '') FROM entities e LEFT JOIN current_minds m ON m.entity_id = e.id WHERE e.id = ?1", params![e.id], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
-                .map_err(err)?;
+            let detail: String = self.db.query_row("SELECT detail FROM entities WHERE id = ?1", params![e.id], |r| r.get(0)).map_err(err)?;
+            let activity = self.doing_now(e.id)?;
             let mut s = e.name.clone();
             if e.kind == "group" && e.count > 1 {
                 s += &format!(" ({} of them)", e.count);
@@ -2486,6 +2498,15 @@ mod tests {
         }))
         .unwrap();
         assert!(!in_town_spot(j.clone(), true, "the Half Tide").nearby, "a bare name says nothing about what it is");
+        let cabin = in_town_spot(j.clone(), true, "Elevator");
+        assert!(cabin.nearby && cabin.name == "Elevator" && cabin.summary.is_empty() && cabin.legs.is_empty());
+        // The same room by its full name keeps what was written about it.
+        let mut lab = j.clone();
+        lab.name = "Mineral Laboratory B".into();
+        lab.summary = "Rows of humming tanks.".into();
+        let lab = in_town_spot(lab, true, "the mineral lab");
+        assert!(lab.nearby && lab.name == "Mineral Laboratory B" && lab.summary == "Rows of humming tanks.");
+        assert_eq!(in_town_spot(j.clone(), true, "the harbor office").kind, "building");
         let k = in_town_spot(j.clone(), true, "the Half Tide inn");
         assert!(k.nearby && k.kind == "building" && k.legs.is_empty());
         assert_eq!(in_town_spot(j.clone(), true, "Fishcross market").kind, "market");

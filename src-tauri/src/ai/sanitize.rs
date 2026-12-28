@@ -132,6 +132,60 @@ impl DashFilter {
     }
 }
 
+// Privacy projections stand in for unavailable speech. They belong to the
+// evidence layer only. Never teach the model to narrate them in prior replies.
+const REDACTIONS: [&str; 4] = ["(private exchange)", "(private reply)", "(private message)", "(personal account)"];
+
+pub(super) fn without_redactions(s: &str) -> std::borrow::Cow<'_, str> {
+    static MARK: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\((?:private (?:exchange|reply|message)|personal account)\)[ \t]*").unwrap());
+    if s.contains('(') { MARK.replace_all(s, "") } else { std::borrow::Cow::Borrowed(s) }
+}
+
+#[derive(Default)]
+pub(super) struct Redactions {
+    suffix: String,
+    skip_space: bool,
+}
+
+impl Redactions {
+    pub fn push(&mut self, chunk: String, last: bool) -> String {
+        if self.suffix.is_empty() && !self.skip_space && !chunk.contains('(') {
+            return chunk;
+        }
+        let mut text = std::mem::take(&mut self.suffix);
+        text.push_str(&chunk);
+        let mut s = text.as_str();
+        let mut out = String::new();
+        loop {
+            if self.skip_space {
+                s = s.trim_start_matches([' ', '\t']);
+                if s.is_empty() {
+                    break;
+                }
+                self.skip_space = false;
+            }
+            let Some(i) = s.find('(') else {
+                out.push_str(s);
+                break;
+            };
+            out.push_str(&s[..i]);
+            s = &s[i..];
+            if let Some(m) = REDACTIONS.iter().find(|m| s.get(..m.len()).is_some_and(|p| p.eq_ignore_ascii_case(m))) {
+                s = &s[m.len()..];
+                self.skip_space = true;
+            } else if !last && REDACTIONS.iter().any(|m| m.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s))) {
+                self.suffix.push_str(s);
+                break;
+            } else {
+                out.push('(');
+                s = &s[1..];
+            }
+        }
+        out
+    }
+}
+
 /// A person's name in brackets on a line of its own opens their part of a reply. One the model
 /// wrote and then stopped at ("[Mira]", "[Kai] (You)") says nothing, and stood at the end of the
 /// reply like a stray note. Holds a heading back until its part has begun.
@@ -176,12 +230,23 @@ impl HeadingFilter {
 
 /// One shot version for whole texts.
 pub fn clean_text(s: &str) -> String {
-    clean(super::prose::visible(s).trim()).trim().to_string()
+    clean(without_redactions(&super::prose::visible(s)).trim()).trim().to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn internal_privacy_markers_never_reach_prose() {
+        let raw = "Mira nods (twice).\n\n(private exchange) “Yes.” (Private Reply)(private message) Done.";
+        let want = "Mira nods (twice).\n\n“Yes.” Done.";
+        assert_eq!(without_redactions(raw), want);
+        for i in raw.char_indices().map(|(i, _)| i) {
+            let mut f = Redactions::default();
+            assert_eq!(f.push(raw[..i].into(), false) + &f.push(raw[i..].into(), true), want);
+        }
+    }
 
     #[test]
     fn a_heading_with_nothing_under_it_is_never_shown() {

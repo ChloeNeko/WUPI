@@ -748,8 +748,20 @@ pub fn tidy(deltas: Vec<Delta>, view: &TrackerView, narration: &str) -> (Vec<Del
             {
                 notes.push(format!("dropped {} (seconds aren't minutes)", d.label()));
             }
-            Delta::Identify { ref item, .. } if short || people.contains(&super::build::simplify(item)) => {
-                notes.push(format!("dropped {} (a person, or no words of its own)", d.label()));
+            Delta::Identify { item_id, ref item, ref quote } if {
+                // Renaming a carried object is durable. A real quote about a person or
+                // a different item is not evidence for the proposed identity.
+                let proposed = words_of(item);
+                let sentence = words_of(&sentence_of(narration, quote));
+                let old = names_of(view, "item", item_id);
+                let evidence = |word: &&String| !LINKS.contains(&word.as_str());
+                short || people.contains(&super::build::simplify(item))
+                    || !names_item(&proposed, &sentence)
+                    || proposed.iter().filter(evidence).any(|w| !sentence.contains(w) && !old.contains(w))
+                    || (!names_item(&old, &sentence) && !super::words::affirms(&sentence.join(" "),
+                        &["turns out", "actually", "really", "revealed", "identify", "identified", "it is", "it's"]))
+            } => {
+                notes.push(format!("dropped {} (no clear identification in the quoted sentence)", d.label()));
             }
             Delta::Gain { who, item, item_id: None, qty, quote } => {
                 // A description elsewhere in the scene is not evidence of a pickup.
@@ -766,11 +778,25 @@ pub fn tidy(deltas: Vec<Delta>, view: &TrackerView, narration: &str) -> (Vec<Del
                 let sentence = sentence_of(narration, &quote);
                 if !super::words::affirms(&sentence, &[
                     "pick", "take", "took", "taken", "grab", "receive", "accept", "handed", "hands", "hand you", "hand me",
-                    "give", "gave", "given", "slide", "slid", "pass", "return with", "pocket", "collect", "gather", "scoop", "stow",
+                    "give", "gave", "given", "pass", "return with", "pocket", "collect", "gather", "scoop", "stow",
                     "acquire", "recover", "retrieve", "obtain", "keep", "kept", "claim", "catch", "caught", "snatch", "seize",
                     "buy", "bought", "earn", "win", "won", "steal", "stole", "loot", "pull", "tuck", "slip", "press", "drop into",
                     "put", "place", "deposit", "pack", "lift", "draw", "drew", "carry", "carried", "equip", "get", "got",
-                ]) {
+                ]) && !(super::words::affirms(&sentence, &["slide","slid"]) && {
+                    // "The blanket slides around her" describes motion, not
+                    // a pickup of the blanket or the chair in the same line.
+                    let recipient = match &who {
+                        Who::Name(who) => Some(if who == "player" { "you" } else { who.as_str() }),
+                        Who::Id(id) => view.people.iter().find(|p|p.0==*id).map(|p|p.1.as_str()),
+                    };
+                    recipient.is_some_and(|name| {
+                        let s=super::words::normalize(&sentence);
+                        let name=name.to_lowercase();
+                        ["slide", "slides", "slid", "sliding"].iter().any(|v|s.contains(&format!(" {v} {name} ")))
+                            || s.contains(&format!(" to {name} ")) || s.contains(&format!(" toward {name} "))
+                            || (name=="you" && super::words::any(&s,&["slides me","slid me","to me","into my hand","into your hand","into my bag","into your bag"]))
+                    })
+                }) {
                     notes.push(format!("dropped gain {item} (no acquisition in the quoted sentence)"));
                     continue;
                 }
@@ -2191,8 +2217,10 @@ mod tests {
 
     #[test]
     fn descriptions_are_not_inventory_and_the_quote_must_identify_the_pickup() {
-        let narration = "You reach out again, resting a paw on the table. Her claw flicks out. A thin line of scarlet blooms. You pick up the key. You never take the map. He slides you two apples.";
+        let narration = "You lower Mira into a chair, and the blue blanket slides around her. You reach out again, resting a paw on the table. Her claw flicks out. A thin line of scarlet blooms. You pick up the key. You never take the map. He slides you two apples.";
         let (kept, notes) = tidy(deltas(json!([
+            {"op":"gain","who":"player","item":"chair","quote":"You lower Mira into a chair"},
+            {"op":"gain","who":"player","item":"blue blanket","quote":"the blue blanket slides around her"},
             {"op":"gain","who":"player","item":"paw on the table","quote":"You reach out again"},
             {"op":"gain","who":"player","item":"paw on the table","quote":"resting a paw on the table"},
             {"op":"gain","who":2,"item":"thin line of scarlet","quote":"Her claw flicks out"},
@@ -2225,6 +2253,17 @@ mod tests {
         );
         let labels: Vec<String> = kept.iter().map(|d| d.label()).collect();
         assert_eq!(labels, ["learn item #17", "gain #2 knife", "time +60m"], "{notes:?}");
+    }
+
+    #[test]
+    fn a_persons_description_cannot_rename_a_carried_item() {
+        let text = "Mira, held aloft, is lighter than expected. Your visor helmet is really a gold helmet.";
+        let (kept, _) = tidy(deltas(json!([
+            {"op":"identify","item_id":1,"item":"Field Uniform","quote":"lighter than expected"},
+            {"op":"identify","item_id":2,"item":"The quiet traveler","quote":"Mira, held aloft"},
+            {"op":"identify","item_id":2,"item":"gold helmet","quote":"Your visor helmet is really a gold helmet"}
+        ])), &checkpoint(), text);
+        assert!(matches!(kept.as_slice(), [Delta::Identify {item_id:2, item,..}] if item=="gold helmet"));
     }
 
     #[test]

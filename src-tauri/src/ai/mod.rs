@@ -935,6 +935,9 @@ impl Ai {
             Open::Reply => {
                 if h.last().is_none_or(|m| m.role != "player") {
                     p.push_str(&compose::player_turn("", ""));
+                } else if !commentary && !compose::has_cast(s) && let Some(m) = h.last()
+                    && !m.afterword && m.cue.is_empty() && m.nudge.is_empty() && s.kept.is_empty() && !m.text.trim().is_empty() {
+                    compose::anchor_reply(&mut p);
                 }
                 p.push_str(MODEL_OPEN);
             }
@@ -2192,9 +2195,9 @@ impl Ai {
                 }).await?;
                 let mut w = lock(&world);
                 let town = w.town_of(loc)?;
-                if w.find_location(&j.name)? == Some(loc) { return Ok((Vec::new(), false)); }
                 let j = build::short_trip_in_town(j, town.is_some());
                 let j = build::in_town_spot(j, town.is_some() && !w.names_other_town(to_name, town)?, to_name);
+                if w.find_location(&j.name)? == Some(loc) { return Ok((Vec::new(), false)); }
                 // Made by this turn, so taking the turn back (Replay From Here, Try Again)
                 // takes the place and its road back too; undo prunes what was built on it.
                 w.set_turn(turn, "")?;
@@ -2541,6 +2544,9 @@ impl Ai {
         };
         intent.say = said.join(" ");
         intent.words = last.text.clone();
+        if source == "interpreter" && !directed && entered.is_none() {
+            crate::world::scene_change::respect_arrival(&mut intent, &scene);
+        }
         intent.normalize(&scene);
         intent.hold_price_questions(&last.text);
         if entered.is_some() && !directed {
@@ -2710,6 +2716,10 @@ impl Ai {
                     w.set_turn("", "")?;
                     let owned = owned?;
                     let sc = w.scene_note(l)?;
+                    w.set_turn(&last.id, "")?;
+                    let told = w.poses_told(l);
+                    w.set_turn("", "")?;
+                    told?;
                     let extra: Vec<String> = [news, owned].into_iter().flatten().collect();
                     if extra.is_empty() { sc } else { sc.replacen("\n</scene>", &format!("\n{}\n</scene>", extra.join("\n")), 1) }
                         .into()
@@ -4040,11 +4050,16 @@ impl Ai {
                 let first = profiles::narrator(SLOT_NARRATOR, prompt, limit, temperature, &bans, &tuned);
                 let seed = first["seed"].clone();
                 let mut filter = sanitize::DashFilter::default();
-                let mut opening = story.history.last().filter(|m| {
-                    !isolated && open == Open::Reply && m.role == "player" && !m.afterword && m.nudge.is_empty()
-                        && story.kept.is_empty() && outcome.as_ref().is_none_or(|o| !o.directed && o.nudge.is_empty()
-                            && !["<outcome", "<event", "<direction", "<decree", "<ending"].iter().any(|tag| o.note.contains(tag)))
-                }).map(|m| echo::Opening::new(&m.text, &story.profile.perspective, &story.player.name)).unwrap_or_default();
+                let mut private = sanitize::Redactions::default();
+                // World results may be narrated, but they never authorize player
+                // dialogue. A reroll can reuse the note without a new resolution.
+                let current = prompt.rsplit_once("<|turn>user").map_or("", |(_, t)| t);
+                let mut agency = story.history.last().filter(|m| {
+                    open == Open::Reply && m.role == "player" && !m.afterword && request.speaker.is_none()
+                        && !outcome.as_ref().is_some_and(|o| o.directed) && !current.contains("<decree>")
+                }).map(|m| {
+                    echo::Narration::new(&m.text, &story.profile.perspective, &story.player.name, current.contains("<outcome>"))
+                }).unwrap_or_default();
                 let mut heading = sanitize::HeadingFilter::default();
                 let mut line = String::new();
                 let mut send = |out: String| {
@@ -4059,22 +4074,34 @@ impl Ai {
                     banned.clone(), words.clone(), learned.clone(), &mut cancel, |safe| {
                         if safe == prose::RESTARTED {
                             line.clear();
-                            opening.reset();
+                            agency.reset();
+                            private = sanitize::Redactions::default();
                             heading = sanitize::HeadingFilter::default();
                             filter = sanitize::DashFilter::default();
                             if !isolated { send(safe.to_string()); }
-                        } else if isolated { line.push_str(safe); } else { send(heading.push(opening.push(filter.push(safe), false), false)); }
+                        } else if isolated {
+                            line.push_str(safe);
+                        } else {
+                            let visible = private.push(filter.push(safe), false);
+                            send(heading.push(agency.push(visible, false), false));
+                        }
                     }).await?;
                 if isolated {
                     // A cancelled receiver must not be polled by the next request.
                     if end.timings.is_none() {break}
                     if line.trim().is_empty() || prose::planning(&line) { return Err("invalid narration".into()); }
-                    let part = request.dialogue(&line);
+                    let mut part = agency.push(request.dialogue(&line), true);
+                    if part.trim().is_empty() && rerolls > 0 { part = agency.unshown(); }
+                    if part.trim().is_empty() { continue; }
                     let out = if told.is_empty() { part } else { format!("\n\n{part}") };
                     told.push_str(&out);
                     let _ = on_text.send(out);
                 } else {
-                    send(heading.push(opening.push(filter.finish(), true), true));
+                    let visible = private.push(filter.finish(), true);
+                    send(heading.push(agency.push(visible, true), true));
+                    // Nothing but the player's own turn told again: written anew once ("invalid
+                    // narration"). Asked again already, a retelling still beats no reply at all.
+                    if rerolls > 0 && told.trim().is_empty() { told.push_str(&agency.unshown()); if !told.is_empty() { let _ = on_text.send(told.clone()); } }
                 }
                 if let Some(t) = end.timings.as_ref().filter(|t| t["api"].as_bool() == Some(true)) {
                     eprintln!("[ai] narrator via API, build={build_ms}ms gen={} ({:.1} t/s)", t["predicted_n"], t["predicted_per_second"].as_f64().unwrap_or(0.0));
@@ -4912,10 +4939,21 @@ pub async fn ai_author(ai: State<'_, AiState>, story: StoryIn, passage: PassageI
     // longer, the whole message growing from 1212 to 1426 characters (playtest 3).
     let shorter = crate::world::words::any(&instructions, &["shorter", "short", "brief", "briefer", "trim", "cut", "condense", "tighten", "concise", "fewer words", "less wordy", "shorten"]);
     let budget = if shorter { (passage.selected.len() / 4).clamp(8, 1400) as u32 } else { (passage.selected.len() / 3 + 40).clamp(32, 1400) as u32 };
+    // What the player wrote is already on the page above. Only a passage of whole sentences can be
+    // read for it: a highlight from the middle of one is left as it's written.
+    let whole = |s: &str| s.trim_end_matches([' ', '”', '"', '’', ')', '*']).ends_with(['.', '?', '!', '…']);
+    let opens = passage.before.trim_end_matches([' ', '\t']);
+    let player = story.history.last().filter(|m| m.role == "player" && !m.afterword && whole(passage.selected.trim()) && (opens.is_empty() || opens.ends_with('\n') || whole(opens)));
     let mut body = profiles::prose(SLOT_MISC, &prompt, budget, 0.8, &bans);
     body["stop"] = json!(["<turn|>", "<|turn>", "</rewrite>", "<rewrite>"]);
     let (text, cut) = llama::complete_full(&ai.http, &ai.engine.narrator, body).await?;
+    // Nothing left to use counts as no rewrite, and the page asks again.
     prose::replacement(&passage.selected, &text, cut)
+        .and_then(|text| match player {
+            Some(m) => echo::rewritten(&m.text, &story.profile.perspective, &story.player.name, &instructions, &passage.selected, text),
+            None => Some(text),
+        })
+        .filter(|t| t.trim() != passage.selected.trim())
         .ok_or_else(|| "No complete rewrite was returned. The original passage is unchanged.".to_string())
 }
 

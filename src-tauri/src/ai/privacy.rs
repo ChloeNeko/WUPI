@@ -215,13 +215,8 @@ pub(super) fn shared_text(history: &[MessageIn], i: usize) -> Cow<'_, str> {
     if m.role == "narrator" && super::prose::planning(&m.text) { return Cow::Borrowed(""); }
     let previous = i.checked_sub(1).map(|j| &history[j]).filter(|p| p.role == "player" && m.role == "narrator");
     if speech::confided(&m.text) {
-        // Indirect speech can carry the secret outside quotation marks too.
-        let plain: String = speech::pieces(&speech::without_messages(&m.text)).into_iter().map(|(said, s)| if said { "“…”" } else { s }).collect();
-        let mut out = String::new();
-        for sentence in plain.split_inclusive(['.', '?', '!', ';', '\n']) {
-            if speech::confided(sentence) { out.push_str(" (private exchange) ") } else { out.push_str(sentence) }
-        }
-        return Cow::Owned(out);
+        let answer = previous.is_some_and(|p| speech::confided(&p.text));
+        return Cow::Owned(whispered(&speech::without_messages(&m.text), answer, previous.map_or("", |p| &p.text)));
     }
     if previous.is_some_and(|p| speech::confided(&p.text)) {
         return Cow::Borrowed("(private reply)");
@@ -232,6 +227,151 @@ pub(super) fn shared_text(history: &[MessageIn], i: usize) -> Cow<'_, str> {
         Some(p) => speech::without_message_reply(&p.text, text),
         None => speech::without_messages(text),
     }
+}
+
+/// A sentence of a reply, with the words said in it.
+struct Told {
+    text: String,
+    line: usize,
+    quoted: bool,
+    /// It says itself that it was kept from the others.
+    confided: bool,
+    hidden: bool,
+}
+
+/// A reply as its sentences. A quotation belongs to the sentence around it, and closes it when it
+/// ends one and something new begins.
+fn sentences(text: &str) -> Vec<Told> {
+    fn close(out: &mut Vec<Told>, text: &mut String, quoted: &mut bool, line: usize) {
+        if !text.is_empty() {
+            let text = std::mem::take(text);
+            out.push(Told { confided: speech::confided(&text), text, line, quoted: std::mem::take(quoted), hidden: false });
+        }
+    }
+    let mut out = Vec::new();
+    for (line, part) in text.split_inclusive('\n').enumerate() {
+        let (mut sentence, mut quoted, mut ended) = (String::new(), false, false);
+        for (said, piece) in speech::pieces(part) {
+            if said {
+                // “One,” “two.”: a quotation right after a finished one starts afresh.
+                if ended {
+                    close(&mut out, &mut sentence, &mut quoted, line);
+                }
+                sentence.push_str(piece);
+                (quoted, ended) = (true, piece.trim_end_matches(['"', '”', '»', ' ']).ends_with(['.', '?', '!', '…']));
+                continue;
+            }
+            if ended && piece.trim_start().starts_with(char::is_uppercase) && !ATTRIBUTED.is_match(piece) {
+                close(&mut out, &mut sentence, &mut quoted, line);
+            }
+            ended = ended && piece.trim().is_empty();
+            for bit in piece.split_inclusive(['.', '?', '!', ';']) {
+                sentence.push_str(bit);
+                if bit.ends_with(['.', '?', '!', ';']) {
+                    close(&mut out, &mut sentence, &mut quoted, line);
+                }
+            }
+        }
+        close(&mut out, &mut sentence, &mut quoted, line);
+    }
+    out
+}
+
+/// “Bar the door!” Mira whispers. The name after the line says whose it is.
+static ATTRIBUTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*\p{Lu}[\p{L}'’-]*(?: \p{Lu}[\p{L}'’-]*)? (?:\p{L}+ly )?(?:whisper|confid|say|said|ask|add|repl|answer|murmur|mutter|breath|continu)\p{L}*\b").unwrap());
+
+/// Signs that a whisper is a secret, and not only somebody's soft voice.
+static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)\b(?:privately|in private|in confidence|confid(?:e|es|ed|ing)|only to|out of earshot|secret\p{L}*|conspir\p{L}*|ears?|overhear\p{L}*|eavesdrop\p{L}*",
+        r"|(?:lean|bend|step|draw|pull|mov|shift|press)\p{L}* (?:\p{L}+ ){0,3}?(?:in|close|closer|near|nearer)",
+        r"|glanc\p{L}* (?:around|about|at the (?:door|others)|over)|check\p{L}* (?:the door|over)|so (?:that )?(?:no one|nobody|only)|(?:no one|nobody)(?: else)?|only you|just you|(?:the )?others (?:can|could|can['’]t|won['’]t|do not|don['’]t))\b"
+    )).unwrap()
+});
+
+/// It goes on as quietly as it began.
+static QUIET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:adds?|added|continu(?:e|es|ed)|finish(?:es|ed)|goes on|went on|breath(?:e|es|ed)|murmur\p{L}*|mutter\p{L}*|softly|quietly|hush\p{L}*|undertone|under (?:her|his|their|my|your) breath)\b").unwrap()
+});
+
+/// The text without what was confided in it. The whisper goes, and what plainly goes on from it;
+/// what the same person said aloud before or after it, the storyteller has to remember having
+/// said, or it says it again (friend's logs, Dec 2026). A soft voice in the middle of an open talk
+/// took the whole of it away. `all`: it answers a confidence, so none of it was aloud. `asked` is
+/// what the player had just said for all to hear: words from there are nobody's secret.
+fn whispered(text: &str, all: bool, asked: &str) -> String {
+    let mut told = sentences(text);
+    let lines = told.last().map_or(0, |t| t.line + 1);
+    // How a sentence reads without its quotations, and how many words that is.
+    let around: Vec<String> = told.iter().map(|t| speech::pieces(&t.text).into_iter().filter(|(said, _)| !said).map(|(_, p)| p).collect()).collect();
+    let words = |i: usize| around[i].split_whitespace().filter(|w| w.contains(char::is_alphanumeric)).count();
+    let mut strict = vec![all; lines];
+    for (i, t) in told.iter().enumerate().filter(|(_, t)| t.confided) {
+        // The sentences beside it say what kind of whisper it is.
+        let near = (i.saturating_sub(1)..(i + 2).min(told.len())).filter(|&j| told[j].line == t.line);
+        strict[t.line] |= near.into_iter().any(|j| SECRET.is_match(&around[j]));
+    }
+    for t in &mut told {
+        t.hidden = t.quoted && (strict[t.line] || t.confided);
+    }
+    let speaks: Vec<bool> = (0..lines).map(|l| told.iter().any(|t| t.line == l && t.quoted)).collect();
+    // Onward from the whisper, then back from it: a line with less than two sentences between is
+    // still the whisper. In a paragraph of its own it is when next to nothing stands around it.
+    for back in [false, true] {
+        let order: Vec<usize> = if back { (0..told.len()).rev().collect() } else { (0..told.len()).collect() };
+        // The paragraph of the last whisper, the sentences since, and whether its words are still to come.
+        let mut from: Option<(usize, usize, bool)> = None;
+        for i in order {
+            let (line, quoted) = (told[i].line, told[i].quoted);
+            if told[i].confided || told[i].hidden {
+                from = Some((line, 0, !quoted && !speaks[line]));
+                continue;
+            }
+            let Some((at, between, awaited)) = from else { continue };
+            if !quoted {
+                if !told[i].text.trim().is_empty() {
+                    from = Some((at, between + 1, awaited));
+                }
+                continue;
+            }
+            let goes_on = if line == at {
+                between < 2 || QUIET.is_match(&around[i])
+            } else {
+                awaited || !back && ((words(i) <= 4 && told.iter().filter(|t| t.line == line && !t.quoted && !t.text.trim().is_empty()).count() == 0) || QUIET.is_match(&around[i]))
+            };
+            told[i].hidden = goes_on;
+            from = goes_on.then_some((line, 0, false));
+        }
+    }
+    // Whatever says the whispered words again gives them away. Those already said for all to hear
+    // are no secret.
+    let plain = |s: &str| -> Vec<String> { s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect() };
+    let mut open: std::collections::HashSet<String> = if all { Default::default() } else { speech::spoken(asked).iter().flat_map(|s| plain(s)).collect() };
+    let mut secret = String::new();
+    for t in told.iter().filter(|t| t.quoted) {
+        let said = speech::spoken(&t.text);
+        if t.hidden {
+            let kept: Vec<String> = said.iter().flat_map(|s| plain(s)).filter(|w| !open.contains(w)).collect();
+            secret += &format!("“{}”", kept.join(" "));
+        } else if secret.is_empty() {
+            open.extend(said.iter().flat_map(|s| plain(s)));
+        }
+    }
+    for t in told.iter_mut().filter(|t| t.quoted && !t.hidden) {
+        t.hidden = speech::echoes(&secret, &t.text);
+    }
+    // A sentence goes whole, the words in it with it. No mark stands where they were: the
+    // storyteller takes it for speech and writes it back.
+    let mut out = String::with_capacity(text.len());
+    for t in &told {
+        if t.hidden || t.confided {
+            out.push_str(" (private exchange) ");
+            out.push_str(if t.text.ends_with('\n') { "\n" } else { "" });
+        } else {
+            out.push_str(&t.text);
+        }
+    }
+    out
 }
 
 /// A line from a different point of view is still personal even if its
@@ -258,7 +398,8 @@ pub(super) fn group_history(history: &[MessageIn], i: usize) -> Cow<'_, str> {
         let (mut said, mut sentence) = (String::new(), String::new());
         let mut close = |said: &mut String, sentence: &mut String| {
             let told = speech::around(sentence);
-            if personal(&told) || sighting(&told) {
+            // No mark stands in for the words: the storyteller would write it back as speech.
+            if personal(&told) || sighting(&told) || hidden && speech::has_speech(sentence) {
                 public.push_str(said);
                 public.push_str(" (personal account) ");
             } else {
@@ -406,6 +547,45 @@ mod tests {
         let whispered = |i| (super::super::story::render_scene(&h, i, &Default::default(), false), super::super::story::render_whole(&h, i, &Default::default()));
         assert!(!whispered(0).0.contains("copper") && whispered(0).1.contains("The key is copper."));
         assert!(!whispered(1).0.contains("Copper") && whispered(1).1.contains("“Copper,” she breathes."));
+    }
+
+    #[test]
+    fn a_whisper_only_quiets_its_own_paragraph() {
+        let h = told(&[
+            "I open the door. “Did the ferry come in?”",
+            "Mira sets down the lamp. “The ferry sank at dawn,” she says.\n\nRain taps the glass. Her voice drops to a near-whisper. “Pell was aboard.”\n\nShe straightens. “Coffee?”\n\n“You knew Pell,” she says to the window. The lamp gutters.",
+            "I sit down.",
+            "She pours. Her voice falls to a whisper.\n\n“The key is copper.” She pushes the cup over.\n\n“Milk?” She reaches for the jug on the shelf.",
+            "I wait.",
+            "“The code is copper,” Mira whispers.\n\n“Under the mill,” she adds.\n\n“Nobody else knows.”\n\nBrenna slams the door and stamps the snow off her boots. “Cold night!”",
+        ]);
+        let seen = shared_text(&h, 1);
+        for kept in ["The ferry sank at dawn", "Rain taps the glass.", "She straightens. “Coffee?”", "The lamp gutters."] {
+            assert!(seen.contains(kept), "{kept}: {seen}");
+        }
+        assert!(!seen.contains("aboard") && !seen.contains("knew Pell") && !seen.contains('…'), "{seen}");
+        let seen = shared_text(&h, 3);
+        assert!(!seen.contains("copper") && seen.contains("She pours.") && seen.contains("She pushes the cup over.") && seen.contains("“Milk?”"), "{seen}");
+        // The rest of a whisper is still the whisper.
+        let seen = shared_text(&h, 5);
+        assert!(!seen.contains("copper") && !seen.contains("mill") && !seen.contains("Nobody") && seen.contains("“Cold night!”"), "{seen}");
+        // A soft voice in the middle of open talk takes only its own words. A secret takes more.
+        let h = told(&[
+            "I sit down. “Did Pell give you trouble?”",
+            "“P-Pell was... thorough,” she whispers, almost fondly. A cart rattles by outside. The cat stirs on the sill. “So many lists. He counts the spoons.” She pours the tea. “Pell means well.”",
+            "I nod.",
+            "She leans close and whispers. “The key is copper.” She looks at the lamp. The rain has stopped. The boards creak. “Under the mill.”",
+        ]);
+        let seen = shared_text(&h, 1);
+        assert!(!seen.contains("thorough") && seen.contains("“So many lists. He counts the spoons.”") && seen.contains("“Pell means well.”"), "{seen}");
+        let seen = shared_text(&h, 3);
+        assert!(!seen.contains("copper") && !seen.contains("mill") && seen.contains("The rain has stopped."), "{seen}");
+        // What it reads back has no stand-in for the words it can't see, and no empty reply.
+        let read = |h: &[MessageIn], i| super::super::story::render_scene(h, i, &Default::default(), true);
+        assert!(!read(&h, 1).contains("(private") && !read(&h, 1).contains('…'), "{}", read(&h, 1));
+        let h = told(&["I whisper to Oda, “The key is copper.”", "“Copper,” Oda says.", "I tell Pell, “The sign is violet.”", "“Violet,” Pell says.\nBrenna wipes the bar."]);
+        assert!(read(&h, 1).contains("too quietly") && !read(&h, 1).to_lowercase().contains("copper"));
+        assert!(!read(&h, 3).contains('…') && !read(&h, 3).contains("(personal") && read(&h, 3).contains("Brenna wipes the bar."), "{}", read(&h, 3));
     }
 
     #[test]

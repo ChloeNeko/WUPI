@@ -97,6 +97,119 @@ pub(crate) fn eating_out(text: &str, recent: &str, place: &str) -> bool {
     words::any(&deed, &["we eat", "we ate", "we are eating", "i eat", "our meal", "her meal", "his meal", "my meal", "our food", "her food", "his food", "my food", "my plate", "finish the food", "finished the food", "food is brought", "food arrives", "food comes", "the waiter", "the waitress", "the checkbook", "the menu"])
 }
 
+// An explicit, completed indoor arrival can disambiguate a move that the
+// interpreter attached to a familiar exit instead. Do not infer a trip from
+// a destination mentioned in speech, an intended trip or a room's door.
+pub(crate) fn completed_room(text: &str) -> Option<String> {
+    static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+        r"(?m)(?:^|[.!?;]\s*|\n)\s*(?:then )?(?:i|we) (?:finally |both )?",
+        r"(?:(?:enter(?:ed)?|step(?:ped)? into|walk(?:ed)? into) (?:the |a )?(?<room>(?:[\pL-]+ ){0,3}(?:elevator|lift|lab|laboratory|room|chamber|office|hallway|corridor))",
+        r"|reach(?:ed)? (?:the )?(?<lift>elevator|lift) (?:as |and )(?:[^.!?;\n]{0,64} )?step(?:ped)? in)",
+        r"(?:[.!;,\n]| as | where | and (?:i|we) |$)"
+    )).unwrap()
+    });
+    if speech::is_ooc(text) {
+        return None;
+    }
+    let deed = done(text);
+    let cap = ENTRY.captures_iter(&deed).last()?;
+    let room = cap.name("room").or_else(|| cap.name("lift"))?.as_str();
+    if room.split_whitespace().any(|w| matches!(w, "and" | "or" | "to" | "from" | "a" | "the" | "into" | "past" | "through" | "of")) {
+        return None;
+    }
+    let tail = &deed[cap.get(0)?.end()..];
+    if words::any(tail, &["leave", "left", "head to", "go to", "step out", "get out", "walk out", "exit", "turn back"]) {
+        return None;
+    }
+    Some(capitalized(room.split_whitespace()))
+}
+
+/// A room as somebody says it: what sets it apart ("mineral"), and what kind of room it is.
+/// "Her", "the next" or "the dark" room is only a room.
+fn room_words(name: &str) -> (Vec<String>, String) {
+    const VAGUE: &[&str] = &[
+        "my", "our", "your", "her", "his", "their", "its", "this", "that", "next", "other", "another", "same", "last", "first", "second", "third", "nearest", "opposite", "adjoining", "adjacent", "whole", "entire",
+        "small", "little", "tiny", "big", "large", "huge", "vast", "long", "narrow", "wide", "dark", "dim", "darkened", "bright", "lit", "empty", "quiet", "silent", "cold", "warm", "cool", "hot", "old", "new",
+        "dusty", "clean", "sterile", "open", "strange", "familiar", "the", "a", "an",
+    ];
+    let mut words: Vec<String> = super::build::simplify(name).split_whitespace().map(String::from).collect();
+    let kind = words.pop().unwrap_or_default();
+    words.retain(|w| !VAGUE.contains(&w.as_str()) && !w.ends_with("ly"));
+    (words, kind)
+}
+
+/// Whether `place` can be the room the player means by `room`: "the hallway" is the Main
+/// Corridor when that's where the way leads, "the mineral lab" is Mineral Laboratory B.
+pub(crate) fn may_mean(room: &str, place: &str) -> bool {
+    let (apart, kind) = room_words(room);
+    let place = super::build::simplify(place);
+    let has = |list: &[&str]| place.split(' ').any(|w| list.contains(&w));
+    let fits = match kind.as_str() {
+        "room" => true,
+        "chamber" => has(&["chamber", "chambers", "room"]),
+        "hallway" | "corridor" => has(&["hallway", "corridor", "hall", "passage", "passageway", "walkway"]),
+        "lab" | "laboratory" => has(&["lab", "labs", "laboratory", "laboratories"]),
+        "elevator" | "lift" => has(&["elevator", "elevators", "lift", "lifts"]),
+        k => has(&[k]),
+    };
+    fits && apart.iter().all(|w| place.split(' ').any(|p| p == w || p.strip_suffix('s') == Some(w)))
+}
+
+pub(crate) fn respect_arrival(intent: &mut super::resolve::Intent, scene: &Scene) {
+    if scene.in_combat
+        || scene.speech_only
+        || intent.ooc
+        || intent.goes != "leaves"
+        || (!intent.actions.iter().any(|a| a.kind == "move") && intent.travel.is_none())
+    {
+        return;
+    }
+    let Some(name) = completed_room(&intent.words) else { return };
+    if scene.here.as_ref().is_some_and(|(_, here)| may_mean(&name, here)) {
+        return;
+    }
+    // The interpreter saw the ways out and the places known here. Where it read them to a place
+    // the player's words fit, it's that place, by its own name.
+    let known = |id: Option<i64>| id.and_then(|t| scene.thing(t)).filter(|x| matches!(x.kind, Kind::Exit | Kind::Place)).is_some_and(|x| may_mean(&name, &x.name));
+    if intent.actions.iter().any(|a| a.kind == "move" && known(a.target))
+        || intent.travel.as_ref().is_some_and(|t| known(t.to) || t.to.is_none() && may_mean(&name, &t.to_name))
+    {
+        return;
+    }
+    let mut fits = scene.things.iter().filter(|x| matches!(x.kind, Kind::Exit | Kind::Place) && may_mean(&name, &x.name));
+    let (apart, kind) = room_words(&name);
+    let to = match (fits.next(), fits.next()) {
+        // Anything is "the room".
+        _ if apart.is_empty() && kind == "room" => return,
+        (Some(one), None) => Some(one.local),
+        // Two could be meant, or it's a bare "the hallway" that nothing here is: the
+        // interpreter's reading stands. A lift is the one room a building has without saying.
+        (Some(_), Some(_)) => return,
+        (None, _) if apart.is_empty() && !matches!(kind.as_str(), "elevator" | "lift") => return,
+        (None, _) => None,
+    };
+    // Only what sets the room apart goes into the name of a new one: "the dark mineral room".
+    let name = capitalized(apart.iter().map(String::as_str).chain([kind.as_str()]));
+    // Keep real intermediate steps when explicitly named. A guessed exit
+    // out of a lift is not a second, unrelated destination.
+    let deed = speech::without(&intent.words);
+    intent.actions.retain(|a| {
+        a.kind != "move" || a.target.and_then(|t| scene.thing(t)).is_some_and(|x| x.kind == Kind::Exit && words::mentions(&deed, &x.name))
+    });
+    intent.travel = Some(super::resolve::Travel { to, to_name: name, method: "walk".into(), place: None });
+}
+
+fn capitalized<'a>(words: impl Iterator<Item = &'a str>) -> String {
+    words
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl Scene {
     pub(crate) fn accompanying(&self, text: &str, focus: Option<&str>) -> Vec<i64> {
         // Someone who stays is said to, or isn't the one going: "without her", "she doesn't come".
@@ -182,6 +295,79 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_guessed_exit_cannot_replace_the_room_the_player_entered() {
+        let w = World::in_memory().unwrap();
+        w.ensure_player("Wren", "Elevator").unwrap();
+        let scene = w.scene().unwrap();
+        let mut intent: super::super::resolve::Intent = serde_json::from_value(serde_json::json!({
+            "goes":"leaves", "actions":[{"kind":"move","target_name":"unrelated lobby"}]
+        }))
+        .unwrap();
+        intent.words = "We enter the mineral room as I put the bag down.".into();
+        respect_arrival(&mut intent, &scene);
+        intent.normalize(&scene);
+        assert!(intent.actions.iter().all(|a| a.kind != "move"));
+        assert_eq!(intent.travel.unwrap().to_name, "Mineral Room");
+    }
+
+    #[test]
+    fn a_place_the_players_words_fit_keeps_its_own_name() {
+        use super::super::resolve::{Intent, Thing, Travel};
+        let w = World::in_memory().unwrap();
+        w.ensure_player("Wren", "Loading Dock").unwrap();
+        let mut scene = w.scene().unwrap();
+        let next = scene.things.iter().map(|t| t.local).max().unwrap_or(0) + 1;
+        let thing = |n: i64, kind, name: &str| Thing { local: next + n, kind, id: 70 + n, name: name.into(), attitude: String::new(), qty: 1, equipped: false, far: false, owner: None };
+        scene.things.extend([thing(0, Kind::Exit, "Director's Office"), thing(1, Kind::Exit, "Main Corridor"), thing(2, Kind::Place, "Mineral Laboratory B")]);
+        // What was typed, what the interpreter picked, and where it has to lead.
+        for (words, pick, to) in [
+            ("I step into the hallway.", 1, "Main Corridor"),
+            ("I step into the office and shut the door.", 0, "Director's Office"),
+            ("We walk into the lab.", 2, "Mineral Laboratory B"),
+            ("We enter the mineral room as rain falls.", 2, "Mineral Laboratory B"),
+            ("I step into the room.", 0, "Director's Office"),
+            ("I walk into her room.", 1, "Main Corridor"),
+            // Picked wrongly, while the place the words name is right there.
+            ("We enter the mineral room as rain falls.", 1, "Mineral Laboratory B"),
+            ("I step into the hallway.", 0, "Main Corridor"),
+            // Named apart from everything known: somewhere new.
+            ("We enter the cryo lab.", 1, "Cryo Lab"),
+            ("I enter the dark cryo chamber.", 0, "Cryo Chamber"),
+            ("I step into the elevator.", 1, "Elevator"),
+        ] {
+            let mut i = Intent { goes: "leaves".into(), words: words.into(), ..Default::default() };
+            if pick == 2 {
+                i.travel = Some(Travel { to: Some(next + 2), to_name: String::new(), method: "walk".into(), place: None });
+            } else {
+                i.actions = serde_json::from_value(serde_json::json!([{"kind": "move", "target": next + pick}])).unwrap();
+            }
+            respect_arrival(&mut i, &scene);
+            i.normalize(&scene);
+            let mut ends: Vec<String> = i.actions.iter().filter(|a| a.kind == "move").filter_map(|a| a.target.and_then(|t| scene.thing(t))).map(|x| x.name.clone()).collect();
+            ends.extend(i.travel.iter().map(|t| t.to_name.clone()));
+            assert_eq!(ends, [to], "{words}");
+        }
+        assert!(!may_mean("Mineral Lab", "Mineral Baths") && !may_mean("Cryo Room", "Mineral Laboratory B") && may_mean("Corridor", "the East Hallway"));
+    }
+
+    #[test]
+    fn an_arrival_needs_an_actual_destination() {
+        assert_eq!(completed_room("We reach the next floor. We enter the mineral room as I put down my bag.").as_deref(), Some("Mineral Room"));
+        assert_eq!(completed_room("We reach the elevator as I ring the bell and step in.").as_deref(), Some("Elevator"));
+        for s in [
+            "I want to enter the lab.",
+            "If we enter the room, run.",
+            "“We enter the lab.”",
+            "I enter the lab code.",
+            "We reach the elevator and wait.",
+            "I enter the lab. I leave again.",
+            "I enter the room number.",
+        ] {
+            assert_eq!(completed_room(s), None, "{s}");
+        }
+    }
+
     #[test]
     fn narration_and_plans_do_not_count_as_completed_actions() {
         assert!(finished_meal("Time skip 10 mins\nWe finish the food as she remembers."));

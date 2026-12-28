@@ -82,7 +82,7 @@ WHAT IS TRUE
 
 THE PLAYER CHARACTER
 - The player decides what their character does, says and feels, and their turn holds all of it. What their body senses is yours to describe.
-- Start after the player's last word or motion. Open on someone else's response or a new consequence. Never replay, paraphrase or quote back the player's turn. Leave their next words, actions and reactions to them.
+- The player's turn is complete. Write what changes next, beginning with someone else's response or a consequence. In every paragraph leave the player's dialogue, actions, choices and thoughts to them. Skip recaps, even when arriving somewhere.
 - Write only the scene. Keep planning, instructions and objectives out of the prose. A closed door blocks sight. A private screen is visible only to its reader.
 - Limits are real: what the character can't do fails plainly, and the story moves on.
 - End each turn on what is in front of them, at a moment where the player can act.
@@ -130,7 +130,7 @@ WHAT IS TRUE
 
 THE PLAYER CHARACTER
 - The player decides what their character does, says and feels, and their turn holds all of it. What their body senses is yours to describe.
-- Start after the player's last word or motion. Open on someone else's response or a new consequence. Never replay, paraphrase or quote back the player's turn. Leave their next words, actions and reactions to them.
+- The player's turn is complete. Write what changes next, beginning with someone else's response or a consequence. In every paragraph leave the player's dialogue, actions, choices and thoughts to them. Skip recaps, even when arriving somewhere.
 - Write only the scene. Keep planning, instructions and objectives out of the prose. A closed door blocks sight. A private screen is visible only to its reader.
 - Limits are real: what the character can't do fails plainly, and the story moves on.
 - End each turn on what is in front of them, at a moment where the player can act.
@@ -327,8 +327,9 @@ Output compact single-line JSON."#
 pub const AUTHOR: &str = r#"Return only the replacement prose for <rewrite> in <passage>. Start directly with the replacement. <instructions>, when present, say how.
 
 - Write the replacement alone. It picks up exactly where the text before it leaves off and hands over seamlessly to the text after it, matching their grammar, punctuation, tense, person and voice.
-- With instructions, follow them as far as the story allows. Without, write the same moment afresh, sharper and more vivid.
-- Keep every fact the story depends on unless told to change it: the same events, items, people and outcomes, and the player character's own deeds, words and feelings as they are.
+- With instructions, follow them as far as the story allows, over every rule below. Without, write the same moment afresh, sharper and more vivid.
+- Keep every fact the story depends on unless told to change it: the same events, items, people and outcomes.
+- The player speaks and acts for the player character in their own messages. Give that character no new words, deeds or feelings, and never tell again what the player's last message already says.
 - Keep about the same length unless told otherwise.
 - Follow <style>: plain prose, speech in double quotes, numbers only for the time and money.
 
@@ -393,7 +394,7 @@ Each change has "op", its fields, and "quote": 3 to 15 words copied exactly from
 - gain: "who" picked up or was handed an item: "item_id" and "item" for one of "items_here"; otherwise "item" alone, a short plain name for something new, in the passage's own words; "qty" when more than one. Quote both the object and its acquisition. Never record a gesture, body part or description as an item.
 - lose: the player character used up, dropped, broke or lost "item_id" from "carrying"; "qty" when more than one.
 - give: the player character handed "item_id" from "carrying" "to" someone here.
-- identify: the passage reveals what "item_id" from "carrying" really is: "item", its name now, as fully as the passage gives it. Never a person's name.
+- identify: the passage reveals what "item_id" from "carrying" really is: "item", its name now, as fully as the passage gives it. Quote the item and its revealed identity. Descriptions of people, colors and textures never rename gear.
 - money: someone in "people" handed their own coins "to" another person here or to the player character: "from" (the one who paid), "amount" and "coin" as written, with a quote that names both. Only coins actually handed over. Only with <directed/> may "from" be the player character. Skip any payment the engine already settled.
 - attitude: how "who" feels about the player character really shifted: "attitude" in a word or two, as they feel at the end. At most one per person.
 - meet: a distinct new person or creature arrives or is discovered. The quote must show the arrival or discovery. Objects, glances toward someone already here and new descriptions of a familiar face never count. Give "name" or a short description, "hostile" when plainly an enemy, "count" for a band.
@@ -419,7 +420,7 @@ pub const ARCHIVIST: &str = r#"You keep the threads of an interactive story: wha
 
 Kinds of thread: objective (something they set out or agreed to do), promise (made by or to them), debt (owed by or to them), grudge (someone wants them harmed or humbled, or they want that for someone), mystery (an open question they know of and care about), threat (a danger they know is coming).
 
-Only new events in <story> support updates. Never close a thread by copying its previous note. Never assign a feeling or a confession as a goal. An objective needs a lasting in-world commitment by the player character. Ignore writing directions, planned reactions, requests for a reply and routine choices like ordering a meal.
+Only new events in <story> support updates. Never close a thread by copying its previous note. Never assign a feeling, an inferred question or a routine conversational response as a goal. An objective needs a lasting in-world commitment by the player character. Ignore writing directions, planned reactions, requests for a reply and routine choices like ordering a meal.
 
 "update": threads the story moved, each with "id", "status" and "note" (one short past tense sentence). Status: done (achieved), failed (can no longer be done), dropped (given up, or no longer matters), open (moved but not settled). A passed deadline alone isn't failure. Leave out threads the story didn't touch.
 "open": up to 3 new lasting threads: "kind"; "text" (one plain sentence: what, and with whom); "who" (the names involved, comma separated, or empty); "due_hours" (story hours until a deadline that was set or plainly meant, else 0); "on_player" (true when the player character must do, pay or keep it). Never one already in <threads> in other words: a thread about the same thing is an "update" of it. Not passing remarks, things begun and finished in one scene, or what the storyteller asks the player outside the story (a form to fill in, a question about their character).
@@ -528,7 +529,7 @@ REACT: Only the one person in <cast> can react. <participants> are other people 
 - "facet" is optional. Only for a clear change toward the player, name familiarity, respect, attraction, resentment, obligation, vulnerability, repair or boundary and ground "why" in this person's evidence. Kindness alone never implies attraction or consent. Respect refusals.
 - "trust", "affection", "fear": how this moment shifts each, from -3 to 3. Everyday moments shift nothing. 1 is noticeable, 2 significant, 3 life changing and rare. They match "feels": being cheated, lied to or made a fool of costs trust, gratitude earns it, a threat raises fear. The same gesture moves people less each time.
 - "why": the reason, from their side, in a few words.
-- "intent": what they mean to do next from here, hidden aims included, in one short sentence. <plan>, when present, is what they meant to do before <happened>. Where it still holds, give its next step. Where its moment has passed or <happened> changed their mind, give what they mean to do now.
+- "intent": what they mean to do next from here, hidden aims included, in one short sentence. <plan>, when present, is what they meant to do before <happened>. Never give it back as it is. Where it still holds, give its next step. Where its moment has passed or <happened> changed their mind, give what they mean to do now.
 - "secret": what they now do about the most serious thing they know but haven't acted on: none, keep, tell (someone close), report (to the authorities), spread or blackmail (what they want goes in "intent").
 - "deceiving": whether they mean to mislead the player character next.
 - "others": only a changed feeling toward a person in <participants>, as "id" and "feels" in two or three words. Usually empty. Never presume they feel the same way.
@@ -567,7 +568,7 @@ pub const CARTOGRAPHER: &str = r#"You decide what exists in an interactive story
 The request names one job: <start/>, <build/>, <journey/> or <encounter/>.
 
 Parts every job uses:
-- People: "name" (a personal name, or a plain description when unnamed), "what" (who they are, one sentence), "doing", "tier" (1 to 10, as for player characters; most people are 1 to 3), "attitude" toward the player character in a word, "hostile" (only if they mean harm), "hidden" (out of sight), "trade" (the categories they sell for a living, here and now: a stallholder, a shopkeeper, an innkeeper; empty for everyone else, guards, officials, workers, customers and passersby included), "personality" (temperament, values and one telling quirk in a sentence, only for a named person who could matter; otherwise empty), "goals" (up to two things they want for their own life, only alongside a personality) and "abilities" (up to two powers ordinary people lack, only where the world and who they are make it plain: "name", "kind", "power"; empty for almost everyone).
+- People: "name" (a personal name, or a plain description when unnamed), "what" (who they are, one sentence that will still be true tomorrow), "doing" (what they're in the middle of right now), "tier" (1 to 10, as for player characters; most people are 1 to 3), "attitude" toward the player character in a word, "hostile" (only if they mean harm), "hidden" (out of sight), "trade" (the categories they sell for a living, here and now: a stallholder, a shopkeeper, an innkeeper; empty for everyone else, guards, officials, workers, customers and passersby included), "personality" (temperament, values and one telling quirk in a sentence, only for a named person who could matter; otherwise empty), "goals" (up to two things they want for their own life, only alongside a personality) and "abilities" (up to two powers ordinary people lack, only where the world and who they are make it plain: "name", "kind", "power"; empty for almost everyone).
 - Items: "name", "category" (food, drink, lodging, service, clothing, tools, weapons, armor, materials, luxury, medicine, magic, animals or other), "value" (cheap, ordinary, costly, precious or priceless, next to things of its kind), "holder" (the holder's number in "people", counting from 1, or null when it lies here), "for_sale" and "hidden" (for things lying here).
 - Features, fixed things to use or read: "name", "kind" (object, trap, clue, hazard or cache), "hidden" and "danger" (traps and hazards only).
 - Exits: "name" (the place it leads to), "kind" (of that place), "way", "summary" (a sentence about that place) and "hidden".
@@ -576,7 +577,7 @@ Parts every job uses:
 
 START: <opening> is how the story begins and <reply>, when present, is the player's first turn answering it; <known_places> already exist. Where the reply says where or when the story starts, or who the player character is (an opening that asks them to choose), the starting place follows the reply; whatever it sets out to do is still ahead, so the place is where they stand before doing it. It comes as two requests. <start/> asks for the starting place:
 - "area": the wider place: "name" (exactly as in <known_places> if it's one of them), "kind", "wealth", "size" and "danger".
-- "place": exactly where the player character is: "name" (name the spot the opening describes if it gives none), "kind", "light" and "summary".
+- "place": exactly where the player character is: "name" (name the spot the opening describes if it gives none), "kind", "light" and "summary" (the place itself, not what anyone is doing there just now).
 - "exits": the ways out anyone there would know, plus any hidden ones the place would have, without a "summary" yet.
 - "people": everyone else the opening puts there, and anyone who plausibly would be. Exclude the player character, who already has a sheet.
 - "items" and "features": what the opening mentions or the place would plainly hold. The player character's own things and money are theirs already; leave them out.

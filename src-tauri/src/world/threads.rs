@@ -139,6 +139,10 @@ fn invented_objective(kind: &str, text: &str) -> bool {
         "continue the discussion", "continue the conversation", "continue the exchange", "continue the intense", "continue the intimate",
         "continue talking", "continue discussing", "engage in physical", "engage in intima", "fulfill the current thread"]
         .iter().any(|prefix| text.starts_with(prefix)) ||
+        // A narrator's inference about a glance is not a request the player
+        // accepted. Do not feed it back as an obligation on every turn.
+        (text.contains("unspoken question") && (text.contains("respond to") || text.contains("answer "))) ||
+        (text.starts_with("determine ") && text.contains("response to the question") && text.contains("emotional state")) ||
         ((text.starts_with("admit that ") || text.starts_with("confess that ")) &&
             super::words::any(&text, &["feel", "fear", "secretly", "emotion"])) ||
         (["respond to ", "reply to ", "answer "].iter().any(|p| text.starts_with(p)) && super::words::any(&text, &["utterance", "trailing words", "text message", "texts"])) ||
@@ -586,6 +590,9 @@ mod tests {
         assert!(w.update_thread(&update, &[id]).unwrap());
         update.status = "done".into();
         assert!(!w.update_thread(&update, &[id]).unwrap());
+        assert!(invented_objective("objective", "Respond to her unspoken question about the coast."));
+        assert!(invented_objective("objective", "Determine Mira's response to the question and gauge her emotional state."));
+        assert!(!invented_objective("objective", "Answer the council's question under oath tomorrow."));
         assert!(invented_objective("objective", "Admit that Wren feels a tremor of fear."));
         assert!(!invented_objective("promise", "Admit that the mayor fears the sea."));
         // Filler the Architect kept opening (friend's logs, Dec 2026), and goals that look like it.

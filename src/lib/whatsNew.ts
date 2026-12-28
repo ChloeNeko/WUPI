@@ -17,6 +17,28 @@ export interface News {
 
 export const WHATS_NEW: News[] = [
   {
+    version: "0.5.5",
+    hello: "Your stories listen to you even better now!",
+    items: [
+      {
+        title: "Your Lines Stay Yours",
+        text: "The storyteller repeats what you just said and did a lot less now. All the new and exciting bits stay right where they are!",
+      },
+      {
+        title: "Rewrite Listens",
+        text: "Highlight some words, tell me not to repeat you, and I'll really leave your part out this time.",
+      },
+      {
+        title: "Rooms You Know",
+        text: "Walk back into a place from your story and it's the same cozy spot, not a funny copy of it.",
+      },
+      {
+        title: "Friends Who Keep Up",
+        text: "Characters remember more of what they told you, and they don't get stuck in their very first pose anymore. Yay!",
+      },
+    ],
+  },
+  {
     version: "0.5.4",
     hello: "A tiny update to make your stories extra comfy!",
     items: [

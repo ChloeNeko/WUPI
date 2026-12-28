@@ -387,11 +387,21 @@ pub fn offscreen_schema(ids: &[i64], places: &[i64]) -> Value {
 }
 
 /// A plan given back unchanged this many times in a row isn't shown again: the next one is new.
-const PLAN_REPEATS: u32 = 2;
+/// At two, one plan ran for three turns on end (friend's logs, Dec 2026).
+const PLAN_REPEATS: u32 = 1;
 
-/// A plan whatever its case and punctuation.
+/// A plan whatever its case, punctuation and little words: "I will tell him" is "To tell him".
 fn plan_mark(intent: &str) -> String {
-    format!("{:x}", fnv(&super::build::simplify(intent)))
+    const LITTLE: [&str; 21] = ["i", "ill", "will", "would", "to", "the", "a", "an", "my", "he", "she", "they", "him", "her", "them", "his", "their", "is", "am", "are", "going"];
+    let plain = super::build::simplify(intent);
+    let said = plain.split_whitespace().filter(|w| !LITTLE.contains(w)).collect::<Vec<_>>().join(" ");
+    format!("{:x}", fnv(if said.is_empty() { &plain } else { &said }))
+}
+
+/// What someone is in the middle of ("tapping a tablet by the door"), unlike where life has them:
+/// away on an errand, held, at work for the player or traveling with them. Those last.
+fn momentary(activity: &str) -> bool {
+    !["held captive by ", "away: ", "working at ", "traveling with "].iter().any(|s| activity.starts_with(s))
 }
 
 struct Mind {
@@ -649,6 +659,59 @@ impl World {
         Ok(format!("\n<plan>{}</plan>", m.intent.replace(['<', '>'], " ")))
     }
 
+    /// Whether life has them there for good (`momentary`), whoever wrote the words: the
+    /// Cartographer's "working at the loom" is only a moment.
+    fn lasting(&self, id: i64, activity: &str) -> Result<bool> {
+        Ok(!momentary(activity)
+            && self
+                .db
+                .prepare_cached("SELECT 1 FROM party WHERE entity_id=?1 UNION ALL SELECT 1 FROM errands WHERE agent_id=?1 AND status IN('out','held') UNION ALL SELECT 1 FROM jobs WHERE worker_id=?1 AND status='active'")
+                .map_err(err)?
+                .exists([id])
+                .map_err(err)?)
+    }
+
+    /// What someone was in the middle of is over once they've answered to something: a first pose
+    /// was still being sent many replies after they'd left the room (friend's logs, Dec 2026). What the replies say since is where they are now.
+    fn pose_over(&self, id: i64) -> Result<()> {
+        let activity: Option<String> = self.db.prepare_cached("SELECT activity FROM npc_minds WHERE entity_id = ?1").map_err(err)?.query_row([id], |r| r.get(0)).optional().map_err(err)?;
+        if activity.is_some_and(|a| !a.is_empty() && !self.lasting(id, &a).unwrap_or(true)) {
+            self.db.execute("UPDATE npc_minds SET activity = '' WHERE entity_id = ?1", [id]).map_err(err)?;
+        }
+        Ok(())
+    }
+
+    /// What someone is doing, for an arrival: nothing when the storyteller was already told it on
+    /// an earlier one (`poses_told`). A routine keeps its own hours, so it always counts.
+    pub(super) fn doing_now(&self, id: i64) -> Result<String> {
+        let found: Option<(String, String)> = self
+            .db
+            .prepare_cached("SELECT doing, activity FROM current_minds WHERE entity_id = ?1")
+            .map_err(err)?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(err)?;
+        let Some((doing, activity)) = found else { return Ok(String::new()) };
+        let told = doing == activity && self.meta(&format!("pose_told:{id}"))? == Some(format!("{:x}", fnv(&doing))) && !self.lasting(id, &doing)?;
+        Ok(if told { String::new() } else { doing })
+    }
+
+    /// Marks what the people here are doing as told. Call after the arrival's note is written,
+    /// with the turn set.
+    pub(crate) fn poses_told(&self, loc: i64) -> Result<()> {
+        let mut stmt = self.db.prepare_cached("SELECT m.entity_id, m.activity FROM npc_minds m JOIN entities e ON e.id = m.entity_id WHERE e.location_id = ?1 AND m.activity <> ''").map_err(err)?;
+        let here: Vec<(i64, String)> = stmt.query_map([loc], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)?;
+        for (id, activity) in here {
+            // Someone out of sight, or on a routine just then, hasn't been told of.
+            let routine: bool = self.db.prepare_cached("SELECT doing <> activity FROM current_minds WHERE entity_id = ?1").map_err(err)?.query_row([id], |r| r.get(0)).map_err(err)?;
+            if routine || self.knowledge("entity", id)?.is_none_or(|k| k == super::fog::SENSED) {
+                continue;
+            }
+            self.set_meta(&format!("pose_told:{id}"), &format!("{:x}", fnv(&activity)))?;
+        }
+        Ok(())
+    }
+
     /// How many reactions in a row gave this plan back as it was.
     fn plan_repeats(&self, id: i64, intent: &str) -> Result<u32> {
         let kept = self.meta(&format!("plan_kept:{id}"))?.unwrap_or_default();
@@ -780,6 +843,7 @@ impl World {
                     ],
                 )
                 .map_err(err)?;
+            self.pose_over(r.id)?;
             // Only attributed dialogue and observed events enter long-term evidence.
             if let Some(p) = player {
                 self.act_on_secret(r.id, p, &r.secret)?;
@@ -1260,12 +1324,15 @@ mod tests {
         assert!(w.cast_block(&[oda], "Wren", false).unwrap().contains("Feels: The rain has her on edge.\nIntends: Bar the cellar door."));
         assert!(w.people_note(town, p, "Wren").unwrap().unwrap().contains("Intends: Bar the cellar door."));
 
-        // Given back twice as it was, its moment is gone: the next plan is a new one.
-        take(&mut w, answer("Wren is stalling.", "bar the cellar door"));
+        // One with something new in it is its next step, and goes on.
+        take(&mut w, answer("Wren is stalling.", "Bar the cellar door, then wake Pell."));
+        assert!(w.plan_block(oda).unwrap().contains("wake Pell"));
+        take(&mut w, answer("Wren is stalling.", "Bar the cellar door."));
         assert!(!w.plan_block(oda).unwrap().is_empty());
-        take(&mut w, answer("Enough of this.", "Bar the cellar door."));
+        // Given back as it was, its moment is gone: the next plan is a new one.
+        take(&mut w, answer("Enough of this.", "I will bar the cellar door"));
         assert!(w.plan_block(oda).unwrap().is_empty());
-        w.undo(&["n3".into()]).unwrap();
+        w.undo(&["n4".into()]).unwrap();
         assert!(!w.plan_block(oda).unwrap().is_empty(), "taken back with its turn");
         take(&mut w, answer("Enough of this.", "Bar the cellar door."));
         assert!(w.plan_block(oda).unwrap().is_empty());
@@ -1278,6 +1345,43 @@ mod tests {
             take(&mut w, Reaction { deceiving: true, ..answer("Wren suspects nothing.", "Bar the cellar door.") });
         }
         assert!(!w.plan_block(oda).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_first_pose_ends_and_a_way_of_life_does_not() {
+        let (mut w, town, _, oda) = town();
+        let pose = |w: &World, words: &str| w.db.execute("UPDATE npc_minds SET activity = ?2 WHERE entity_id = ?1", params![oda, words]).unwrap();
+        let (told, asked) = (|w: &World| w.scene_note(town).unwrap(), |w: &World| w.react_block(oda, "Wren").unwrap());
+        pose(&w, "Shaking the rain from her coat.");
+        // The arrival tells it once, and she still has it while she first answers.
+        assert!(told(&w).contains("Shaking the rain") && asked(&w).contains("Doing: Shaking"));
+        w.set_turn("n1", "").unwrap();
+        w.poses_told(town).unwrap();
+        w.set_turn("", "").unwrap();
+        assert!(!told(&w).contains("Shaking the rain") && asked(&w).contains("Doing: Shaking"), "{}", told(&w));
+        // Once she has answered, it's over.
+        w.set_turn("n2", "").unwrap();
+        w.apply_reactions(&[react(oda, 0, 0, 0)], &[oda]).unwrap();
+        w.set_turn("", "").unwrap();
+        assert!(!asked(&w).contains("Doing:"), "{}", asked(&w));
+        w.undo(&["n2".into(), "n1".into()]).unwrap();
+        assert!(told(&w).contains("Shaking the rain") && asked(&w).contains("Doing: Shaking"), "taken back with its turns");
+        // Something new to be doing is told again.
+        w.poses_told(town).unwrap();
+        pose(&w, "Counting the takings.");
+        assert!(told(&w).contains("Counting the takings"));
+        // Traveling with the player lasts, however often she answers. Working a loom does not.
+        w.db.execute("INSERT INTO party (entity_id, role, status, joined_at) VALUES (?1, 'companion', 'with', 0)", [oda]).unwrap();
+        for (words, lasts) in [("traveling with Wren", true), ("back from an errand", false)] {
+            pose(&w, words);
+            w.poses_told(town).unwrap();
+            w.apply_reactions(&[react(oda, 0, 0, 0)], &[oda]).unwrap();
+            assert_eq!((told(&w).contains(words), asked(&w).contains(words)), (lasts, lasts), "{words}");
+        }
+        w.db.execute("DELETE FROM party", []).unwrap();
+        pose(&w, "working at the loom");
+        w.apply_reactions(&[react(oda, 0, 0, 0)], &[oda]).unwrap();
+        assert!(!asked(&w).contains("loom"));
     }
 
     #[test]

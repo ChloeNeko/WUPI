@@ -171,7 +171,11 @@ pub fn turn(role: &str, body: &str) -> String {
 pub const MODEL_OPEN: &str = "<|turn>model\n<|channel>thought\n<channel|>";
 
 pub fn model_turn(text: &str) -> String {
-    format!("{MODEL_OPEN}{}<turn|>\n", untag(&clean(text)))
+    let shown = super::sanitize::without_redactions(text);
+    // A reply that was all confidence still answered. An empty turn would teach the storyteller
+    // to say nothing.
+    let shown = if shown.trim().is_empty() && !text.trim().is_empty() { "The answer comes too quietly for anyone else to hear.".into() } else { shown };
+    format!("{MODEL_OPEN}{}<turn|>\n", untag(&clean(&shown)))
 }
 
 /// Story text as the narrator reads it in the history: angle brackets become lookalikes, so a
@@ -588,6 +592,24 @@ pub fn cued_turn(text: &str, cue: &[String], note: &str) -> String {
     if note.is_empty() { turn("user", &body) } else { turn("user", &format!("{body}\n<gm>\n{note}\n</gm>")) }
 }
 
+/// Place the handoff at the current solo turn, after the reference material.
+/// Never put this in saved notes, recollections, or the shared cast prefix.
+pub(super) fn anchor_reply(prompt: &mut String) {
+    let Some((_, tail)) = prompt.rsplit_once("<|turn>user\n") else { return };
+    if !tail.starts_with("<player>\n") || tail.contains("<decree>") || tail.contains("<direction>") || tail.contains("<craft>Answer the question") {
+        return;
+    }
+    let suffix = if tail.ends_with("</gm><turn|>\n") { "</gm><turn|>\n" } else { "<turn|>\n" };
+    if !tail.ends_with(suffix) {
+        return;
+    }
+    prompt.truncate(prompt.len() - suffix.len());
+    if suffix == "<turn|>\n" {
+        prompt.push_str("\n<gm>\n")
+    }
+    prompt.push_str("<craft>Continue after the player's last move. Write only other characters' responses and new consequences. Leave every player line, choice and gesture to the player.</craft>\n</gm><turn|>\n");
+}
+
 /// A message the player sends after the epilogue, outside the story.
 pub fn afterword_turn(text: &str) -> String {
     turn("user", &format!("<afterword>\n{}\n</afterword>", untag(&clean(text))))
@@ -667,7 +689,14 @@ pub fn author_prompt(s: &StoryIn, before: &str, selected: &str, after: &str, use
     let sys = system(prompt::AUTHOR, &(style_block(s) + &world_block(s, 1200)));
     let story = transcript(s, &s.history, 4);
     let note = clean(user_note);
-    let note = if note.is_empty() { String::new() } else { format!("\n<instructions>{note}</instructions>") };
+    // Said in so many words where it's asked for: a small model reads "do not repeat me" beside a
+    // passage full of the repeats, and writes them again (friend's logs, Dec 2026).
+    let clear = if super::echo::unwanted(&note) {
+        " Leave out every sentence that says or does again what the player's last message in <story> says. Tell only what the others say and do, and what happens."
+    } else {
+        ""
+    };
+    let note = if note.is_empty() { String::new() } else { format!("\n<instructions>{note}{clear}</instructions>") };
     BOS.to_string()
         + &turn("system", &sys)
         + &turn(
@@ -1509,6 +1538,21 @@ mod kind_tests {
         }
         // Someone picked to answer it answers in the story.
         assert!(!cued_turn("What did Mira promise me?", &["Mira".to_string()], memory).contains("one brief sentence"));
+    }
+
+    #[test]
+    fn live_handoff_preserves_results_and_does_not_duplicate_gm_notes() {
+        for note in ["", "<outcome>The door jams.</outcome>"] {
+            let mut p = player_turn("I push the door.", note);
+            anchor_reply(&mut p);
+            assert!(p.contains(note) && p.contains("<craft>Continue after"));
+            assert_eq!(p.matches("<gm>").count(), 1);
+            assert!(p.ends_with("</gm><turn|>\n"));
+        }
+        let directed = player_turn("I push the door.", "<decree>Open.</decree>");
+        let mut p = directed.clone();
+        anchor_reply(&mut p);
+        assert_eq!(p, directed);
     }
 
     #[test]
