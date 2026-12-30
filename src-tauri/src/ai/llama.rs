@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
 use super::engine::Server;
+use super::prompts::live;
 
 /// How a streamed completion ended.
 pub struct StreamEnd {
@@ -52,6 +53,12 @@ async fn adds_bos(http: &reqwest::Client, s: &Server) -> bool {
     adds
 }
 
+/// Whether a system turn opens with exactly this prompt, whatever the player made of it: the
+/// style line under it starts on a line of its own.
+fn opens_with(system: &str, prompt: &str) -> bool {
+    system.strip_prefix(prompt).is_some_and(|rest| rest.starts_with(['\n', '<']))
+}
+
 /// The request as the local server should get it. Every prompt opens with a literal <bos>
 /// (compose::BOS), so it reads the same to the online API's converter and to a server that
 /// doesn't add one; a server that adds its own gets the prompt without it, or the model reads
@@ -63,12 +70,12 @@ async fn for_local(http: &reqwest::Client, s: &Server, body: &Value) -> Value {
     // after API routing so these are still narration requests when online.
     if body["id_slot"] == super::engine::SLOT_NARRATOR && body["prompt"].as_str()
         .and_then(|p| p.strip_prefix("<bos><|turn>system\n"))
-        .is_some_and(|p| p.starts_with(super::prompt::PERSONAL_ANSWER) || p.starts_with(super::prompt::PERSONAL_LINE) || p.starts_with(super::prompt::ACTION_ONLY)) {
+        .is_some_and(|p| [super::prompt::PERSONAL_ANSWER, super::prompt::PERSONAL_LINE, super::prompt::ACTION_ONLY].into_iter().any(|own| opens_with(p, &live(own)))) {
         body["id_slot"] = json!(super::engine::SLOT_MISC);
         // The game owns the speaker label for independent voices. Constrain
         // only a fresh local generation, not a name guard's partial retry.
         if body["prompt"].as_str().is_some_and(|p| p.ends_with(super::compose::MODEL_OPEN)
-            && p.split_once("<turn|>").is_some_and(|(system,_)| system.ends_with(super::prompt::LINE_ONLY) || system.ends_with(super::prompt::PERSONAL_LINE))) {
+            && p.split_once("<turn|>").is_some_and(|(system,_)| system.ends_with(&format!("\n{}", live(super::prompt::LINE_ONLY))) || system.ends_with(&*live(super::prompt::PERSONAL_LINE)))) {
             body["grammar"]=json!(r#"root ::= "\"" [^"\r\n\x5B\x5D]+ "\"""#);
         }
     }

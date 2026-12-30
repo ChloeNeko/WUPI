@@ -1,6 +1,6 @@
 //! Runs llama.cpp as two background processes:
-//! - the narrator server (model.gguf): every text job, one pinned slot per job
-//! - the embedder server (embed.gguf): memory and Codex search, on the CPU to keep VRAM for the narrator
+//! - the narrator server (local.gguf): every text job, one pinned slot per job
+//! - the embedder server (memory.gguf): memory and Codex search, on the CPU to keep VRAM for the narrator
 //!
 //! Both are tied to a Windows job object, so they die with WUPI even if it crashes. Their output
 //! goes into the session log (logs.rs).
@@ -690,6 +690,7 @@ fn spawn(name: &'static str, exe: &Path, args: Vec<String>, port: u16) -> Result
 pub struct Engine {
     pub narrator: Server,
     pub embedder: Server,
+    split_links: Mutex<Option<crate::setup::SplitLinks>>,
 }
 
 /// The stories' saved caches (`<story>.bin`) belong to the model that made them. Cache\model.txt
@@ -752,6 +753,10 @@ impl Engine {
         if family != super::gguf::Family::Gemma {
             p.interpreter_lora = None;
         }
+        let links = crate::setup::SplitLinks::prepare(&p.narrator_model, &p.kv_dir())?;
+        if let Some(first) = links.first() {
+            p.narrator_model = first.clone();
+        }
         let p = &p;
         INTERPRETER_LORA.store(p.interpreter_lora.is_some(), Ordering::SeqCst);
         if let Some(l) = &p.interpreter_lora {
@@ -760,7 +765,7 @@ impl Engine {
         let narrator = spawn("narrator", &p.server_exe, narrator_args(p, np, plan), np)?;
         let ep = free_port()?;
         let embedder = spawn("embedder", &p.server_exe, embed_args(p, ep), ep)?;
-        Ok(Engine { narrator, embedder })
+        Ok(Engine { narrator, embedder, split_links: Mutex::new(Some(links)) })
     }
 
     /// Online Only: no local servers at all. Narration and everything else that writes goes to
@@ -771,12 +776,15 @@ impl Engine {
         }
         INTERPRETER_LORA.store(false, Ordering::SeqCst);
         eprintln!("[ai] online only: no local engine, every call that writes goes to the API");
-        Ok(Engine { narrator: Server::offline("narrator"), embedder: Server::offline("embedder") })
+        Ok(Engine { narrator: Server::offline("narrator"), embedder: Server::offline("embedder"), split_links: Mutex::new(None) })
     }
 
     pub fn stop(&self) {
         self.narrator.kill();
         self.embedder.kill();
+        if let Ok(mut links) = self.split_links.lock() {
+            links.take();
+        }
     }
 }
 

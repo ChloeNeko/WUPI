@@ -200,8 +200,8 @@ export function LocalSection({ color, loaded }: { color: string; loaded: Loaded 
         )}
       </div>
       {problem && <Note error>{problem}</Note>}
-      {/* A new local model gets its own sampler (setup.rs): read again when the model changes. */}
-      <LocalTuning key={status.narrator.path ?? ""} color={color} />
+      {/* Low and High share local.gguf. Refresh even when only the preset changed. */}
+      <LocalTuning key={`${status.pick}:${status.narrator.path}:${status.narrator.size}`} color={color} />
     </>
   );
 }

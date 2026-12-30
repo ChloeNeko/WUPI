@@ -20,6 +20,8 @@
 
 use serde_json::json;
 
+use super::prompt;
+
 use crate::world::resolve::{Action, Intent, Kind, Scene, Thing, RISKY};
 use crate::world::words;
 
@@ -162,10 +164,10 @@ impl Look {
     /// The question the interpreter gets: neutral, so a no is as easy to give as a yes.
     pub fn question(self) -> &'static str {
         match self {
-            Look::Rest => "Does the player character rest or sleep this turn, and for how long?",
-            Look::Buy => "Does the player character buy or order anything this turn?",
-            Look::Attack => "Does the player character attack anyone this turn?",
-            Look::Leave => "Does the player character go somewhere else this turn, and where?",
+            Look::Rest => prompt::LOOK_REST,
+            Look::Buy => prompt::LOOK_BUY,
+            Look::Attack => prompt::LOOK_ATTACK,
+            Look::Leave => prompt::LOOK_LEAVE,
         }
     }
 

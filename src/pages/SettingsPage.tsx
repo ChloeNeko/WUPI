@@ -13,6 +13,7 @@ import {
   LoaderCircle,
   Palette,
   RotateCcw,
+  ScrollText,
   SlidersHorizontal,
   Sparkles,
   Upload,
@@ -27,6 +28,7 @@ import { Segmented } from "@/components/common/Segmented";
 import { Select } from "@/components/common/Select";
 import { LocalSection } from "@/components/settings/LocalSection";
 import { OnlineSection } from "@/components/settings/OnlineSection";
+import { PromptsSection } from "@/components/settings/PromptsSection";
 import { takeSettingsSection, type SettingsSection } from "@/lib/settingsSection";
 import { GeneralForm, ProfileForm } from "@/components/settings/ProfileForm";
 import { ConfirmButton, Divider, Note, Row, STATE, Value, Warning, size, useEngineInfo, type Loaded } from "@/components/settings/parts";
@@ -50,6 +52,7 @@ const SECTIONS: { id: Section; label: string; icon: LucideIcon }[] = [
   { id: "appearance", label: "Appearance", icon: Palette },
   { id: "local", label: "Local", icon: Cpu },
   { id: "online", label: "Online", icon: Cloud },
+  { id: "prompts", label: "Prompts", icon: ScrollText },
   { id: "storage", label: "Storage", icon: HardDrive },
   { id: "about", label: "About", icon: Info },
 ];
@@ -393,6 +396,7 @@ export function SettingsPage() {
           {section === "appearance" && <Appearance color={nav.color} />}
           {section === "local" && <LocalSection color={nav.color} loaded={loaded} />}
           {section === "online" && <OnlineSection color={nav.color} />}
+          {section === "prompts" && <PromptsSection color={nav.color} />}
           {section === "storage" && <Storage {...loaded} />}
           {section === "about" && <About color={nav.color} />}
         </div>

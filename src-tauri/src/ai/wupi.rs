@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tauri::State;
 
-use super::{compose, engine, llama, lock, profiles, prompt, queue, sanitize, Ai, AiState};
+use super::{compose, engine, llama, lock, profiles, prompt, prompts::live, queue, sanitize, Ai, AiState};
 use crate::world::assist::{self, AFFECTION, FEAR, GREED, HONESTY, TRUST};
 use crate::world::{memory, threads, words};
 
@@ -170,7 +170,7 @@ fn render(m: &MsgIn, current: bool) -> String {
 /// they stay cached, with thinking switched on), then as much of the conversation as fits,
 /// starting on something the user said.
 pub(super) fn wupi_prompt(input: &WupiIn) -> String {
-    let system = format!("<|think|>\n{}\n\n{}\n\n{}", prompt::WUPI, prompt::WUPI_GUIDE, prompt::WUPI_TOOLS);
+    let system = format!("<|think|>\n{}\n\n{}\n\n{}", live(prompt::WUPI), live(prompt::WUPI_GUIDE), live(prompt::WUPI_TOOLS));
     let last_user = input.messages.iter().rposition(|m| m.role == "user").unwrap_or(0);
     let parts: Vec<String> = input.messages.iter().enumerate().map(|(i, m)| render(m, i > last_user)).collect();
     let mut start = 0;

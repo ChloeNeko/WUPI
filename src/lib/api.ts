@@ -243,8 +243,8 @@ export const LOCAL_SAMPLERS: { key: keyof Omit<LocalConfig, "bannedWords">; labe
   { key: "dry", label: "DRY", min: 0, max: 2, step: 0.05 },
 ];
 
-/** What the Gemma narrator was tuned with: the fallback when the backend can't say. */
-export const LOCAL_DEFAULTS: Omit<LocalConfig, "bannedWords"> = { temperature: 1, topK: 64, topP: 1, minP: 0.1, repeatPenalty: 1, dry: 0.8, presencePenalty: 0 };
+/** Both Gemma 4 presets use these narration defaults. Keep in sync with local.rs. */
+export const LOCAL_DEFAULTS: Omit<LocalConfig, "bannedWords"> = { temperature: 1, topK: 64, topP: 0.95, minP: 0.05, repeatPenalty: 1, dry: 0.8, presencePenalty: 0 };
 
 /** The sampler the local model chosen now was made to write with (Gemma's or Qwen's). */
 export async function getLocalDefaults(): Promise<Omit<LocalConfig, "bannedWords">> {

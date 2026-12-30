@@ -1,6 +1,6 @@
 //! A multi-party exchange uses independent requests. Construct every prompt
 //! before generating the first line. Display order is not evidence of hearing.
-use super::{Ai, Open, Query, Resolved, StoryIn, compose, lock, note_key, prompt, sanitize, speech, story};
+use super::{Ai, Open, Query, Resolved, StoryIn, compose, lock, note_key, prompt, prompts::live, sanitize, speech, story};
 
 pub(super) struct Request {
     pub prompt: String,
@@ -93,7 +93,7 @@ impl Ai {
                     visible += &format!("<{tag}>{body}</{tag}>\n");
                 }
             }
-            let system = format!("{}\n{}", prompt::ACTION_ONLY, compose::style_block(s));
+            let system = format!("{}\n{}", live(prompt::ACTION_ONLY), compose::style_block(s));
             let input = compose::player_turn(&action, &visible);
             let prompt = format!("{}{}{}{}", compose::BOS, compose::turn("system", &system), input, compose::MODEL_OPEN);
             requests.push(Request { speaker: None, prompt });
@@ -108,7 +108,7 @@ impl Ai {
                     part.view,
                     compose::untag(&compose::clean(&part.heard))
                 );
-                let system = format!("{}{voice}\n{}\n{}", prompt::PERSONAL_ANSWER, compose::measure_line(s), prompt::LINE_ONLY);
+                let system = format!("{}{voice}\n{}\n{}", live(prompt::PERSONAL_ANSWER), compose::measure_line(s), live(prompt::LINE_ONLY));
                 format!("{}{}{}{}", compose::BOS, compose::turn("system", &system), compose::turn("user", &user), compose::MODEL_OPEN)
             } else {
                 let user = format!(
@@ -117,7 +117,7 @@ impl Ai {
                     part.view,
                     compose::untag(&compose::clean(&part.heard))
                 );
-                let system = format!("{}{voice}\n{}", prompt::PERSONAL_LINE, compose::measure_line(s));
+                let system = format!("{}{voice}\n{}", live(prompt::PERSONAL_LINE), compose::measure_line(s));
                 format!("{}{}{}{}", compose::BOS, compose::turn("system", &system), compose::turn("user", &user), compose::MODEL_OPEN)
             };
             requests.push(Request { speaker: Some(name), prompt });

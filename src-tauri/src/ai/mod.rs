@@ -37,7 +37,8 @@ mod place_names;
 pub mod phrases;
 mod privacy;
 pub(crate) mod profiles;
-mod prompt;
+pub(crate) mod prompt;
+pub mod prompts;
 mod prose;
 mod queue;
 mod radar;
@@ -1602,7 +1603,8 @@ impl Ai {
         }
         let looks = interpret::second_look(&deed, scene, &reading, voted);
         if !looks.is_empty() {
-            let questions: Vec<&str> = looks.iter().map(|l| l.question()).collect();
+            let asked: Vec<_> = looks.iter().map(|l| prompts::live(l.question())).collect();
+            let questions: Vec<&str> = asked.iter().map(|q| &**q).collect();
             eprintln!("[ai] interpreter second look: {}", questions.join(" "));
             let again = compose::interpreter_request(s, &state, text, said, &questions);
             match self.ask::<Intent>(queue::TURN, "interpreter second look", || profiles::interpreter(&again, 400, 0.1, scene.schema())).await {
@@ -4282,6 +4284,25 @@ pub async fn ai_nudge_read(ai: State<'_, AiState>, story: StoryIn, text: String)
 pub fn ai_local_set(config: local::LocalConfig) -> Result<(), String> {
     crate::logs::line(&format!("[settings] local narrator: {}", serde_json::to_string(&config).unwrap_or_default()));
     local::set_config(config)
+}
+
+/// Settings > Prompts: every prompt there is, the player's profiles, and what the one in use lost.
+#[tauri::command]
+pub fn ai_prompts() -> prompts::Page {
+    prompts::page()
+}
+
+/// Settings > Prompts: saves the profiles and uses the picked one from the next request on. Answers
+/// the engine's words each changed prompt of it lost, by prompt.
+#[tauri::command]
+pub fn ai_prompts_set(ai: State<'_, AiState>, book: prompts::Book) -> Result<prompts::Lost, String> {
+    let before = compose::interpreter_prefix();
+    let lost = prompts::set(book)?;
+    // The interpreter's slot is warmed once a session: its new instructions are read ahead too.
+    if compose::interpreter_prefix() != before && let Ok(ai) = ai.get() {
+        ai.interpreter_warm.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+    Ok(lost)
 }
 
 /// Streams the narrator's next message through `on_text`. Resolves with the story's fate (did

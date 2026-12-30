@@ -209,6 +209,7 @@ fn ai_for(app: &AppHandle) -> Result<std::sync::Arc<ai::Ai>, String> {
     let _ = std::fs::create_dir_all(&data);
     ai::api::init(&data);
     ai::local::init(&data);
+    ai::prompts::init(&data);
     ai::phrases::init(&data);
     let paths = if s.online_only() {
         Ok(ai::engine::Paths::online(data))
@@ -245,7 +246,7 @@ pub fn run() {
             moved.iter().for_each(|m| logs::line(m));
             logs::line(&format!("[folder] {}", folder::root().display()));
             // Before the AI opens the models.
-            setup::tidy_models().iter().for_each(|n| logs::line(n));
+            setup::tidy_models(app.handle()).iter().for_each(|n| logs::line(n));
             // A restore that was cut off is settled before the AI or the page opens a story.
             backup::recover(&folder::data()).iter().for_each(|n| logs::line(n));
 
@@ -360,6 +361,10 @@ pub fn run() {
             ai::ai_api_profile_delete,
             ai::ai_local_get,
             ai::ai_local_set,
+            ai::ai_prompts,
+            ai::ai_prompts_set,
+            ai::prompts::ai_prompt_write,
+            ai::prompts::ai_prompts_design,
             ai::ai_nudge_read,
             ai::ai_memory_reset,
             ai::ai_narrate,

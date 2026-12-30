@@ -9,8 +9,8 @@ import { useSyncExternalStore } from "react";
  * tells the story too unless an online storyteller (Settings > Online) does. The engines (llama.cpp
  * for text, stable-diffusion.cpp for images) and the memory (EmbeddingGemma 2) come by themselves,
  * picked for the graphics card WUPI found, so the only choice left is the local model: Low (Gemma 4
- * E4B), which keeps track while an online storyteller narrates, High (Qwen 4 35B), which does both,
- * or Custom, one of the player's own. Its sampler follows the model chosen (setup.rs, local.rs).
+ * E4B), which keeps track while an online storyteller narrates, High (Gemma 4 26B-A4B), which does both,
+ * or Custom, one of the player's own. Its sampler follows the kind of model chosen (setup.rs, local.rs).
  * Where each is kept, and under which name, is setup.rs's.
  */
 
@@ -73,7 +73,7 @@ export interface Progress {
   total: number;
 }
 
-/* What WUPI downloads. Sizes are the files' own. */
+/* What WUPI downloads. Sizes are the files' own: setup/models.rs knows Low and High by them. */
 
 /** Low: Gemma 4 E4B. It keeps track of everything while an online storyteller tells the story. */
 export const LOW_MODEL = {
@@ -82,16 +82,11 @@ export const LOW_MODEL = {
   bytes: 6249794528,
 };
 
-/** High: Qwen 4 35B A3B (uncensored, Heretic v3, UD-Q4_K_XL). It keeps track and
-    tells the story. Two files: the model, then its n-gram table, which llama.cpp finds beside it. */
-const QWEN_REPO = "https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main";
+/** High: Gemma 4 26B-A4B (uncensored, Heretic ARA v2, Q4_K_M). It keeps track and tells the story. */
 export const HIGH_MODEL = {
-  name: "Qwen 4 (35B)",
-  urls: [
-    `${QWEN_REPO}/Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf`,
-    `${QWEN_REPO}/Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00002-of-00002.gguf`,
-  ],
-  bytes: 24719106144 + 11520258240,
+  name: "Gemma 4 (26B-A4B)",
+  url: "https://huggingface.co/DavCd/gemma-4-26B-A4B-it-heretic-ara-v2-GGUF/resolve/main/gemma-4-26B-A4B-it-heretic-ara-v2-Q4_K_M.gguf",
+  bytes: 17724664928,
 };
 
 /** The choices in order, as they're called on screen. */
@@ -429,7 +424,7 @@ function modelJob(status: SetupStatus, pick: Pick, link?: string): Job | null {
   if (pick === status.pick) return null;
   if (status[pick].ok) return { id: "narrator", key: pick, label: "Your Model", bytes: 0, run: () => switchModel(pick) };
   if (pick === "low") return job("The Low Model", LOW_MODEL.bytes, [LOW_MODEL.url]);
-  if (pick === "high") return job("The High Model", HIGH_MODEL.bytes, HIGH_MODEL.urls);
+  if (pick === "high") return job("The High Model", HIGH_MODEL.bytes, [HIGH_MODEL.url]);
   return null;
 }
 
@@ -599,5 +594,7 @@ export async function discardPlan(): Promise<void> {
     discarding = false;
     jobs = [];
     setPlan(EMPTY_PLAN);
+    // A new local model was already in: the AI stopped for it, so it starts on it now.
+    await startAi();
   }
 }

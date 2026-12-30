@@ -1,7 +1,7 @@
 //! A name collision must not reroll a room or its inhabitants. Continue
 //! the cached Cartographer conversation for just the affected names, then
 //! give the furnishings stage the corrected cast in its original order.
-use super::{Ai, compose, llama, profiles};
+use super::{Ai, compose, llama, profiles, prompt, prompts::{fill, live}};
 use crate::world::{
     build::{self, CastIn, EncounterIn, StartIn},
     delta,
@@ -126,8 +126,6 @@ fn apply(people: &mut [CastIn], existing: &[String], jobs: &[Repair], names: &[S
     changes
 }
 
-const ENCOUNTER_TASK: &str = "Only rename the person in the previous answer. Return exactly 1 fresh personal name in \"names\". Match their culture and role. No titles or descriptions.";
-
 /// Someone met on the road as a cast of one, or None when it isn't one person.
 fn encounter_cast(met: &EncounterIn) -> Option<Vec<CastIn>> {
     let person = met.kind == "person" && met.count <= 1;
@@ -163,9 +161,7 @@ impl Ai {
             return Vec::new();
         }
         let positions = jobs.iter().map(|j| (j.index + 1).to_string()).collect::<Vec<_>>().join(", ");
-        let task = format!(
-            "Only rename these people by position in the previous people array, counting from 1: {positions}. Return exactly {count} fresh personal names in that order in \"names\". Match each person's culture and role. Use distinct first names absent from the cast and names_taken. No titles or descriptions."
-        );
+        let task = fill(&live(prompt::RENAME_PEOPLE), &[("positions", &positions), ("count", &count.to_string())]);
         self.ask_names(priority, slot, prompt, answer, count, &task).await
     }
 
@@ -211,7 +207,7 @@ impl Ai {
         if jobs.is_empty() {
             return;
         }
-        let names = self.ask_names(super::queue::TURN, super::SLOT_BUILDER, prompt, answer, 1, ENCOUNTER_TASK).await;
+        let names = self.ask_names(super::queue::TURN, super::SLOT_BUILDER, prompt, answer, 1, &live(prompt::RENAME_PERSON)).await;
         let changes = apply(&mut cast, existing, &jobs, &names);
         rename_encounter(met, &cast, &changes);
     }

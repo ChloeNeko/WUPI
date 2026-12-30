@@ -10,6 +10,8 @@ interface AssistProps {
   color?: string;
   /** Writes and applies the field. Returns how to put back what it replaced, if anything. */
   run: (instructions: string) => Promise<(() => void) | void>;
+  /** Asks for instructions it can't do without, in these words. */
+  ask?: string;
   /** Where the instructions box opens from. */
   align?: "left" | "right";
   disabled?: boolean;
@@ -20,7 +22,7 @@ interface AssistProps {
  * The Designer's wand beside a field: optional instructions, then the AI writes it
  * (lib/designer.ts). What it replaced can be taken back with Undo for a little while.
  */
-export function Assist({ label, color = "var(--primary)", run, align = "right", disabled, className }: AssistProps) {
+export function Assist({ label, color = "var(--primary)", run, ask, align = "right", disabled, className }: AssistProps) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -28,12 +30,12 @@ export function Assist({ label, color = "var(--primary)", run, align = "right", 
   const [undo, setUndo] = useState<(() => void) | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    alive.current = true;
+    return () => {
       alive.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   const close = useCallback(() => {
     if (!busy) setOpen(false);
   }, [busy]);
@@ -47,7 +49,7 @@ export function Assist({ label, color = "var(--primary)", run, align = "right", 
   }, [undo]);
 
   const go = async () => {
-    if (busy) return;
+    if (busy || (ask && !note.trim())) return;
     setBusy(true);
     setFailed(false);
     log("info", `[player] ${label.toLowerCase()} with the AI${note.trim() ? `, asking "${note.trim()}"` : ""}`);
@@ -98,7 +100,7 @@ export function Assist({ label, color = "var(--primary)", run, align = "right", 
             className="chat-rw-input"
             type="text"
             autoFocus
-            placeholder={failed ? "Couldn't Write That, Try Again" : "Add Instructions (Optional)"}
+            placeholder={failed ? "Couldn't Write That, Try Again" : (ask ?? "Add Instructions (Optional)")}
             aria-label="Instructions"
             value={note}
             disabled={busy}

@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tauri::State;
 
 use super::compose::{self, attr, clean, turn, untag, CardIn, MessageIn, PersonIn, ProfileIn, StoryIn, BOS, MODEL_OPEN};
-use super::{engine, llama, lock, profiles, prompt, queue, sanitize, Ai, AiState};
+use super::{engine, llama, lock, profiles, prompt, prompts::live, queue, sanitize, Ai, AiState};
 
 /* Sections */
 
@@ -46,13 +46,13 @@ fn tags_for(kind: &str, cast: Option<&str>) -> &'static [&'static str] {
     }
 }
 
-fn sections_text(kind: &str, cast: Option<&str>) -> &'static str {
-    match kind_of(kind) {
+fn sections_text(kind: &str, cast: Option<&str>) -> std::borrow::Cow<'static, str> {
+    live(match kind_of(kind) {
         "world" => prompt::SECTIONS_WORLD,
         "scenario" => prompt::SECTIONS_SCENARIO,
         _ if is_group(kind, cast) => prompt::SECTIONS_GROUP,
         _ => prompt::SECTIONS_CHARACTER,
-    }
+    })
 }
 
 /// Every section a solo character, scenario or world can have, for the jobs that pick the kind.
@@ -67,7 +67,7 @@ fn card_tags() -> Vec<&'static str> {
 }
 
 fn all_sections() -> String {
-    [prompt::SECTIONS_CHARACTER, prompt::SECTIONS_SCENARIO, prompt::SECTIONS_WORLD].join("\n\n")
+    [prompt::SECTIONS_CHARACTER, prompt::SECTIONS_SCENARIO, prompt::SECTIONS_WORLD].map(live).join("\n\n")
 }
 
 /// The opening tag's name, when a trimmed line opens on one of ours.
@@ -345,12 +345,12 @@ fn card_block(tag: &str, d: &DraftIn, members: &[PersonIn]) -> String {
     out
 }
 
-fn instructions_block(i: &str) -> String {
+pub(super) fn instructions_block(i: &str) -> String {
     let i = clean(i);
     if i.is_empty() { String::new() } else { format!("<instructions>\n{}\n</instructions>\n", untag(&i)) }
 }
 
-fn whole_prompt(system: &str, user: &str) -> String {
+pub(super) fn whole_prompt(system: &str, user: &str) -> String {
     BOS.to_string() + &turn("system", system) + &turn("user", user.trim_end()) + MODEL_OPEN
 }
 
@@ -361,7 +361,7 @@ async fn ask_json(ai: &Ai, label: &str, prompt: &str, n: u32, schema: Value) -> 
 }
 
 /// The engine ready, and any story reply being written finished first.
-async fn ready(ai: &Ai) -> Result<(), String> {
+pub(super) async fn ready(ai: &Ai) -> Result<(), String> {
     ai.engine.narrator.ready().await?;
     ai.wait_narrator_idle().await;
     Ok(())
@@ -372,7 +372,7 @@ async fn write_intro(ai: &Ai, d: &DraftIn, members: &[PersonIn], player: Option<
     // Written for whoever plays the card next, unless it's for this player's own story.
     let player = player.cloned().map(super::privacy::public_player).unwrap_or(PersonIn { name: "{{user}}".into(), description: String::new() });
     let s = story_of(d, members, player, profile);
-    let system = format!("{}\n\n{}{}", prompt::DESIGNER_INTRO, compose::style_block(&s), compose::world_block(&s, 6000));
+    let system = format!("{}\n\n{}{}", live(prompt::DESIGNER_INTRO), compose::style_block(&s), compose::world_block(&s, 6000));
     let mut inner = String::new();
     if !premise.trim().is_empty() {
         inner += &format!("<premise>\n{}\n</premise>\n", untag(&clean(premise)));
@@ -424,7 +424,7 @@ async fn quick_start(ai: &Ai, input: QuickIn) -> Result<DraftOut, String> {
     if premise.is_empty() {
         return Err("there's nothing to start the story from".into());
     }
-    let system = format!("{}\n\n{}\n\n{}", prompt::DESIGNER, all_sections(), prompt::DESIGNER_QUICK);
+    let system = format!("{}\n\n{}\n\n{}", live(prompt::DESIGNER), all_sections(), live(prompt::DESIGNER_QUICK));
     let player = format!("<player name=\"{}\">\n{}\n</player>", attr(&clean(&input.player.name)), cut(&input.player.description, 2000));
     let user = format!("<premise>\n{}\n</premise>\n{player}", untag(&premise));
     let tags = card_tags();
@@ -495,7 +495,7 @@ async fn card_assist(ai: &Ai, input: AssistIn) -> Result<String, String> {
     let kind = kind_of(&d.kind);
     let cast = d.cast.as_deref();
     let tags = tags_for(kind, cast);
-    let system = format!("{}\n\n{}\n\n{}", prompt::DESIGNER, sections_text(kind, cast), prompt::DESIGNER_ASSIST);
+    let system = format!("{}\n\n{}\n\n{}", live(prompt::DESIGNER), sections_text(kind, cast), live(prompt::DESIGNER_ASSIST));
     let field = match input.field.as_str() {
         "name" => "name",
         "goal" => "goal",
@@ -544,7 +544,7 @@ pub struct FitIn {
 pub async fn ai_fit_character(ai: State<'_, AiState>, input: FitIn) -> Result<String, String> {
     let ai = ai.get()?;
     ready(&ai).await?;
-    let system = format!("{}\n\n{}", prompt::DESIGNER_FIT, prompt::SECTIONS_CHARACTER);
+    let system = format!("{}\n\n{}", live(prompt::DESIGNER_FIT), live(prompt::SECTIONS_CHARACTER));
     let schema = json!({ "type": "object", "properties": { "sections": sections_schema(&CHARACTER, 1, false) }, "required": ["sections"] });
     let v = ask_json(&ai, "designer fit", &whole_prompt(&system, &fit_request(&input)), 4200, schema).await?;
     let written = render("", &sections_of(&v["sections"], &CHARACTER, false), &CHARACTER);
@@ -585,7 +585,7 @@ pub async fn ai_person_assist(ai: State<'_, AiState>, input: PersonAssistIn) -> 
 async fn person_assist(ai: &Ai, input: PersonAssistIn) -> Result<String, String> {
     ready(ai).await?;
     let profile = input.kind == "profile";
-    let (system, tag, tags): (&str, &str, &[&str]) = if profile { (prompt::DESIGNER_PROFILE, "profile", &PROFILE) } else { (prompt::DESIGNER_PLAYER, "player", &PLAYER) };
+    let (system, tag, tags): (&'static str, &str, &[&str]) = if profile { (prompt::DESIGNER_PROFILE, "profile", &PROFILE) } else { (prompt::DESIGNER_PLAYER, "player", &PLAYER) };
     if profile && input.description.trim().is_empty() {
         return Err("there's nothing written to tidy yet".into());
     }
@@ -596,7 +596,7 @@ async fn person_assist(ai: &Ai, input: PersonAssistIn) -> Result<String, String>
         instructions_block(&input.instructions)
     );
     let schema = json!({ "type": "object", "properties": { "sections": sections_schema(tags, 1, false) }, "required": ["sections"] });
-    let v = ask_json(ai, if profile { "designer profile" } else { "designer player" }, &whole_prompt(system, &user), 3000, schema).await?;
+    let v = ask_json(ai, if profile { "designer profile" } else { "designer player" }, &whole_prompt(&live(system), &user), 3000, schema).await?;
     let written = render("", &sections_of(&v["sections"], tags, false), tags);
     if written.is_empty() {
         return Err("the description came back empty".into());
@@ -641,7 +641,7 @@ pub async fn ai_meter_assist(ai: State<'_, AiState>, input: MeterIn) -> Result<V
         },
         "required": ["name", "rises", "falls", "levels", "lowest", "highest", "start", "each_day", "harder"]
     });
-    let v = ask_json(&ai, "designer meter", &whole_prompt(prompt::DESIGNER_METER, &user), 400, schema).await?;
+    let v = ask_json(&ai, "designer meter", &whole_prompt(&live(prompt::DESIGNER_METER), &user), 400, schema).await?;
     meter_of(&v).ok_or_else(|| "the meter came back without a name".into())
 }
 
@@ -767,7 +767,7 @@ async fn lore_assist(ai: &Ai, input: LoreIn) -> Result<Value, String> {
     user += &instructions_block(&input.instructions);
     let entry = input.field == "entry";
     user += &if entry { format!("<write field=\"entry\" target=\"{}\"/>", attr(&input.target)) } else { "<write field=\"entries\"/>".to_string() };
-    let p = whole_prompt(prompt::DESIGNER_LORE, &user);
+    let p = whole_prompt(&live(prompt::DESIGNER_LORE), &user);
     let one = json!({
         "type": "object",
         "properties": {
@@ -860,7 +860,7 @@ async fn card_wizard(ai: &Ai, input: WizardIn) -> Result<WizardOut, String> {
     ready(ai).await?;
     let d = &input.draft;
     let s = story_of(d, &[], PersonIn { name: "{{user}}".into(), description: String::new() }, &input.profile);
-    let system = format!("{}\n\n{}\n\n{}\n\n{}", prompt::DESIGNER, all_sections(), prompt::DESIGNER_WIZARD, compose::style_block(&s).trim_end());
+    let system = format!("{}\n\n{}\n\n{}\n\n{}", live(prompt::DESIGNER), all_sections(), live(prompt::DESIGNER_WIZARD), compose::style_block(&s).trim_end());
     let mut user = card_block("draft", d, &[]);
     user += "<conversation>\n";
     let start = input.messages.len().saturating_sub(16);
@@ -965,9 +965,9 @@ async fn card_from_story(ai: &Ai, story: StoryIn) -> Result<DraftOut, String> {
     };
     let system = format!(
         "{}\n\n{}\n\n{}\n\n{}{}",
-        prompt::DESIGNER,
+        live(prompt::DESIGNER),
         all_sections(),
-        prompt::DESIGNER_FROM_STORY,
+        live(prompt::DESIGNER_FROM_STORY),
         compose::style_block(&story),
         compose::world_block(&story, 8000)
     );

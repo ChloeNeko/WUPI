@@ -1,6 +1,7 @@
 //! Personal evidence is journaled with the message that delivered it. Never infer a
 //! listener from a name inside a story, an internal thought, or a global memory hit.
 use super::{Result, World, clock, err, memory, minds, speech};
+use crate::ai::{prompt, prompts::live};
 use rusqlite::{params,OptionalExtension};
 
 type Roster = [(i64, String)];
@@ -866,9 +867,9 @@ impl World {
                 minds::mentioned(line, player) || minds::mentioned(line, "you") || minds::mentioned(line, "your")
             });
             let direction = if involves_player {
-                "Trust, affection and fear concern the player only. Put feelings about anyone else in others."
+                live(prompt::REACT_PLAYER)
             } else {
-                "The player did nothing here. Keep trust, affection and fear at zero. Record a change toward another participant only in others."
+                live(prompt::REACT_OTHERS)
             };
             let body =
                 format!("<react/>\n<time>{time}</time>\n{cast}\n<participants>{participants}</participants>\n<prior>{prior}</prior>\n<happened>{happened}</happened>\n{direction}");

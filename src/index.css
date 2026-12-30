@@ -3050,6 +3050,55 @@ body.touring .cat-button {
   from { opacity: 0; transform: translateY(-4px) scale(0.94); }
 }
 
+/* Settings > Prompts: a group's prompts, each opening in place. Nothing here clips, so a wand's
+   box can hang over the rows below. */
+.prompt-list {
+  margin-bottom: 16px;
+  border-radius: 18px;
+  border: 1px solid var(--border);
+  background: oklch(1 0 0 / 2%);
+  animation: prompts-in 260ms var(--ease-out) backwards;
+}
+.prompt-item + .prompt-item { border-top: 1px solid var(--border); }
+.prompt-name {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  align-items: center;
+  gap: 10px;
+  padding: 0 0 0 18px;
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-align: left;
+  color: var(--muted-foreground);
+  outline: none;
+  transition: color 200ms var(--ease-out);
+}
+.prompt-name:is(:hover, :focus-visible),
+.prompt-item[data-open="true"] .prompt-name { color: var(--foreground); }
+.prompt-text {
+  display: block;
+  field-sizing: content;
+  min-height: 0;
+  max-height: 58vh;
+  font-size: 14px;
+  line-height: 1.65;
+  animation: prompts-in 260ms var(--ease-out) backwards;
+}
+.prompt-word {
+  padding: 2px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--pastel-butter);
+  background: color-mix(in oklch, var(--pastel-butter) 12%, transparent);
+}
+@keyframes prompts-in {
+  from { opacity: 0; transform: translateY(-4px); }
+}
+
 /* Home: every way to begin in one row of equal buttons. Quick Play and the Card Wizard, which
    need no card made by hand, sit on the left, each lit softly in its own color, with a faint
    divider before New Character, New Scenario and New World. */

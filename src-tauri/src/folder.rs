@@ -107,7 +107,8 @@ pub fn load(p: &Path) -> PathBuf {
 
 /// The same place, however it's spelled (Windows paths ignore case).
 pub fn same(a: &Path, b: &Path) -> bool {
-    let norm = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().to_lowercase().trim_end_matches(['\\', '/']).to_string();
+    // The old path no longer exists after a move. Normalize separators even then.
+    let norm = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.components().collect()).to_string_lossy().to_lowercase().trim_end_matches(['\\', '/']).to_string();
     norm(a) == norm(b)
 }
 

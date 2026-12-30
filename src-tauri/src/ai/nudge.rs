@@ -23,7 +23,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::prompt;
+use super::{prompt, prompts::live};
 
 /// How frankly intimate and violent moments are written. "unchanged" leaves it as it was.
 pub const HEATS: [&str; 4] = ["unchanged", "fade", "tasteful", "explicit"];
@@ -200,7 +200,7 @@ pub fn note(this: Option<&Reading>, kept: &[Reading], event_routed: bool, people
     let mut decree: Vec<String> = Vec::new();
     // The newest word on heat wins: this turn's, else the last kept one that sets it.
     if let Some(h) = this.and_then(Reading::heat_line).or_else(|| kept.iter().rev().find_map(Reading::heat_line)) {
-        direction.push(h.to_string());
+        direction.push(live(h).into_owned());
     }
     let rows = kept.iter().map(|r| (r, false)).chain(this.map(|r| (r, true)));
     for (r, own) in rows {

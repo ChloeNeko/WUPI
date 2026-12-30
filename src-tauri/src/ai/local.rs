@@ -1,6 +1,6 @@
 //! The local narrator's own settings (Settings > Local): its sampler, and words it may
 //! never write. Kept in Data\Settings\local.json and read at every turn, so a change takes effect
-//! from the next reply. The defaults are the sampler the narrator was tuned with (profiles.rs).
+//! from the next reply. These settings apply only to the local narrator.
 //!
 //! Banned words are caught the way overused names are (names.rs): the stream is watched word by
 //! word and steered past one before any of it shows. That needs the local model's tokens, so it
@@ -39,18 +39,48 @@ impl Default for LocalConfig {
     }
 }
 
-/// The sampler each model family was made to write with. Gemma's is the one the narrator was
-/// tuned with; Qwen's is Qwen's own for replies without thinking (top_p and top_k trim, no min_p,
-/// a presence penalty against loops), with WUPI's DRY kept on top.
+/// Both HauhauCS E4B and DavCd 26B-A4B specify temperature 1, top_k 64 and
+/// top_p 0.95. WUPI adds a light relative cutoff for narration and uses DRY
+/// to discourage repeated phrases without penalizing individual names.
 pub fn defaults_for(f: Family) -> LocalConfig {
     match f {
-        Family::Gemma => LocalConfig { temperature: 1.0, top_k: 64, top_p: 1.0, min_p: 0.1, repeat_penalty: 1.0, dry: 0.8, presence_penalty: 0.0, banned_words: Vec::new() },
+        Family::Gemma => LocalConfig { temperature: 1.0, top_k: 64, top_p: 0.95, min_p: 0.05, repeat_penalty: 1.0, dry: 0.8, presence_penalty: 0.0, banned_words: Vec::new() },
         Family::Qwen => LocalConfig { temperature: 0.7, top_k: 20, top_p: 0.8, min_p: 0.0, repeat_penalty: 1.0, dry: 0.8, presence_penalty: 1.5, banned_words: Vec::new() },
     }
 }
 
-/// The local model changed (setup.rs): its sampler goes back to that model's own, and the banned
-/// words stay. Works before the engine has loaded these settings too.
+/// Mark new saves on disk only. Someone who deliberately sets the former
+/// defaults again should keep those values when the app restarts.
+fn save(file: &Path, config: &LocalConfig) -> Result<(), String> {
+    let mut value = serde_json::to_value(config).map_err(|e| e.to_string())?;
+    value["samplerVersion"] = 3.into();
+    let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+    super::story::write_atomic(file, &text).map_err(|e| e.to_string())
+}
+
+/// Before the first load, moves a Gemma's saved sampler to today's defaults, only when it still
+/// is exactly an older version's. Banned words are independent of how the model samples.
+pub fn upgrade_gemma(data: &Path) -> Result<(), String> {
+    let file = data.join("Settings").join("local.json");
+    let Some(value) = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) else {
+        return Ok(());
+    };
+    let (top_p, min_p) = match value.get("samplerVersion") {
+        None => (1.0, 0.1),
+        Some(version) if version == 2 => (0.95, 0.0),
+        _ => return Ok(()),
+    };
+    let Ok(saved) = serde_json::from_value::<LocalConfig>(value) else { return Ok(()) };
+    let fresh = LocalConfig { banned_words: saved.banned_words.clone(), ..defaults_for(Family::Gemma) };
+    let old = LocalConfig { top_p, min_p, ..fresh.clone() };
+    if saved == old {
+        save(&file, &fresh)?;
+    }
+    Ok(())
+}
+
+/// The local model changed to another family (setup.rs): its sampler goes back to that family's own,
+/// and the banned words stay. Works before the engine has loaded these settings too.
 pub fn reset_for(f: Family, data: &Path) -> Result<(), String> {
     let mut fresh = defaults_for(f);
     match LOCAL.get() {
@@ -65,8 +95,7 @@ pub fn reset_for(f: Family, data: &Path) -> Result<(), String> {
             if let Some(d) = file.parent() {
                 std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
             }
-            let text = serde_json::to_string_pretty(&fresh.checked()).map_err(|e| e.to_string())?;
-            super::story::write_atomic(&file, &text).map_err(|e| e.to_string())?;
+            save(&file, &fresh.checked())?;
             crate::logs::line("[local] sampler set to the new local model's own");
             Ok(())
         }
@@ -146,12 +175,12 @@ pub fn set_config(c: LocalConfig) -> Result<(), String> {
         c.banned_words.len(),
         if c.banned_words.len() == 1 { "" } else { "s" }
     ));
-    let text = serde_json::to_string_pretty(&c).map_err(|e| e.to_string())?;
+    save(&l.file, &c)?;
     if let Ok(mut cur) = l.config.write() {
         *cur = c;
     }
     l.saved.store(true, std::sync::atomic::Ordering::SeqCst);
-    super::story::write_atomic(&l.file, &text).map_err(|e| e.to_string())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -159,11 +188,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_unedited_legacy_sampler_is_upgraded() {
+        let data = std::env::temp_dir().join(format!("wupi-narrator-{}-{}", std::process::id(), rand::random::<u32>()));
+        let file = data.join("Settings").join("local.json");
+        let fresh = LocalConfig { banned_words: vec!["tapestry".into()], ..defaults_for(Family::Gemma) };
+        let old = LocalConfig { top_p: 1.0, min_p: 0.1, ..fresh.clone() };
+        let read = || serde_json::from_str::<LocalConfig>(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let legacy = |c: &LocalConfig| super::super::story::write_atomic(&file, &serde_json::to_string(c).unwrap()).unwrap();
+        legacy(&old);
+        upgrade_gemma(&data).unwrap();
+        assert_eq!(read(), fresh);
+        let custom = LocalConfig { temperature: 0.85, ..old.clone() };
+        legacy(&custom);
+        upgrade_gemma(&data).unwrap();
+        assert_eq!(read(), custom);
+        let mut previous = serde_json::to_value(&fresh).unwrap();
+        previous["samplerVersion"] = 2.into();
+        previous["minP"] = 0.0.into();
+        super::super::story::write_atomic(&file, &previous.to_string()).unwrap();
+        upgrade_gemma(&data).unwrap();
+        assert_eq!(read(), fresh);
+        previous["minP"] = 0.1.into();
+        super::super::story::write_atomic(&file, &previous.to_string()).unwrap();
+        upgrade_gemma(&data).unwrap();
+        assert_eq!(read().min_p, 0.1, "a custom cutoff survives the update");
+        save(&file, &old).unwrap();
+        upgrade_gemma(&data).unwrap();
+        assert_eq!(read(), old, "an intentional return to the old settings survives a restart");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir(file.parent().unwrap()).unwrap();
+        std::fs::remove_dir(data).unwrap();
+    }
+
+    #[test]
     fn settings_from_the_file_are_kept_in_range_and_words_are_single_and_lowercase() {
         let c: LocalConfig = serde_json::from_str(r#"{ "temperature": 9, "topK": 900, "minP": -1, "repeatPenalty": 0.5, "bannedWords": [" Ozone ", "ozone", "shivers down", "tapestry,", "", "don't"] }"#).unwrap();
         let c = c.checked();
         assert_eq!((c.temperature, c.top_k, c.min_p, c.repeat_penalty), (2.0, 200, 0.0, 1.0));
-        assert_eq!(c.top_p, 1.0, "left out: the default");
+        assert_eq!(c.top_p, 0.95, "left out: the default");
         assert_eq!(c.banned_words, ["ozone", "tapestry", "don't"]);
     }
 }

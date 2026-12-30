@@ -5,6 +5,7 @@
 use serde::Deserialize;
 
 use super::prompt;
+use super::prompts::{fill, live};
 use crate::world::speech;
 
 #[derive(Deserialize, Clone)]
@@ -237,20 +238,20 @@ fn system(instructions: &str, data: &str) -> String {
 pub fn style_block(s: &StoryIn) -> String {
     let p = &s.profile;
     let mut lines = vec![match p.perspective.as_str() {
-        "first" => prompt::STYLE_FIRST.to_string(),
-        "third" => prompt::STYLE_THIRD.to_string(),
-        _ => prompt::STYLE_SECOND.to_string(),
+        "first" => live(prompt::STYLE_FIRST).to_string(),
+        "third" => live(prompt::STYLE_THIRD).to_string(),
+        _ => live(prompt::STYLE_SECOND).to_string(),
     }];
     let pronouns = clean(&p.pronouns);
     if !pronouns.is_empty() {
-        lines.push(format!("{} {pronouns}.", prompt::STYLE_PRONOUNS));
+        lines.push(format!("{} {pronouns}.", live(prompt::STYLE_PRONOUNS)));
     }
     lines.push(match p.length.as_str() {
-        "short" => format!("{} {}", prompt::STYLE_SHORT, prompt::STYLE_PACE),
-        "long" => format!("{} {}", prompt::STYLE_LONG, prompt::STYLE_PACE),
+        "short" => format!("{} {}", live(prompt::STYLE_SHORT), live(prompt::STYLE_PACE)),
+        "long" => format!("{} {}", live(prompt::STYLE_LONG), live(prompt::STYLE_PACE)),
         // Flexible has no usual length to stray from: the moment is the measure.
-        "flexible" => prompt::STYLE_FLEXIBLE.to_string(),
-        _ => format!("{} {}", prompt::STYLE_MEDIUM, prompt::STYLE_PACE),
+        "flexible" => live(prompt::STYLE_FLEXIBLE).to_string(),
+        _ => format!("{} {}", live(prompt::STYLE_MEDIUM), live(prompt::STYLE_PACE)),
     });
     lines.push(measure_line(s).to_string());
     format!("<style>\n{}\n</style>\n", lines.join("\n"))
@@ -258,8 +259,8 @@ pub fn style_block(s: &StoryIn) -> String {
 
 /// Which measures distances, heights, weights and temperatures are told in, for whoever tells them.
 /// The world itself keeps kilometers.
-pub fn measure_line(s: &StoryIn) -> &'static str {
-    if s.profile.distance == "kilometers" { prompt::STYLE_METRIC } else { prompt::STYLE_IMPERIAL }
+pub fn measure_line(s: &StoryIn) -> std::borrow::Cow<'static, str> {
+    live(if s.profile.distance == "kilometers" { prompt::STYLE_METRIC } else { prompt::STYLE_IMPERIAL })
 }
 
 impl StoryIn {
@@ -446,11 +447,11 @@ pub fn personal_answer(s: &StoryIn, speaker: &str, question: &str, view: &str) -
     let voice = super::character::voice(s, speaker);
     let speaker = untag(&clean(speaker)).replace(['[', ']', '\r', '\n'], " ");
     let header = if matches!(s.card.kind.as_str(),"world"|"scenario") || s.card.cast.as_deref()==Some("group") {
-        format!("The first line must be exactly [{speaker}]. On the second line write the answer in double quotes.")
+        fill(&live(prompt::PERSONAL_HEADING), &[("speaker", &speaker)])
     } else { String::new() };
     let user = format!("<speaker>{}</speaker>\n<asking>{}</asking>\n{view}\n<question>{}</question>",
         speaker, untag(&clean(&s.player.name)), untag(&clean(question)));
-    format!("{BOS}{}{}{MODEL_OPEN}",turn("system",&format!("{}{voice}\n{header}",prompt::PERSONAL_ANSWER)),turn("user",&user))
+    format!("{BOS}{}{}{MODEL_OPEN}",turn("system",&format!("{}{voice}\n{header}",live(prompt::PERSONAL_ANSWER))),turn("user",&user))
 }
 
 /// The narrator's instructions, with only the story kind and New Life notes this story needs.
@@ -462,35 +463,35 @@ pub(crate) fn narrator_instructions(s: &StoryIn) -> String {
         _ => prompt::NARRATOR_CHARACTER,
     };
     let base = if s.systems.engine_narrator { prompt::NARRATOR } else { prompt::NARRATOR_BARE };
-    let mut i = format!("{base}\n\n{kind}");
-    i += "\n\nBegin directly in the scene. Keep planning, instructions, player identity summaries and commentary about writing out of the reply.";
-    i += "\n\nKeep the player's inner life private. No character can hear thoughts, read the player's card, perceive an unspoken plan or recognize a hidden identity without a witnessed reveal. Do not invent a look, nervous gesture, confession or bodily reaction to expose it. A whisper reaches only its listener. A name in a conversation does not make that person present. Keep speakers distinct and identify who heard or saw important events. Preserve uncertainty and admit missing knowledge. Never fill gaps in the past with invented sensory details or motives.";
+    let mut i = format!("{}\n\n{}\n\n{}\n\n{}", live(base), live(kind), live(prompt::NARRATOR_SCENE), live(prompt::NARRATOR_SECRETS));
     // Worlds and Scenarios are written person by person, like a Group, so everyone who speaks
     // shows under their own name (src/lib/speakers.ts). Every story with a cast can be cued.
     if matches!(s.card.kind.as_str(), "world" | "scenario") {
         i += "\n\n";
-        i += prompt::NARRATOR_PARTS;
+        i += &live(prompt::NARRATOR_PARTS);
     }
     if s.card.kind == "character" && s.card.cast.as_deref() == Some("group") && s.members.is_empty() {
-        i += "\nUse the people described on the card. If it describes just one person, let them respond alone. Never invent additional group members.";
+        i += "\n";
+        i += &live(prompt::NARRATOR_CARD_GROUP);
     }
     if has_cast(s) {
         i += "\n";
-        i += prompt::NARRATOR_CUE;
+        i += &live(prompt::NARRATOR_CUE);
     } else if s.setting.is_some() {
-        i += "\nA <scene/> cue asks the attached setting to respond. Open with a new observable development in the surroundings. With <player_waits/> leave the player's actions and words to them.";
+        i += "\n";
+        i += &live(prompt::NARRATOR_SCENE_CUE);
     }
     if let Some(w) = &s.setting {
         i += "\n\n";
-        i += if w.kind == "scenario" { prompt::NARRATOR_IN_SCENARIO } else { prompt::NARRATOR_IN_WORLD };
+        i += &live(if w.kind == "scenario" { prompt::NARRATOR_IN_SCENARIO } else { prompt::NARRATOR_IN_WORLD });
     }
     if s.card_meets_world() {
         i += "\n\n";
-        i += prompt::CARD_FIRST;
+        i += &live(prompt::CARD_FIRST);
     }
     if s.legacy.is_some() {
         i += "\n\n";
-        i += prompt::NARRATOR_LEGACY;
+        i += &live(prompt::NARRATOR_LEGACY);
     }
     i
 }
@@ -516,13 +517,14 @@ pub fn legacy_block(s: &StoryIn) -> String {
 
 /// Asks the narrator to open the new life. Stays in history in front of the opening.
 pub fn new_life_request() -> String {
-    let i = prompt::NEW_LIFE.trim();
+    let i = live(prompt::NEW_LIFE);
+    let i = i.trim();
     if i.is_empty() { turn("user", "<new_life/>") } else { turn("user", &format!("<new_life>\n{i}\n</new_life>")) }
 }
 
 /// Reads an epilogue for how much time it covers.
 pub fn time_skip_prompt(s: &StoryIn, epilogue: &str) -> String {
-    let sys = system(prompt::TIME_SKIP, &world_block(s, 1500));
+    let sys = system(&live(prompt::TIME_SKIP), &world_block(s, 1500));
     BOS.to_string() + &turn("system", &sys) + &turn("user", &format!("<epilogue>\n{}\n</epilogue>", clean(epilogue))) + MODEL_OPEN
 }
 
@@ -587,7 +589,7 @@ pub fn cued_turn(text: &str, cue: &[String], note: &str) -> String {
     // A direct recollection is a request for evidence, not a scene continuation.
     // Keep this local to the turn so the ordinary story prefix stays reusable.
     if cue.is_empty() && recollects(&t, note) {
-        return turn("user", &format!("{body}\n<gm>\n{note}\n<craft>Answer the question in one brief sentence using only recorded facts. Preserve who said what and any conditions. If unknown, say so. Add no scenery, timing assumptions or next steps. Stop after the answer.</craft>\n</gm>"));
+        return turn("user", &format!("{body}\n<gm>\n{note}\n<craft>{}</craft>\n</gm>", live(prompt::CRAFT_RECALL)));
     }
     if note.is_empty() { turn("user", &body) } else { turn("user", &format!("{body}\n<gm>\n{note}\n</gm>")) }
 }
@@ -596,7 +598,7 @@ pub fn cued_turn(text: &str, cue: &[String], note: &str) -> String {
 /// Never put this in saved notes, recollections, or the shared cast prefix.
 pub(super) fn anchor_reply(prompt: &mut String) {
     let Some((_, tail)) = prompt.rsplit_once("<|turn>user\n") else { return };
-    if !tail.starts_with("<player>\n") || tail.contains("<decree>") || tail.contains("<direction>") || tail.contains("<craft>Answer the question") {
+    if !tail.starts_with("<player>\n") || tail.contains("<decree>") || tail.contains("<direction>") || tail.contains(&format!("<craft>{}</craft>", live(prompt::CRAFT_RECALL))) {
         return;
     }
     let suffix = if tail.ends_with("</gm><turn|>\n") { "</gm><turn|>\n" } else { "<turn|>\n" };
@@ -607,7 +609,7 @@ pub(super) fn anchor_reply(prompt: &mut String) {
     if suffix == "<turn|>\n" {
         prompt.push_str("\n<gm>\n")
     }
-    prompt.push_str("<craft>Continue after the player's last move. Write only other characters' responses and new consequences. Leave every player line, choice and gesture to the player.</craft>\n</gm><turn|>\n");
+    prompt.push_str(&format!("<craft>{}</craft>\n</gm><turn|>\n", live(prompt::CRAFT_HANDOFF)));
 }
 
 /// A message the player sends after the epilogue, outside the story.
@@ -618,21 +620,21 @@ pub fn afterword_turn(text: &str) -> String {
 /// The first of those messages when the epilogue, whose request holds the rules for them, no
 /// longer fits: the rules come with it.
 pub fn afterword_opening(text: &str) -> String {
-    turn("user", &format!("<story_over>\n{}\n</story_over>\n<afterword>\n{}\n</afterword>", prompt::AFTERWORD.trim(), untag(&clean(text))))
+    turn("user", &format!("<story_over>\n{}\n</story_over>\n<afterword>\n{}\n</afterword>", live(prompt::AFTERWORD).trim(), untag(&clean(text))))
 }
 
 /// The player gave up after dying. Carries the epilogue and afterword instructions once, so the
 /// conversation after it stays append-only.
 pub fn epilogue_request(died_at: Option<&str>) -> String {
-    let body = [prompt::EPILOGUE.trim(), prompt::AFTERWORD.trim()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join("\n\n");
+    let body = format!("{}\n\n{}", live(prompt::EPILOGUE).trim(), live(prompt::AFTERWORD).trim());
     let at = died_at.map(|p| format!(" died_at=\"{}\"", attr(&clean(p)))).unwrap_or_default();
-    if body.is_empty() { turn("user", &format!("<player_gave_up{at}/>")) } else { turn("user", &format!("<player_gave_up{at}>\n{body}\n</player_gave_up>")) }
+    turn("user", &format!("<player_gave_up{at}>\n{body}\n</player_gave_up>"))
 }
 
 /// The player let the story close after it reached an ending: the finale epilogue.
 /// `ending` is its name when known (not when an old finale is rendered again).
 pub fn finale_request(ending: Option<&str>) -> String {
-    let body = [prompt::FINALE.trim(), prompt::AFTERWORD.trim()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join("\n\n");
+    let body = format!("{}\n\n{}", live(prompt::FINALE).trim(), live(prompt::AFTERWORD).trim());
     let name = ending.map(|e| format!(" ending=\"{}\"", attr(&clean(e)))).unwrap_or_default();
     turn("user", &format!("<story_ended{name}>\n{body}\n</story_ended>"))
 }
@@ -678,7 +680,7 @@ pub fn transcript_plain(s: &StoryIn, history: &[MessageIn], max_msgs: usize) -> 
 /// The Director writes as the player, so it reads the story as it is, dialogue and all. <state>
 /// is the same scene the interpreter sees, so its choices can carry their actions by id.
 pub fn director_prompt(s: &StoryIn, state_json: &str) -> String {
-    let sys = system(prompt::DIRECTOR, &world_block(s, 1500));
+    let sys = system(&live(prompt::DIRECTOR), &world_block(s, 1500));
     let story = transcript(s, &s.history, 8);
     BOS.to_string() + &turn("system", &sys) + &turn("user", &format!("<state>\n{state_json}\n</state>\n<story>\n{story}\n</story>")) + MODEL_OPEN
 }
@@ -686,15 +688,15 @@ pub fn director_prompt(s: &StoryIn, state_json: &str) -> String {
 /* Author */
 
 pub fn author_prompt(s: &StoryIn, before: &str, selected: &str, after: &str, user_note: &str) -> String {
-    let sys = system(prompt::AUTHOR, &(style_block(s) + &world_block(s, 1200)));
+    let sys = system(&live(prompt::AUTHOR), &(style_block(s) + &world_block(s, 1200)));
     let story = transcript(s, &s.history, 4);
     let note = clean(user_note);
     // Said in so many words where it's asked for: a small model reads "do not repeat me" beside a
     // passage full of the repeats, and writes them again (friend's logs, Dec 2026).
     let clear = if super::echo::unwanted(&note) {
-        " Leave out every sentence that says or does again what the player's last message in <story> says. Tell only what the others say and do, and what happens."
+        format!(" {}", live(prompt::AUTHOR_NO_REPEAT))
     } else {
-        ""
+        String::new()
     };
     let note = if note.is_empty() { String::new() } else { format!("\n<instructions>{note}{clear}</instructions>") };
     BOS.to_string()
@@ -772,8 +774,8 @@ pub fn last_scene(history: &[MessageIn]) -> Option<&MessageIn> {
 /// The part of every interpreter prompt that never changes, for warming its slot ahead of time.
 /// The worked examples are part of it (interpret::examples), so they stay in the slot's cache.
 pub fn interpreter_prefix() -> String {
-    static PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    PREFIX.get_or_init(|| BOS.to_string() + &turn("system", prompt::INTERPRETER.trim()) + &super::interpret::examples_block()).clone()
+    static EXAMPLES: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BOS.to_string() + &turn("system", live(prompt::INTERPRETER).trim()) + EXAMPLES.get_or_init(super::interpret::examples_block)
 }
 
 /* Tracker */
@@ -800,7 +802,7 @@ pub fn tracker_prompt(s: &StoryIn, state_json: &str, narration: &str, retry: Opt
 /// The part of every tracker request in a story that never changes (instructions, the cards,
 /// the solved examples), for warming its slot.
 pub fn tracker_prefix(s: &StoryIn) -> String {
-    BOS.to_string() + &turn("system", &system(prompt::TRACKER, &(world_block(s, 800) + &voice_block(s)))) + tracker_examples()
+    BOS.to_string() + &turn("system", &system(&live(prompt::TRACKER), &(world_block(s, 800) + &voice_block(s)))) + tracker_examples()
 }
 
 /// Solved passages from other stories, between the tracker's instructions and the real passage
@@ -874,40 +876,40 @@ pub fn performer_prompt(s: &StoryIn, job: &str) -> String {
 /// The part of every Performer request in a story that never changes, for warming its slot.
 pub fn performer_prefix(s: &StoryIn) -> String {
     // Character decisions must not read private player notes or the rest of the cast's cards.
-    BOS.to_string() + &turn("system", &system(prompt::PERFORMER, &voice_block(s)))
+    BOS.to_string() + &turn("system", &system(&live(prompt::PERFORMER), &voice_block(s)))
 }
 
 /* Archivist and recap */
 
 /// The thread keeper's request: the card and player, then <time>, <threads> and <story>.
 pub fn archivist_prompt(s: &StoryIn, job: &str) -> String {
-    let sys = system(prompt::ARCHIVIST, &(world_block(s, 1200) + &voice_block(s)));
+    let sys = system(&live(prompt::ARCHIVIST), &(world_block(s, 1200) + &voice_block(s)));
     BOS.to_string() + &turn("system", &sys) + &turn("user", job) + MODEL_OPEN
 }
 
 /// The player's "Previously" recap: never part of the story.
 pub fn recap_prompt(s: &StoryIn, job: &str) -> String {
-    let sys = system(prompt::RECAP, &world_block(s, 1200));
+    let sys = system(&live(prompt::RECAP), &world_block(s, 1200));
     BOS.to_string() + &turn("system", &sys) + &turn("user", job) + MODEL_OPEN
 }
 
 /// The Scenarist's request: the card as the story sees it, then <scenario>.
 pub fn scenarist_prompt(s: &StoryIn, sections: &str) -> String {
-    let sys = system(prompt::SCENARIST, &world_block(s, 3000));
+    let sys = system(&live(prompt::SCENARIST), &world_block(s, 3000));
     BOS.to_string() + &turn("system", &sys) + &turn("user", &format!("<scenario>\n{}\n</scenario>", clean(sections))) + MODEL_OPEN
 }
 
 /// The pressures digest's request (world/pressure.rs): the card as the story sees it, then
 /// <opening>, the story's first narrator message.
 pub fn pressures_prompt(s: &StoryIn, opening: &str) -> String {
-    let sys = system(prompt::PRESSURES, &world_block(s, 3000));
+    let sys = system(&live(prompt::PRESSURES), &world_block(s, 3000));
     BOS.to_string() + &turn("system", &sys) + &turn("user", &format!("<opening>\n{}\n</opening>", clean(opening))) + MODEL_OPEN
 }
 
 /// The Prompter's request (nudge.rs): the card, then <people> (when anyone with a mind is here),
 /// <story> (the newest narration, clipped) and <nudge>.
 pub fn prompter_prompt(s: &StoryIn, people: &[(i64, String)], nudge: &str) -> String {
-    let sys = system(prompt::PROMPTER, &world_block(s, 1200));
+    let sys = system(&live(prompt::PROMPTER), &world_block(s, 1200));
     let mut user = String::new();
     if !people.is_empty() {
         let list: Vec<String> = people.iter().map(|(id, name)| format!("{id}: {}", clean(name))).collect();
@@ -924,7 +926,7 @@ pub fn prompter_prompt(s: &StoryIn, people: &[(i64, String)], nudge: &str) -> St
 
 /// The Developer's request: the card, then <period>, <places>, <factions>, <previous>, <deeds>.
 pub fn developer_prompt(s: &StoryIn, job: &str) -> String {
-    let sys = system(prompt::DEVELOPER, &world_block(s, 1500));
+    let sys = system(&live(prompt::DEVELOPER), &world_block(s, 1500));
     BOS.to_string() + &turn("system", &sys) + &turn("user", job) + MODEL_OPEN
 }
 
@@ -997,7 +999,7 @@ pub fn crafter_prompt(s: &StoryIn, name: &str, description: &str) -> String {
     // The card and any members, without the story's player block (the character is the subject).
     let block = world_block(s, 1500);
     let card = block[..block.rfind("<player name=").unwrap_or(block.len())].trim_end().to_string();
-    let sys = system(prompt::CRAFTER, &card);
+    let sys = system(&live(prompt::CRAFTER), &card);
     // A blank Player Card: the part the story's card gives them, or an ordinary person. Left empty,
     // a retired duelist with a rapier came out a penniless beginner (lab, Dec 2026).
     let mut description = clean(description);
@@ -1044,7 +1046,7 @@ pub fn bonds_prompt(s: &StoryIn, cards: &[(String, String, String)]) -> String {
     if let Some(reply) = scene_reply(s) {
         user += &format!("\n<reply>\n{}\n</reply>", cut(&reply, 1500));
     }
-    BOS.to_string() + &turn("system", prompt::BONDS.trim()) + &turn("user", &user) + MODEL_OPEN
+    BOS.to_string() + &turn("system", live(prompt::BONDS).trim()) + &turn("user", &user) + MODEL_OPEN
 }
 
 /* Cartographer */
@@ -1052,11 +1054,11 @@ pub fn bonds_prompt(s: &StoryIn, cards: &[(String, String, String)]) -> String {
 /// The Cartographer's system turn is the same for every job in a story, so its slot keeps it.
 pub fn cartographer_prefix(s: &StoryIn) -> String {
     if !s.card_meets_world() {
-        return BOS.to_string() + &turn("system", &system(prompt::CARTOGRAPHER, &world_block(s, 2000)));
+        return BOS.to_string() + &turn("system", &system(&live(prompt::CARTOGRAPHER), &world_block(s, 2000)));
     }
     // The card's own places have to be there to be kept: with a setting beside it, more of the
     // card is read than of anything else.
-    let instructions = format!("{}\n\n{}", prompt::CARTOGRAPHER, prompt::CARD_FIRST);
+    let instructions = format!("{}\n\n{}", live(prompt::CARTOGRAPHER), live(prompt::CARD_FIRST));
     BOS.to_string() + &turn("system", &system(&instructions, &card_block(s, 4000, 2000, false)))
 }
 

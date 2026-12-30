@@ -1,5 +1,6 @@
 //! Player-facing queries and story-specific settings.
 use super::{Result, World, clock, err};
+use crate::ai::{prompt, prompts::live};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -53,16 +54,16 @@ impl Options {
     pub fn patient(&self) -> bool {
         matches!(self.pace.as_str(), "slow" | "slice")
     }
-    pub fn direction(&self) -> &'static str {
-        match self.pace.as_str() {
-            "slow" => "Slow burn. Stay with small gestures and pauses. Let trust and tension change gradually.",
-            "slice" => "Slice of life. Give ordinary routines room. Quiet company and a natural stopping point are enough.",
-            "agency" => "High agency. Stop at the next real choice. Never decide, speak or skip ahead for the player.",
-            "cinematic" => "Cinematic. Frame one vivid, observable beat. Keep spatial continuity and the chosen point of view.",
-            "fast" => "Fast paced. Condense routine transitions. Preserve meaningful choices, travel time and consequences.",
-            "simulation" => "Simulation. Ground changes in the clock, practical constraints and prior causes. Leave hidden activity offstage.",
-            _ => "",
-        }
+    pub fn direction(&self) -> std::borrow::Cow<'static, str> {
+        live(match self.pace.as_str() {
+            "slow" => prompt::PACE_SLOW,
+            "slice" => prompt::PACE_SLICE,
+            "agency" => prompt::PACE_AGENCY,
+            "cinematic" => prompt::PACE_CINEMATIC,
+            "fast" => prompt::PACE_FAST,
+            "simulation" => prompt::PACE_SIMULATION,
+            _ => return "".into(),
+        })
     }
 }
 pub(super) fn label(s: &str) -> bool {

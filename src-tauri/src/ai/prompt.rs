@@ -218,6 +218,46 @@ What a <character> or <member> card says stays exactly as written: their home an
 /// Appended to NARRATOR when the story is a New Life.
 pub const NARRATOR_LEGACY: &str = "<previous_life> is an earlier hero who died in this world, and what came after. They are history now: graves, songs, consequences, people who knew them. The player character is someone else.";
 
+/* Lines every story's narrator reads after its kind, or only in one situation
+   (compose::narrator_instructions). */
+
+pub const NARRATOR_SCENE: &str = "Begin directly in the scene. Keep planning, instructions, player identity summaries and commentary about writing out of the reply.";
+pub const NARRATOR_SECRETS: &str = "Keep the player's inner life private. No character can hear thoughts, read the player's card, perceive an unspoken plan or recognize a hidden identity without a witnessed reveal. Do not invent a look, nervous gesture, confession or bodily reaction to expose it. A whisper reaches only its listener. A name in a conversation does not make that person present. Keep speakers distinct and identify who heard or saw important events. Preserve uncertainty and admit missing knowledge. Never fill gaps in the past with invented sensory details or motives.";
+/// A group card with no members of its own: its people are only on the card.
+pub const NARRATOR_CARD_GROUP: &str = "Use the people described on the card. If it describes just one person, let them respond alone. Never invent additional group members.";
+/// A Character set in a World or Scenario, whose setting can be cued.
+pub const NARRATOR_SCENE_CUE: &str = "A <scene/> cue asks the attached setting to respond. Open with a new observable development in the surroundings. With <player_waits/> leave the player's actions and words to them.";
+
+/// <craft> for a turn that only asks what was said or done earlier (compose::cued_turn).
+pub const CRAFT_RECALL: &str = "Answer the question in one brief sentence using only recorded facts. Preserve who said what and any conditions. If unknown, say so. Add no scenery, timing assumptions or next steps. Stop after the answer.";
+/// <craft> closing the newest turn (compose::anchor_reply).
+pub const CRAFT_HANDOFF: &str = "Continue after the player's last move. Write only other characters' responses and new consequences. Leave every player line, choice and gesture to the player.";
+
+/// The <pace> a story can be given in its Chronicle (world/journal.rs).
+pub const PACE_SLOW: &str = "Slow burn. Stay with small gestures and pauses. Let trust and tension change gradually.";
+pub const PACE_SLICE: &str = "Slice of life. Give ordinary routines room. Quiet company and a natural stopping point are enough.";
+pub const PACE_AGENCY: &str = "High agency. Stop at the next real choice. Never decide, speak or skip ahead for the player.";
+pub const PACE_CINEMATIC: &str = "Cinematic. Frame one vivid, observable beat. Keep spatial continuity and the chosen point of view.";
+pub const PACE_FAST: &str = "Fast paced. Condense routine transitions. Preserve meaningful choices, travel time and consequences.";
+pub const PACE_SIMULATION: &str = "Simulation. Ground changes in the clock, practical constraints and prior causes. Leave hidden activity offstage.";
+
+/* What a person asked about the past may say (world/minds.rs speaker_view), and what a scene's
+   shared <view> says. {name} is who answers, {player} who asks. */
+
+pub const VIEW_OVERHEARD: &str = "{name} was there for the talk listed below and can repeat it, naming who said it. Lines {name} said are their own words. If the talk does not hold the answer, leave them uncertain.";
+pub const VIEW_UNKNOWN: &str = "{name} has no recorded answer. Leave them uncertain unless this scene directly showed them the answer.";
+pub const VIEW_REPORTS: &str = "{name} has only secondhand reports here. {source} No personal sighting, visit or physical contact is established.";
+/// {source} in VIEW_REPORTS: everything came from the one asking, or it came from others.
+pub const VIEW_FROM_PLAYER: &str = "{player}, the person asking, is the sole source. In the first line of dialogue have {name} explicitly remind {player} that {player} told them this.";
+pub const VIEW_FROM_OTHERS: &str = "Attribute each report to its recorded speaker when known.";
+pub const VIEW_WITNESSED: &str = "{player} performed the witnessed action. {name} only watched. In dialogue {name} addresses {player} as you. Have {name} say they saw {player} do it, then distinguish any later claims. Leave disagreements unresolved. Give at most one short statement per relevant record. Stop the account at the last record. Nothing else about the past is known, including surrounding objects, circumstances and what happened afterward.";
+pub const VIEW_MIXED: &str = "Have {name} distinguish what they witnessed from what they were told. If accounts differ, acknowledge that uncertainty.";
+pub const VIEW_ALWAYS: &str = "Answer briefly in dialogue. Keep past details strictly to these records. Remain in the current scene. A remembered place is never a change of scene.";
+pub const VIEW_SCENE: &str = "Only people present within earshot at the time heard public speech. Being here now proves no past knowledge. Only named witnesses know an observation. Treat private exchanges as inaudible. Do not supply missing dialogue, motives or past events. If nobody has evidence, leave the answer open.";
+pub const VIEW_NO_LISTENER: &str = "No single listener is established. Keep private knowledge out of the reply. Respond to the visible moment in character. Clarify the listener only if an answer requires a specific witness.";
+/// Ends PERSONAL_ANSWER in a story written person by person (compose::personal_answer).
+pub const PERSONAL_HEADING: &str = "The first line must be exactly [{speaker}]. On the second line write the answer in double quotes.";
+
 /// The <style> lines, one picked per Story setting by compose::style_block.
 pub const STYLE_SECOND: &str = "Refer to the player in the second person (you).";
 pub const STYLE_FIRST: &str = "Refer to the player in the first person (I).";
@@ -296,6 +336,13 @@ The turns before the real one are solved turns from other stories, there to show
 Output compact single-line JSON."#
 );
 
+/// The interpreter's <second_look> questions (interpret::Look): neutral, so a no is as easy to
+/// give as a yes.
+pub const LOOK_REST: &str = "Does the player character rest or sleep this turn, and for how long?";
+pub const LOOK_BUY: &str = "Does the player character buy or order anything this turn?";
+pub const LOOK_ATTACK: &str = "Does the player character attack anyone this turn?";
+pub const LOOK_LEAVE: &str = "Does the player character go somewhere else this turn, and where?";
+
 /// Director: three moves for the choices drawer, each carrying its actions so a choice sent
 /// unedited skips the interpreter.
 /// Input (compose::director_prompt): this text, the card and <player>; then <state> (the same
@@ -334,6 +381,10 @@ pub const AUTHOR: &str = r#"Return only the replacement prose for <rewrite> in <
 - Follow <style>: plain prose, speech in double quotes, numbers only for the time and money.
 
 Output the replacement text alone."#;
+
+/// Closes the Author's <instructions> when they ask for the player's words to go
+/// (compose::author_prompt).
+pub const AUTHOR_NO_REPEAT: &str = "Leave out every sentence that says or does again what the player's last message in <story> says. Tell only what the others say and do, and what happens.";
 
 /// Epilogue: the player gave up after dying. Sent once inside <player_gave_up>, after the whole
 /// story, in the narrator's own conversation. Output: prose, up to 1600 tokens.
@@ -553,6 +604,10 @@ Keep it to the scale of the time away: little changes in a day, a lot in a seaso
 
 No numbers in text fields. Output compact single-line JSON."#;
 
+/// Closes a REACT request (world/perceptions.rs): whether the player had any part in what happened.
+pub const REACT_PLAYER: &str = "Trust, affection and fear concern the player only. Put feelings about anyone else in others.";
+pub const REACT_OTHERS: &str = "The player did nothing here. Keep trust, affection and fear at zero. Record a change toward another participant only in others.";
+
 /// Cartographer: decides what exists before the player sees it, inside limits Rust rolls.
 /// Input: this text, the card and <player> (cartographer_prefix, fixed per story); then one job:
 /// <start/> with <opening> and <known_places>, followed in the same conversation by <details/>
@@ -595,6 +650,11 @@ Everything fits the world: its era, technology, cultures, magic or its absence, 
 Keep descriptions concise and concrete. Preserve established details, routes and relationships. Avoid repeating the same fact across fields. Ordinary skills and personality traits are never special abilities. Leave abilities empty unless the setting supports a specific extraordinary power.
 
 Output compact single-line JSON."#;
+
+/// The Cartographer asked again for names alone, in the same conversation (place_names.rs).
+/// Output: {names: [...]}.
+pub const RENAME_PEOPLE: &str = "Only rename these people by position in the previous people array, counting from 1: {positions}. Return exactly {count} fresh personal names in that order in \"names\". Match each person's culture and role. Use distinct first names absent from the cast and names_taken. No titles or descriptions.";
+pub const RENAME_PERSON: &str = "Only rename the person in the previous answer. Return exactly 1 fresh personal name in \"names\". Match their culture and role. No titles or descriptions.";
 
 /// Developer: moves the wider world every few story days (meta dev_every_days, 3 by default),
 /// at the scale of places and factions; world/developer.rs applies it.
@@ -845,17 +905,22 @@ pub const WUPI_HELP: &[(&str, &str, &str)] = &[
     (
         "Engine and Storage",
         "engine, model, gpu, cuda, vulkan, cpu, slow, speed, loading, cache, storage, backup, restore, export, import, reset memory, rebuild memory, disk, folder, logs, where, files, appdata, uninstall, move, data, sampler, banned words, ban a word, rerolls, repeated phrases, refuses, refusal, gaming, background",
-        "Settings > Local shows the local model with its state at the top, and under it the choice of model: Low (Gemma 4 E4B, a 5.8 GB download that keeps track while an online storyteller tells the story), High (Qwen 4 35B, a 33.8 GB download that does both, for a graphics card of about 12 GB and 32 GB of memory) or Custom (the user's own: a .gguf file on the PC with the folder button, or a pasted Hugging Face link to one). One not on the PC yet shows its size with a download button; one that is there is used as soon as it's clicked, which restarts the AI. Models stay on the PC when another is picked, so going back is quick. The engines (llama.cpp for words and stable-diffusion.cpp for pictures, for the graphics card: NVIDIA, AMD, Intel, or the processor when there's none) and the memory (EmbeddingGemma 2) come by themselves. Then Banned Words (words the local model never writes, added with the plus; they don't apply while an online storyteller narrates) and Advanced, the local model's sampler (Temperature, Top K, Top P, Min P, Repetition Penalty and DRY, with Reset Sampler). WUPI also learns on its own which phrases the user keeps rerolling or editing away, and the local model steers past them. Settings > Storage has the logs folder, Cache (makes reopening a story fast; safe to clear), Memory (Reset Memory asks first, then wipes every story's memory of its turns, and each story rebuilds it from its messages when it's next opened, with the memory model there is now; facts WUPI added are kept), and Backups, with Automatic Backups at the very bottom: it (on unless switched off) checks the stories that changed whenever WUPI starts and keeps the five newest backups, about one per day played, in the Backups folder's Automatic folder, and when a story's files turn out damaged, Saves lists it with a button that brings back its last good copy; Create Backup saves the cards, Codex, Player Cards and every story with its world and memory to one file in the Backups folder; Import Backup brings one back, adding what it holds and replacing what has the same card, Codex, Player Card or story, then reloads WUPI. Older library backups still import (their stories come back only where there isn't one already). Everything WUPI keeps is in its own folder, where WUPI.exe is, and nowhere else: Backups, Data (Cache, the story caches and the app's browser cache, safe to lose; Cards, Codex and Player, a file per card, Codex and Player Card, named after it; Saves, a folder per story holding its chat and its world; Settings, the preferences, setup and API settings), Engine, Logs (one log per session) and Models (a folder each for Low, High and Custom, and memory.gguf). The whole folder can be moved or copied to another PC. Installing puts it in the user's home folder unless they pick another. Everything runs on the user's own PC, except the story itself when an online storyteller is set up in Settings > Online. When an online storyteller answers a turn with a refusal instead of the story, the refusal is dropped unseen and the local model writes that turn. When another program (a game) makes the GPU slow, WUPI's background work waits for up to ten minutes so it doesn't pile up, while the user's own turns keep going.",
+        "Settings > Local shows the local model with its state at the top, and under it the choice of model: Low (Gemma 4 E4B, a 5.8 GB download that keeps track while an online storyteller tells the story), High (Gemma 4 26B-A4B, a 16.5 GB download that does both, for a graphics card of about 12 GB and 32 GB of memory) or Custom (the user's own: a .gguf file on the PC with the folder button, or a pasted Hugging Face link to one). One not on the PC yet shows its size with a download button; one that is there is used as soon as it's clicked, which restarts the AI. Models stay on the PC when another is picked, so going back is quick. The engines (llama.cpp for words and stable-diffusion.cpp for pictures, for the graphics card: NVIDIA, AMD, Intel, or the processor when there's none) and the memory (EmbeddingGemma 2) come by themselves. Then Banned Words (words the local model never writes, added with the plus; they don't apply while an online storyteller narrates) and Advanced, the local model's sampler for telling the story (Temperature, Top K, Top P, Min P, Repetition Penalty, Presence Penalty and DRY, with Reset Sampler; how it keeps track of the world is fixed and never follows these). WUPI also learns on its own which phrases the user keeps rerolling or editing away, and the local model steers past them. Settings > Storage has the logs folder, Cache (makes reopening a story fast; safe to clear), Memory (Reset Memory asks first, then wipes every story's memory of its turns, and each story rebuilds it from its messages when it's next opened, with the memory model there is now; facts WUPI added are kept), and Backups, with Automatic Backups at the very bottom: it (on unless switched off) checks the stories that changed whenever WUPI starts and keeps the five newest backups, about one per day played, in the Backups folder's Automatic folder, and when a story's files turn out damaged, Saves lists it with a button that brings back its last good copy; Create Backup saves the cards, Codex, Player Cards and every story with its world and memory to one file in the Backups folder; Import Backup brings one back, adding what it holds and replacing what has the same card, Codex, Player Card or story, then reloads WUPI. Older library backups still import (their stories come back only where there isn't one already). Everything WUPI keeps is in its own folder, where WUPI.exe is, and nowhere else: Backups, Data (Cache, the story caches and the app's browser cache, safe to lose; Cards, Codex and Player, a file per card, Codex and Player Card, named after it; Saves, a folder per story holding its chat and its world; Settings, the preferences, setup and API settings), Engine, Logs (one log per session) and Models (local.gguf for the selected download, or local-1-of-2.gguf and local-2-of-2.gguf for two parts, memory.gguf and any other downloads all side by side). The whole folder can be moved or copied to another PC. Installing puts it in the user's home folder unless they pick another. Everything runs on the user's own PC, except the story itself when an online storyteller is set up in Settings > Online. When an online storyteller answers a turn with a refusal instead of the story, the refusal is dropped unseen and the local model writes that turn. When another program (a game) makes the GPU slow, WUPI's background work waits for up to ten minutes so it doesn't pile up, while the user's own turns keep going.",
     ),
     (
         "Setting Up",
         "setup, set up, welcome, first time, get started, local, local model, online only, download, downloading, gguf, model file, my own model, engine download, image engine, stable diffusion, nvidia, amd, intel, no gpu, vram, graphics card, my pc, specs, gemma, gemma e4b, embeddinggemma, storyteller, what's new, 0.2.1, update popup",
-        "The first time WUPI opens, its setup has its own screen over the sky. It asks the user's name, then looks at the PC (graphics card and its memory, processor, memory, free space) and lists what WUPI needs there, in plain words: the Engines (llama.cpp for words and stable-diffusion.cpp for pictures, picked by themselves for the graphics card WUPI found: NVIDIA, AMD or Intel, or the processor when there's none), the Memory (EmbeddingGemma 2, 296 MB) and Your Local Model. The local model is a must: it runs on the PC and keeps track of everything in the stories behind the scenes, and tells the story too unless an online storyteller does. It's Low (Gemma 4 E4B, a 5.8 GB download that only keeps track, so an online storyteller tells the story), High (Qwen 4 35B, a 33.8 GB download that does both) or Custom, a .gguf file already on the PC chosen with the folder button or a pasted Hugging Face link; the one the PC runs best is marked Recommended. The download button starts everything, and it keeps going in the background through the rest of setup, the tour and the app, with a small bar at the top right; the AI starts by itself when it's in. Then comes Connect a Storyteller, recommended for the best stories and fine to skip: the provider, the key (a button opens the provider's key page) and the model name. There's no Online Only anymore. The X keeps what was chosen and moves on. All of it lives in Settings > Local (the same downloads with a download button) and Settings > Online (the storyteller). Someone who had WUPI before 0.2.1 sees a What's New popup once that walks through the same two steps, keeping their own model unless they pick another; one who ran Online Only keeps doing so until the local model is in, then moves onto it by itself.",
+        "The first time WUPI opens, its setup has its own screen over the sky. It asks the user's name, then looks at the PC (graphics card and its memory, processor, memory, free space) and lists what WUPI needs there, in plain words: the Engines (llama.cpp for words and stable-diffusion.cpp for pictures, picked by themselves for the graphics card WUPI found: NVIDIA, AMD or Intel, or the processor when there's none), the Memory (EmbeddingGemma 2, 296 MB) and Your Local Model. The local model is a must: it runs on the PC and keeps track of everything in the stories behind the scenes, and tells the story too unless an online storyteller does. It's Low (Gemma 4 E4B, a 5.8 GB download that only keeps track, so an online storyteller tells the story), High (Gemma 4 26B-A4B, a 16.5 GB download that does both) or Custom, a .gguf file already on the PC chosen with the folder button or a pasted Hugging Face link; the one the PC runs best is marked Recommended. The download button starts everything, and it keeps going in the background through the rest of setup, the tour and the app, with a small bar at the top right; the AI starts by itself when it's in. Then comes Connect a Storyteller, recommended for the best stories and fine to skip: the provider, the key (a button opens the provider's key page) and the model name. There's no Online Only anymore. The X keeps what was chosen and moves on. All of it lives in Settings > Local (the same downloads with a download button) and Settings > Online (the storyteller). Someone who had WUPI before 0.2.1 sees a What's New popup once that walks through the same two steps, keeping their own model unless they pick another; one who ran Online Only keeps doing so until the local model is in, then moves onto it by itself.",
     ),
     (
         "Tour",
         "tour, tutorial, walkthrough, guide, show me around, how do i use, new here, skip the tour, start over",
         "After the setup comes a tour: the app builds itself piece by piece (the hub's icons drop in one by one, then the page, the paw and the cat) while a card explains each part with a light on it. It goes through Home, the paw menu, Cards, making a Character in the card editor (portrait, name, Codex, description, introductions and the save button; nothing is saved), Codex, Player and Settings, and ends by introducing WUPI. Next and Back (or the arrow keys) move through it; the X or Escape asks whether to skip it. It shows once; for anything it covered, ask WUPI.",
+    ),
+    (
+        "Prompts",
+        "prompt, prompts, instructions, system prompt, prompt profile, jailbreak, preset, customize the ai, change how the ai writes, tune, narrator prompt, tracking prompt, default prompts",
+        "Settings > Prompts, between Online and Storage, holds every prompt WUPI's AIs work from, in groups: Storyteller, Style, Writing Notes, Private Replies, Story Tools, World Tracking, Cards and Codex, and WUPI. Click a group, then a prompt, to read and change it. A set of changes is a profile: Default is WUPI's own prompts and never changes, so a first edit there starts a new profile by itself. The plus adds another profile, Profile Name renames it, the trash deletes it, and picking one in the dropdown uses it from the next reply, in every story. A dot marks a prompt that was changed, and the round arrow beside it (or emptying the box) puts Default back. The wand beside a prompt changes that prompt from the user's instructions, and the wand beside the profile changes whichever prompts a wish for all of them needs; Undo takes it back. The World Tracking prompts hold words the game engine reads. When an edit loses some, they show under the prompt as Missing, and WUPI keeps using Default for that one prompt until they're back, so world tracking can't break. Prompts that weren't changed get better with updates.",
     ),
     ("Explore", "explore, community, download, share, browse, marketplace", "Explore is where community cards and Codex will be browsed. It isn't open yet."),
     (
@@ -1090,6 +1155,37 @@ pub const DESIGNER_METER: &str = r#"You set up a meter for an interactive story:
 - lowest, highest and start: its range in whole numbers, 0 to 100 unless <wanted> asks for another, and where a new story begins in it.
 - each_day: what one day changes by itself, up or down. 0 unless time alone would move it.
 - harder: the end that makes everything the player character tries harder: never, when low or when high."#;
+
+/* The Prompts page's own help (ai/prompts.rs): the AI that changes the prompts above for the
+   player, one prompt at a time, or picks which ones a wish for all of them touches. */
+
+/// Input (prompts::rewrite): this text; then <prompt name group> with its lines numbered, <keep>
+/// (when the engine reads words of it), <instructions> and, on a second try, <lost>.
+/// Output: {changes: [{line, do, text}]}.
+pub const PROMPT_EDITOR: &str = r#"You help someone tune an interactive story simulation. Its AIs each work from a prompt: standing instructions they read before every job. <prompt> is one of them, every line with its number. <instructions> is what the person wants from it.
+
+Carry out <instructions> with the fewest changes that do it fully, and leave every other line alone. Each change has:
+- "line": the number of a line in <prompt>.
+- "do": replace (the line becomes "text"), after ("text" is added as new lines below it) or remove.
+- "text": the new words, without a line number. Empty for remove.
+
+Write as the prompt is written: plain, direct sentences to the AI that reads it, saying what to do. Say each thing once, and change a line that disagrees with <instructions> rather than arguing with it further down. Keep its headings, lists and <tags> as they are. The simulation is honest: people have their own wills and choices have consequences, unless <instructions> asks for something else. When <instructions> is empty, make the prompt clearer and tighter with its meaning unchanged.
+
+<keep>, when present, lists words the game engine reads. Each one stays in the prompt, spelled the same and meaning the same. <lost>, when present, lists the ones your last try dropped: keep them this time.
+
+Output compact single-line JSON."#;
+
+/// Input (prompts::design): this text; then <prompts> (id, group and name of each) and
+/// <instructions>. Output: {picks: [{prompt, change}]}.
+pub const PROMPT_PLANNER: &str = r#"You help someone tune an interactive story simulation. Its AIs each work from a prompt: standing instructions they read before every job. <prompts> lists them all by id, under the part of the app they serve. <instructions> is what the person wants the simulation to be like.
+
+"picks": the prompts that have to change for that, the most important first, as few as do it well. Each has:
+- "prompt": its id.
+- "change": what to change in that one prompt, in one or two plain sentences that stand on their own.
+
+How the story is told belongs to the Storyteller prompts, and the narrator reads the first one in every story. World Tracking prompts report facts to the game engine: pick one only when <instructions> is about how the world itself is kept or run.
+
+Output compact single-line JSON."#;
 
 #[cfg(test)]
 mod tests {

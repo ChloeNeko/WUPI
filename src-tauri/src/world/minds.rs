@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use super::clock::DAY;
 use super::fog::SENSED;
 use super::{err, Result, World};
+use crate::ai::{prompt, prompts::{fill, live}};
 
 pub const FEELING_MAX: i32 = 10;
 pub const SHIFT_MAX: i32 = 3;
@@ -924,29 +925,26 @@ impl World {
         }
         let aloud = if question { self.aloud_evidence(id,name,query,turn)? } else { Vec::new() };
         if question {
+            let say = |text: &'static str| fill(&live(text), &[("name", name), ("player", player)]);
             let reports_only = !evidence.is_empty() && evidence.iter().all(|s| s.contains(" — Heard ") || s.contains(" — Told (claim):"));
             let player_reports = evidence.iter().filter(|s| s.contains(&format!(" — Heard {player} say (claim):"))).count();
             let rule = if evidence.is_empty() && !aloud.is_empty() {
-                format!("{name} was there for the talk listed below and can repeat it, naming who said it. Lines {name} said are their own words. If the talk does not hold the answer, leave them uncertain.")
+                say(prompt::VIEW_OVERHEARD)
             } else if evidence.is_empty() {
-                format!("{name} has no recorded answer. Leave them uncertain unless this scene directly showed them the answer.")
+                say(prompt::VIEW_UNKNOWN)
             } else if reports_only {
-                let source = if player_reports == evidence.len() {
-                    format!("{player}, the person asking, is the sole source. In the first line of dialogue have {name} explicitly remind {player} that {player} told them this.")
-                } else {
-                    "Attribute each report to its recorded speaker when known.".to_string()
-                };
-                format!("{name} has only secondhand reports here. {source} No personal sighting, visit or physical contact is established.")
+                let source = say(if player_reports == evidence.len() { prompt::VIEW_FROM_PLAYER } else { prompt::VIEW_FROM_OTHERS });
+                fill(&live(prompt::VIEW_REPORTS), &[("name", name), ("player", player), ("source", &source)])
             } else if evidence.iter().any(|e| ["sees", "saw", "watches", "watched", "witnesses", "witnessed"].iter()
                 .any(|v| e.contains(&format!(" — Witnessed: {name} {v} {player} ")))) {
-                format!("{player} performed the witnessed action. {name} only watched. In dialogue {name} addresses {player} as you. Have {name} say they saw {player} do it, then distinguish any later claims. Leave disagreements unresolved. Give at most one short statement per relevant record. Stop the account at the last record. Nothing else about the past is known, including surrounding objects, circumstances and what happened afterward.")
+                say(prompt::VIEW_WITNESSED)
             } else {
-                format!("Have {name} distinguish what they witnessed from what they were told. If accounts differ, acknowledge that uncertainty.")
+                say(prompt::VIEW_MIXED)
             };
             if !aloud.is_empty() {
                 evidence.push(format!("Talk {name} was there for, oldest first:\n{}", aloud.join("\n")));
             }
-            evidence.push(format!("{rule} Answer briefly in dialogue. Keep past details strictly to these records. Remain in the current scene. A remembered place is never a change of scene."));
+            evidence.push(format!("{rule} {}", say(prompt::VIEW_ALWAYS)));
         } else if evidence.is_empty() && recent {
             evidence=self.memories_of(id,2)?;
             if let Some(pid)=self.player()? {evidence.extend(self.knows_lines(id,pid,1)?);}
@@ -962,7 +960,7 @@ impl World {
         let Some(pid)=self.player()? else {return Ok(String::new())};
         let Some(loc)=self.entity_location(pid)? else {return Ok(String::new())};
         let disguised=self.disguise()?.is_some();
-        let mut out=String::from("<view>Only people present within earshot at the time heard public speech. Being here now proves no past knowledge. Only named witnesses know an observation. Treat private exchanges as inaudible. Do not supply missing dialogue, motives or past events. If nobody has evidence, leave the answer open.\n");
+        let mut out=format!("<view>{}\n", live(prompt::VIEW_SCENE));
         for (id,name) in self.minded_at(loc)?.into_iter().take(12) {
             if self.knowledge("entity",id)?.is_none_or(|k| k==SENSED) {continue}
             let Some(m)=self.mind(id)? else {continue};
@@ -985,7 +983,7 @@ impl World {
         let mut people = self.minded_at(loc)?;
         let listener = self.focus_listener(query, cues)?;
         if listener.is_none() && super::speech::dialogue_question(query) {
-            return Ok("<view>No single listener is established. Keep private knowledge out of the reply. Respond to the visible moment in character. Clarify the listener only if an answer requires a specific witness.</view>\n".into());
+            return Ok(format!("<view>{}</view>\n", live(prompt::VIEW_NO_LISTENER)));
         }
         if let Some(listener) = listener {
             people.retain(|(id,_)| *id == listener);

@@ -91,8 +91,14 @@ fn data_bans(bans: &[u32]) -> Vec<u32> {
     all
 }
 
+/// The order the samplers run in, llama.cpp's own.
+const SAMPLERS: [&str; 9] = ["penalties", "dry", "top_n_sigma", "top_k", "typ_p", "top_p", "min_p", "xtc", "temperature"];
+
 /// Shared base: caching on, the job pinned to its own slot, stop at the end of the model turn.
 /// The stops are Gemma's; a Qwen model gets its own on the way out (format.rs).
+/// A model's file can carry sampler settings of its own (general.sampling.*), and llama-server
+/// uses them for whatever a request leaves out. So every one it could set is spelled out here or in
+/// the profiles below: no model of the player's own changes how WUPI keeps track.
 fn base(slot: u32, prompt: &str, n_predict: u32) -> Value {
     json!({
         "prompt": prompt,
@@ -103,18 +109,25 @@ fn base(slot: u32, prompt: &str, n_predict: u32) -> Value {
         "repeat_penalty": 1.0,
         "presence_penalty": 0.0,
         "frequency_penalty": 0.0,
+        "repeat_last_n": 64,
+        "xtc_probability": 0.0,
+        "mirostat": 0,
+        "samplers": SAMPLERS,
     })
 }
 
 /// How far back DRY looks for repeated runs, in tokens: about the last three replies.
 pub const DRY_WINDOW: u32 = 2048;
 
-/// Narrator and other prose: min_p does the trimming (top_p off), temperature runs last in
-/// llama.cpp's chain, DRY catches looping phrases, every dash token is banned.
+/// Auxiliary prose keeps its original sampling. The narrator applies the
+/// player's own settings below. Neither profile is used for tracking.
 pub fn prose(slot: u32, prompt: &str, n_predict: u32, temperature: f32, bans: &[u32]) -> Value {
-    // Every prose job writes with the running model's own sampler (local::defaults_for). Each
-    // job's temperature was set for Gemma's 1.0; Qwen's 0.7 scales them all alike.
-    let own = super::local::defaults_for(super::format::family());
+    let family = super::format::family();
+    let mut own = super::local::defaults_for(family);
+    if family == super::gguf::Family::Gemma {
+        own.top_p = 1.0;
+        own.min_p = 0.1;
+    }
     let gemma = super::local::defaults_for(super::gguf::Family::Gemma);
     let temperature = temperature as f64 * own.temperature / gemma.temperature;
     let mut b = base(slot, prompt, n_predict);
@@ -137,8 +150,7 @@ pub fn prose(slot: u32, prompt: &str, n_predict: u32, temperature: f32, bans: &[
     b
 }
 
-/// The narrator: prose, on the sampler set in Settings > Local (local.rs). Its defaults are the ones
-/// `prose` uses.
+/// The narrator uses Settings > Local, including its own probability cutoffs.
 pub fn narrator(slot: u32, prompt: &str, n_predict: u32, temperature: f32, bans: &[u32], tuned: &super::local::LocalConfig) -> Value {
     let mut b = prose(slot, prompt, n_predict, temperature, bans);
     // Settings' temperature is already the model's own (local::reset_for): not scaled again.
@@ -212,5 +224,56 @@ pub fn reply_tokens(length: &str) -> u32 {
         "short" => 260,
         "long" | "flexible" => 900,
         _ => 520,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::{engine, gguf::Meta, local};
+
+    #[test]
+    fn gemma_narration_and_tracking_have_independent_samplers() {
+        let e4b = Meta { arch: "gemma4".into(), per_layer: 256, ..Default::default() };
+        let a4b = Meta { arch: "gemma4".into(), experts: 128, ..Default::default() };
+        for model in [e4b, a4b] {
+            let c = local::defaults_for(model.family());
+            let story = narrator(engine::SLOT_NARRATOR, "story", 520, c.temperature as f32, &[], &c);
+            for (key, expected) in [
+                ("temperature", 1.0), ("top_k", 64.0), ("top_p", 0.95), ("min_p", 0.05),
+                ("repeat_penalty", 1.0), ("presence_penalty", 0.0), ("frequency_penalty", 0.0),
+                ("dry_multiplier", 0.8), ("dry_base", 1.75), ("dry_allowed_length", 4.0), ("dry_penalty_last_n", 2048.0),
+            ] {
+                assert_eq!(story[key].as_f64(), Some(expected), "{key}");
+            }
+            let reroll = narrator(engine::SLOT_NARRATOR, "story", 520, 1.05, &[], &c);
+            assert_eq!(reroll["temperature"], json!(1.05_f32));
+            assert_eq!(reroll["min_p"], 0.05);
+        }
+        let schema = json!({"type": "object"});
+        let tracker = data(engine::SLOT_TRACKER, "state", 700, 0.1, schema.clone());
+        assert_eq!(tracker["json_schema"], schema);
+        assert_eq!(tracker["temperature"], json!(0.1_f32));
+        assert_eq!(tracker["top_k"], 64);
+        assert_eq!(tracker["top_p"], 0.95);
+        assert_eq!(tracker["min_p"], 0.05);
+        assert_eq!(tracker["dry_multiplier"], 0.0);
+        assert_eq!(tracker["presence_penalty"], 0.0);
+        // Whatever the player sets reaches the story and nothing else.
+        let mine = local::LocalConfig { temperature: 1.7, top_k: 5, top_p: 0.4, min_p: 0.3, repeat_penalty: 1.4, dry: 1.9, presence_penalty: 1.1, banned_words: Vec::new() };
+        let story = narrator(engine::SLOT_NARRATOR, "story", 520, 1.7, &[], &mine);
+        for (key, expected) in [("top_k", 5.0), ("top_p", 0.4), ("min_p", 0.3), ("repeat_penalty", 1.4), ("dry_multiplier", 1.9), ("presence_penalty", 1.1)] {
+            assert_eq!(story[key].as_f64(), Some(expected), "{key}");
+        }
+        // What a model's file could set by itself is always said, for every kind of job.
+        for body in [&story, &tracker, &data_prose(engine::SLOT_DIRECTOR, "choices", 300, 1.0, schema, &[]), &interpreter("turn", 400, 0.1, json!({}))] {
+            for key in ["temperature", "top_k", "top_p", "min_p", "repeat_penalty", "repeat_last_n", "xtc_probability", "mirostat", "samplers"] {
+                assert!(!body[key].is_null(), "{key}");
+            }
+            assert_eq!((&body["xtc_probability"], &body["mirostat"]), (&json!(0.0), &json!(0)));
+        }
+        let other = prose(engine::SLOT_MISC, "description", 300, 0.6, &[]);
+        assert_eq!(other["top_p"], 1.0);
+        assert_eq!(other["min_p"], 0.1);
     }
 }

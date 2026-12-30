@@ -471,7 +471,7 @@ pub fn make_note(s: &StoryIn, state: &StoryState, start: usize, last: usize, fou
     // for a few turns after one went out.
     let given_lately = s.history[..last].iter().rev().filter(|m| m.role == "player").take(CRAFT_EVERY).any(|m| note_text(m, state).contains("<craft>"));
     if let Some(line) = super::radar::line(s, &s.history[..last], given_lately) {
-        note.text += &format!("<craft>{line}</craft>\n");
+        note.text += &format!("<craft>{}</craft>\n", super::prompts::live(line));
     }
     note.text = note.text.trim_end().to_string();
     note

@@ -38,136 +38,136 @@ const SD_DIR: &str = "Stable Diffusion";
 /// The version whose What's New popup asks an older install to set up the local model again.
 pub const NOTES: &str = "0.2.1";
 
-/* Where the models go. WUPI's own have plain names, a folder per choice, so both can stay on the PC
-   and changing between them is instant:
-
-     Models\Low\model.gguf                   the small one
-     Models\High\model-00001-of-00002.gguf   the big one, which comes as two files
-     Models\Custom\                          what came from a link, each under its own name
-     Models\memory.gguf                      the memory
-
-   llama.cpp finds the second file of a model by the "-00001-of-00002" in the first one's name, so
-   that part has to stay. Never put a model.gguf in Models itself: with Engine beside it, WUPI would
-   take its own folder for a dev checkout (ai::engine::Paths::find_root). And when Low, High or the
-   memory becomes another model one day, it needs new names here: a file already under these would be
-   taken for it. */
-
-/// One of the models WUPI picks itself: its folder in Models, then each file's name now and the one
-/// older versions saved it under.
-struct Own {
-    dir: &'static str,
-    files: &'static [(&'static str, &'static str)],
-}
-
-const LOW: Own = Own { dir: "Low", files: &[("model.gguf", "Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf")] };
-const HIGH: Own = Own {
-    dir: "High",
-    files: &[
-        ("model-00001-of-00002.gguf", "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf"),
-        ("model-00002-of-00002.gguf", "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00002-of-00002.gguf"),
-    ],
-};
-const MEMORY: Own = Own { dir: "", files: &[("memory.gguf", "embeddinggemma-2-Q8_0.gguf")] };
-const CUSTOM_DIR: &str = "Custom";
+mod models;
+use models::{HIGH, LOW, MEMORY, OLD_MEMORY};
 
 fn named(p: &Path, name: &str) -> bool {
     p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name))
 }
 
-impl Own {
-    fn paths(&self, models: &Path) -> Vec<PathBuf> {
-        let dir = if self.dir.is_empty() { models.to_path_buf() } else { models.join(self.dir) };
-        self.files.iter().map(|(now, _)| dir.join(now)).collect()
-    }
-
-    /// Whether `p` is this model, in its own place or, under its old name, anywhere on the PC.
-    fn is(&self, models: &Path, p: &Path) -> bool {
-        named(p, self.files[0].1) || crate::folder::same(p, &self.paths(models)[0])
-    }
-
-    /// Gives files saved under their old names the ones they have now, half downloaded ones too, so
-    /// an update never fetches them again. All of a model's files move, or none do.
-    fn rename(&self, models: &Path) -> Option<String> {
-        let mut moves = Vec::new();
-        for (to, (_, before)) in self.paths(models).into_iter().zip(self.files) {
-            for end in ["", ".part"] {
-                let from = models.join(format!("{before}{end}"));
-                let to = PathBuf::from(format!("{}{end}", to.display()));
-                if from.is_file() && !to.exists() {
-                    moves.push((from, to));
-                }
-            }
-        }
-        if moves.is_empty() {
-            return None;
-        }
-        for (i, (from, to)) in moves.iter().enumerate() {
-            let made = to.parent().map_or(Ok(()), fs::create_dir_all);
-            if let Err(e) = made.and_then(|_| fs::rename(from, to)) {
-                for (from, to) in &moves[..i] {
-                    let _ = fs::rename(to, from);
-                }
-                return Some(format!("[setup] {} keeps its old name for now: {e}", from.display()));
-            }
-        }
-        Some(format!("[setup] {} is now {}", moves[0].0.display(), moves[0].1.display()))
-    }
-}
-
-/// Renames what older versions downloaded (once, before the AI starts). Returns what it did.
-pub fn tidy_models() -> Vec<String> {
+/// Runs before llama.cpp opens any files. Persist the selection with each move.
+pub fn tidy_models(app: &AppHandle) -> Vec<String> {
     let models = crate::folder::models();
-    [LOW, HIGH, MEMORY].iter().filter_map(|m| m.rename(&models)).collect()
-}
-
-/// A model's path as the setup wrote it down, or where the file is since it was renamed.
-fn settled(models: &Path, p: PathBuf) -> PathBuf {
-    if p.is_file() || !p.parent().is_some_and(|d| crate::folder::same(d, models)) {
-        return p;
+    let mut setup = Setup::read();
+    // Left by a WUPI that crashed, they'd hold on to a deleted model's space.
+    let cache = crate::folder::data().join("Cache");
+    SplitLinks::clear(&cache);
+    let mut notes = models::migrate(&models, &mut setup, |next| next.save(app), |p| can_link(p, &cache));
+    // Any Gemma, the player's own too: they all share the same defaults.
+    if setup.narrator.as_ref().and_then(|p| crate::ai::gguf::read_meta(p).ok()).is_some_and(|m| m.family() == crate::ai::gguf::Family::Gemma)
+        && let Err(e) = crate::ai::local::upgrade_gemma(&crate::folder::data())
+    {
+        notes.push(format!("[setup] couldn't refresh Gemma narration defaults: {e}"));
     }
-    [LOW, HIGH, MEMORY].iter().find(|m| named(&p, m.files[0].1)).map(|m| m.paths(models).swap_remove(0)).filter(|now| now.is_file()).unwrap_or(p)
-}
-
-/// Which choice in Settings > Local a local model is.
-fn pick_of(models: &Path, p: &Path) -> &'static str {
-    if LOW.is(models, p) {
-        "low"
-    } else if HIGH.is(models, p) {
-        "high"
-    } else {
-        "custom"
-    }
-}
-
-/// Whether a local model is where Low or High is kept, so its choice finds it again. Any other,
-/// Low's or High's own file kept somewhere else included, is remembered as the player's.
-fn in_place(models: &Path, p: &Path) -> bool {
-    [LOW, HIGH].iter().any(|m| crate::folder::same(p, &m.paths(models)[0]))
+    notes
 }
 
 /// The memory model's name as the stories know it. Their memories are tied to the model that made
 /// them by its name, so its plain name must not look like another model (every memory would be
 /// made again).
 pub fn memory_name(p: &Path) -> String {
-    let (now, before) = MEMORY.files[0];
-    if named(p, now) { before.into() } else { p.file_name().unwrap_or_default().to_string_lossy().into_owned() }
+    if named(p, MEMORY) { OLD_MEMORY.into() } else { p.file_name().unwrap_or_default().to_string_lossy().into_owned() }
 }
 
-/// A file of a model that comes as several: "x-00002-of-00003.gguf" is ("x", 3).
+/// Both upstream padded shard names and WUPI's local-1-of-2.gguf are valid.
 fn split_name(name: &str) -> Option<(&str, usize)> {
-    let end = name.len().checked_sub("-00001-of-00002.gguf".len())?;
-    let (stem, tail) = (name.get(..end)?, name.get(end..)?.to_ascii_lowercase());
+    let base = name.get(..name.len().checked_sub(5)?)?;
+    if !name[base.len()..].eq_ignore_ascii_case(".gguf") {
+        return None;
+    }
+    let (start, of) = base.rsplit_once("-of-")?;
+    let (stem, at) = start.rsplit_once('-')?;
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse::<usize>().ok()).flatten();
-    let (at, of) = tail.strip_prefix('-')?.strip_suffix(".gguf")?.split_once("-of-")?;
-    let (at, of) = (digits(at)?, digits(of)?);
-    ((1..=of).contains(&at) && of <= 99).then_some((stem, of))
+    let (i, n) = (digits(at)?, digits(of)?);
+    let padded = at.len() == 5 && of.len() == 5;
+    let plain = !at.starts_with('0') && !of.starts_with('0');
+    ((padded || plain) && !stem.is_empty() && (1..=n).contains(&i) && n <= 99).then_some((stem, n))
 }
 
-/// Every file of the model `name` belongs to, the first one first.
+/// Every file of the model in order, preserving its naming convention.
 fn parts_of(name: &str) -> Vec<String> {
     match split_name(name) {
-        Some((stem, of)) => (1..=of).map(|i| format!("{stem}-{i:05}-of-{of:05}.gguf")).collect(),
+        Some((stem, n)) if name.len() - stem.len() == "-00001-of-00002.gguf".len() => {
+            (1..=n).map(|i| format!("{stem}-{i:05}-of-{n:05}.gguf")).collect()
+        }
+        Some((stem, n)) => (1..=n).map(|i| format!("{stem}-{i}-of-{n}.gguf")).collect(),
         None => vec![name.to_string()],
+    }
+}
+
+/// Another name for the same file, never a copy.
+fn link_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    let result = fs::hard_link(from, to);
+    #[cfg(windows)]
+    let result = result.or_else(|_| std::os::windows::fs::symlink_file(from, to));
+    result
+}
+
+/// Whether a model can be linked from the cache, where SplitLinks puts its links (exFAT takes none,
+/// and Models can be on another drive than Data). Without them a model in several files keeps its own
+/// names, which llama.cpp reads as they are.
+fn can_link(file: &Path, cache: &Path) -> bool {
+    let _ = fs::create_dir_all(cache);
+    let to = cache.join("wupi-link-check");
+    let _ = fs::remove_file(&to);
+    let ok = link_file(file, &to).is_ok();
+    let _ = fs::remove_file(&to);
+    ok
+}
+
+const LINK_NAME: &str = "wupi-split-";
+
+/// llama-server discovers siblings only with five-digit indices. Give it
+/// temporary directory entries in the existing cache, never extra model copies.
+/// Keep them through server restarts, and release them after shutdown.
+#[derive(Default)]
+pub(crate) struct SplitLinks(Vec<PathBuf>);
+
+impl SplitLinks {
+    pub(crate) fn prepare(model: &Path, cache: &Path) -> Result<Self, String> {
+        Self::make(model, cache, link_file)
+    }
+
+    /// Deletes links an earlier session left. Only for when no server runs on them.
+    fn clear(cache: &Path) {
+        for e in fs::read_dir(cache).into_iter().flatten().flatten() {
+            if e.file_name().to_string_lossy().starts_with(LINK_NAME) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+
+    fn make(model: &Path, cache: &Path, link: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Result<Self, String> {
+        Self::clear(cache);
+        let mut links = Self::default();
+        let name = model.file_name().unwrap_or_default().to_string_lossy();
+        let Some((stem, n)) = split_name(&name) else { return Ok(links) };
+        if name.len() - stem.len() == "-00001-of-00002.gguf".len() {
+            return Ok(links);
+        }
+        for (i, part) in parts_of(&name).iter().enumerate() {
+            let from = model.with_file_name(part);
+            let to = cache.join(format!("{LINK_NAME}{:05}-of-{n:05}.gguf", i + 1));
+            // A crash can leave the previous session's cache entries behind.
+            if to.symlink_metadata().is_ok() {
+                fs::remove_file(&to).map_err(|e| format!("couldn't clear a cached model link: {e}"))?;
+            }
+            link(&from, &to).map_err(|e| format!("couldn't link {} for llama.cpp. Split models need a drive supporting file links: {e}", from.display()))?;
+            links.0.push(to);
+        }
+        Ok(links)
+    }
+
+    pub(crate) fn first(&self) -> Option<&PathBuf> {
+        self.0.first()
+    }
+}
+
+impl Drop for SplitLinks {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -196,6 +196,8 @@ pub struct Setup {
     /// The llama.cpp release that engine was fetched for. Empty when an older WUPI fetched it.
     pub engine_build: String,
     pub narrator: Option<PathBuf>,
+    /// Original first filename of the download currently named local.gguf (or local-1-of-N).
+    pub local_source: Option<String>,
     /// The player's own local model used last, so Custom goes back to it.
     pub custom: Option<PathBuf>,
     pub embed: Option<PathBuf>,
@@ -212,22 +214,23 @@ pub struct Setup {
 
 impl Setup {
     /// Paths inside the WUPI folder are kept relative to it, so the folder can move.
-    pub fn load(_app: &AppHandle) -> Setup {
+    fn read() -> Setup {
         let mut s: Setup = fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         for p in [&mut s.engine, &mut s.narrator, &mut s.custom, &mut s.embed, &mut s.stable].into_iter().flatten() {
             *p = crate::folder::load(p);
         }
+        s
+    }
+
+    pub fn load(_app: &AppHandle) -> Setup {
+        let mut s = Self::read();
         s.settle(&crate::folder::models());
         s
     }
 
-    /// Follows the models to where they are now, and remembers one of the player's own from before
-    /// WUPI kept it.
+    /// Remember the last custom file even for settings from before that field existed.
     fn settle(&mut self, models: &Path) {
-        for p in [&mut self.narrator, &mut self.custom, &mut self.embed].into_iter().flatten() {
-            *p = settled(models, std::mem::take(p));
-        }
-        self.custom = self.custom.take().or_else(|| self.narrator.clone()).filter(|p| !in_place(models, p));
+        self.custom = self.custom.take().or_else(|| self.narrator.clone()).filter(|p| !self.own_preset(models, p));
     }
 
     pub fn save(&self, _app: &AppHandle) -> Result<(), String> {
@@ -555,8 +558,9 @@ pub async fn setup_status(app: AppHandle) -> Status {
     let current = s.engine.is_none() || s.engine_build == ENGINE_BUILD;
     let models = crate::folder::models();
     let narrator = item(narrator.as_deref(), is_whole);
-    let pick = narrator.path.as_ref().filter(|_| narrator.ok).map(|p| pick_of(&models, Path::new(p)).to_string());
-    let own = |m: &Own| item(m.paths(&models).first().map(PathBuf::as_path), is_whole);
+    let pick = narrator.path.as_ref().filter(|_| narrator.ok).map(|p| s.pick_of(&models, Path::new(p)).to_string());
+    let own = |name: &str| item(Some(&s.model_path(&models, name)), is_whole);
+    let (low, high) = (own(LOW), own(HIGH));
     Status {
         done: s.done,
         tour: s.tour,
@@ -565,8 +569,8 @@ pub async fn setup_status(app: AppHandle) -> Status {
         engine: item(engine.as_deref(), |_| current),
         narrator,
         pick,
-        low: own(&LOW),
-        high: own(&HIGH),
+        low,
+        high,
         custom: item(s.custom.as_deref(), is_whole),
         embed: item(embed.as_deref(), is_gguf),
         stable: item(s.stable.as_deref(), |_| true),
@@ -687,77 +691,129 @@ async fn install(app: &AppHandle, release: &str, assets: &[String], dir: PathBuf
     Ok(program)
 }
 
-/// Where a download goes: its links with the file each becomes. `place` is low, high, memory, or
-/// custom, where one link to a model that comes as several files stands for all of them.
+/// Resolve the remote names separately from the local ones. Partials use their
+/// source names so switching the selected preset can never splice two downloads.
 fn targets(models: &Path, place: &str, urls: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
-    let links = urls.iter().map(|u| direct_link(u)).collect::<Result<Vec<_>, _>>()?;
-    let own = match place {
-        "low" => LOW,
-        "high" => HIGH,
-        "memory" => MEMORY,
-        "custom" => {
-            let [(url, name)] = links.as_slice() else { return Err("one link at a time".into()) };
-            let names = parts_of(name);
-            // One an older version saved in Models itself is used from there.
-            let dir = if names.iter().all(|n| models.join(n).is_file()) { models.to_path_buf() } else { models.join(CUSTOM_DIR) };
-            let end = split_name(name).map(|(stem, _)| &name[stem.len()..]);
-            return Ok(names
-                .iter()
-                .map(|n| {
-                    let link = match end.and_then(|end| url.rfind(end).map(|at| (at, end.len()))) {
-                        Some((at, len)) => format!("{}{}{}", &url[..at], &n[n.len() - len..], &url[at + len..]),
-                        None => url.clone(),
-                    };
-                    (link, dir.join(n))
-                })
-                .collect());
-        }
-        _ => return Err("no such model".into()),
-    };
-    let files = own.paths(models);
-    if links.len() != files.len() {
-        return Err("that isn't every file of the model".into());
+    let [link] = urls else { return Err("one link at a time".into()) };
+    let (url, name) = direct_link(link)?;
+    match place {
+        "memory" => return Ok(vec![(url, models.join(MEMORY))]),
+        "low" if name == LOW => {}
+        "high" if name == HIGH => {}
+        "custom" => {}
+        _ => return Err("wrong download for this preset".into()),
     }
-    Ok(links.into_iter().map(|(url, _)| url).zip(files).collect())
+    let names = parts_of(&name);
+    let split = split_name(&name);
+    let mut files = Vec::new();
+    for n in names {
+        let mut link = url.clone();
+        if let Some((stem, _)) = split {
+            let suffix = &name[stem.len()..];
+            let i = url.rfind(suffix).ok_or("can't find the split filename in the link")?;
+            link.replace_range(i..i + suffix.len(), &n[stem.len()..]);
+        }
+        files.push((link, models.join(models::archive_name(&n))));
+    }
+    Ok(files)
 }
 
-/// Fetches a model from its links (each file is one part of the progress) and makes it the one WUPI
-/// runs. `place` says which it is (see [`targets`]). Files already here aren't fetched again.
+/// Fetches a model and makes it the one WUPI runs. Keep the current model
+/// available until every incoming file is complete.
 #[tauri::command]
 pub async fn setup_model(app: AppHandle, place: String, urls: Vec<String>, on: Channel<Progress>) -> Result<String, String> {
-    let files = targets(&crate::folder::models(), &place, &urls)?;
     let _slot = Slot::take()?;
+    let models = crate::folder::models();
+    let files = targets(&models, &place, &urls)?;
+    let first = files.first().ok_or("no model links")?.1.clone();
+    let source = first.file_name().unwrap().to_string_lossy();
+    if place != "memory" && is_whole(&Setup::load(&app).model_path(&models, &source)) {
+        return activate(&app, &source).await;
+    }
+    fs::create_dir_all(&models).map_err(|e| e.to_string())?;
     let http = client()?;
     for (i, (url, to)) in files.iter().enumerate() {
-        if let Some(dir) = to.parent() {
-            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        if to.exists() {
+            if !is_gguf(to) {
+                return Err(format!("{} is already in use", to.display()));
+            }
+            continue;
         }
-        if !(to.is_file() && is_gguf(to)) {
-            fetch(&http, url, to, i + 1, files.len(), &on).await?;
-        }
+        fetch(&http, url, to, i + 1, files.len(), &on).await?;
         if !is_gguf(to) {
             let _ = fs::remove_file(to);
             return Err("that download isn't a GGUF model".into());
         }
     }
-    let first = files.into_iter().next().map(|(_, to)| to).ok_or("no model links")?;
-    choose(&app, if place == "memory" { "embed" } else { "narrator" }, first)
+    if place == "memory" {
+        choose(&app, "embed", first)
+    } else {
+        activate(&app, &source).await
+    }
 }
 
-/// Goes back to a local model already on this PC: low, high, or the player's own used last.
+/// Goes back to a model already on this PC.
 #[tauri::command]
-pub fn setup_model_use(app: AppHandle, place: String) -> Result<String, String> {
-    let models = crate::folder::models();
-    let path = match place.as_str() {
-        "low" => LOW.paths(&models).swap_remove(0),
-        "high" => HIGH.paths(&models).swap_remove(0),
-        "custom" => Setup::load(&app).custom.ok_or("no model of your own was chosen yet")?,
-        _ => return Err("no such model".into()),
-    };
+pub async fn setup_model_use(app: AppHandle, place: String) -> Result<String, String> {
+    let _slot = Slot::take()?;
+    match place.as_str() {
+        "low" => activate(&app, LOW).await,
+        "high" => activate(&app, HIGH).await,
+        "custom" => {
+            let path = Setup::load(&app).custom.ok_or("no model of your own was chosen yet")?;
+            select_file(&app, "narrator", path).await
+        }
+        _ => Err("no such model".into()),
+    }
+}
+
+/// External files stay where the player keeps them.
+async fn select_file(app: &AppHandle, kind: &str, path: PathBuf) -> Result<String, String> {
     if !is_whole(&path) {
+        return Err("some of that model's files are missing beside it".into());
+    }
+    if kind == "narrator" && path.parent().is_some_and(|d| crate::folder::same(d, &crate::folder::models()))
+        && let Some(name) = path.file_name().and_then(|n| n.to_str()) && models::valid_source(name)
+    {
+        return activate(app, name).await;
+    }
+    choose(app, kind, path)
+}
+
+/// Windows locks a mapped model. Stop the engine just before a swap. The
+/// setup flow reloads it on success. On failure restore the previous engine.
+async fn activate(app: &AppHandle, source: &str) -> Result<String, String> {
+    let models = crate::folder::models();
+    let mut s = Setup::load(app);
+    if !models::valid_source(source) {
+        return Err("invalid model filename".into());
+    }
+    if !is_whole(&s.model_path(&models, source)) && !is_whole(&models.join(source)) {
         return Err("that model isn't on this PC anymore".into());
     }
-    choose(&app, "narrator", path)
+    let kept = models.join(source);
+    if split_name(source).is_some() && is_whole(&kept) && !can_link(&kept, &crate::folder::data().join("Cache")) {
+        return choose(app, "narrator", kept);
+    }
+    let swapping = s.local_source.as_deref().is_some_and(|old| old != source)
+        || s.narrator.as_ref().is_some_and(|p| crate::folder::same(p, &models.join(source)));
+    if swapping && let Ok(old) = app.state::<crate::ai::AiState>().replace(Err("Switching models".into())) {
+        old.shutdown().await;
+    }
+    // Read now: the swap renames the file.
+    let before = s.narrator.as_deref().and_then(family_of);
+    let result = s.activate(&models, source, |next, changed| {
+        next.save(app)?;
+        let path = next.narrator.as_ref().unwrap();
+        if changed {
+            new_narrator(before, path);
+        }
+        Ok(path.display().to_string())
+    });
+    if result.is_err() && swapping {
+        let _ = crate::ai_reload(app.clone()).await;
+    }
+    result
 }
 
 /// The sampler the local model chosen now was made to write with, for Settings' Reset.
@@ -794,17 +850,16 @@ pub async fn setup_model_pick(app: AppHandle, kind: String) -> Result<Option<Str
     // Any file of a model that comes as several means the whole model, which starts from the first.
     let first = parts_of(&p.file_name().unwrap_or_default().to_string_lossy()).swap_remove(0);
     let p = p.with_file_name(first);
-    if !is_whole(&p) {
-        return Err("some of that model's files are missing beside it".into());
-    }
-    choose(&app, &kind, p).map(Some)
+    let _slot = Slot::take()?;
+    select_file(&app, &kind, p).await.map(Some)
 }
 
 fn choose(app: &AppHandle, kind: &str, path: PathBuf) -> Result<String, String> {
     let mut s = Setup::load(app);
     let changed = kind == "narrator" && s.narrator.as_deref() != Some(path.as_path());
+    let before = s.narrator.as_deref().and_then(family_of);
     if kind == "narrator" {
-        if !in_place(&crate::folder::models(), &path) {
+        if !s.own_preset(&crate::folder::models(), &path) {
             s.custom = Some(path.clone());
         }
         s.narrator = Some(path.clone());
@@ -813,15 +868,30 @@ fn choose(app: &AppHandle, kind: &str, path: PathBuf) -> Result<String, String> 
     }
     s.save(app)?;
     if changed {
-        new_narrator(&path);
+        new_narrator(before, &path);
     }
     Ok(path.display().to_string())
 }
 
-/// A new local model: its sampler becomes that model's own (Settings > Local shows it). The
+/// The kind of model a file holds, when it can be read.
+fn family_of(path: &Path) -> Option<crate::ai::gguf::Family> {
+    crate::ai::gguf::read_meta(path).ok().map(|m| m.family())
+}
+
+/// The family whose sampler a new local model starts on, or None to keep the sliders as they are:
+/// two models of one family share their defaults, so what the player set still fits.
+fn fresh_sampler(before: Option<crate::ai::gguf::Family>, path: &Path) -> Option<crate::ai::gguf::Family> {
+    let now = family_of(path).unwrap_or(crate::ai::gguf::Family::Gemma);
+    (before != Some(now)).then_some(now)
+}
+
+/// A new local model, after one of the family `before` (Settings > Local shows its sampler). The
 /// stories' saved caches it can't use are cleared when the engine starts on it (engine.rs).
-fn new_narrator(path: &Path) {
-    let family = crate::ai::gguf::read_meta(path).map(|m| m.family()).unwrap_or(crate::ai::gguf::Family::Gemma);
+fn new_narrator(before: Option<crate::ai::gguf::Family>, path: &Path) {
+    let Some(family) = fresh_sampler(before, path) else {
+        crate::logs::line(&format!("[setup] new local model {}: same family, sampler kept", path.display()));
+        return;
+    };
     if let Err(e) = crate::ai::local::reset_for(family, &crate::folder::data()) {
         crate::logs::line(&format!("[setup] couldn't set the new model's sampler: {e}"));
     }
@@ -844,7 +914,7 @@ pub fn setup_discard() -> Result<(), String> {
 }
 
 fn discard_partials(models: &Path, downloads: &Path) -> Result<(), String> {
-    for dir in [models.to_path_buf(), models.join(LOW.dir), models.join(HIGH.dir), models.join(CUSTOM_DIR)] {
+    for dir in [models.to_path_buf(), models.join("Low"), models.join("High"), models.join("Custom")] {
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
             if p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("part")) {
@@ -1107,59 +1177,329 @@ mod tests {
         }
     }
 
-    #[test]
-    fn models_under_their_old_names_are_renamed_and_still_found() {
-        let f = Folder::new("rename");
-        let (low, one, two, memory) = (LOW.files[0].1, HIGH.files[0].1, HIGH.files[1].1, MEMORY.files[0].1);
-        let old: Vec<PathBuf> = [low, one, memory].iter().map(|n| f.put(n)).collect();
-        f.put(&format!("{two}.part"));
-        let mine = f.put("Fenrir-X-26B.gguf");
-        assert_eq!([LOW, HIGH, MEMORY].iter().filter_map(|m| m.rename(&f.0)).count(), 3);
-        let now = |p: &Path| settled(&f.0, p.to_path_buf());
-        assert_eq!(now(&old[0]), f.0.join("Low").join("model.gguf"));
-        assert_eq!(now(&old[1]), f.0.join("High").join("model-00001-of-00002.gguf"));
-        assert_eq!(now(&old[2]), f.0.join("memory.gguf"));
-        assert_eq!(fs::read_to_string(now(&old[1])).unwrap(), format!("GGUF {one}"), "the same file");
-        assert!(f.0.join("High").join("model-00002-of-00002.gguf.part").is_file(), "a half download picks up where it was");
-        assert_eq!(now(&mine), mine, "the player's own keeps its name and place");
-        assert!(mine.is_file());
-        assert!([LOW, HIGH, MEMORY].iter().all(|m| m.rename(&f.0).is_none()), "nothing left to do the next time");
-        // Not there under either name: left as it was written, for the setup to notice.
-        let gone = Folder::new("gone");
-        assert_eq!(settled(&gone.0, gone.0.join(low)), gone.0.join(low));
-        assert_eq!((pick_of(&f.0, &now(&old[0])), pick_of(&f.0, &now(&old[1])), pick_of(&f.0, &mine)), ("low", "high", "custom"));
-        assert_eq!(pick_of(&f.0, &Path::new("D:\\Models").join(one)), "high", "the same model kept somewhere else");
-        assert_eq!(memory_name(&now(&old[2])), memory, "the stories' memories still belong to it");
-        assert_eq!(memory_name(Path::new("other.gguf")), "other.gguf");
+    fn migrate(f: &Folder, s: &mut Setup) {
+        models::migrate(&f.0, s, |_| Ok(()), |_| true);
+        s.settle(&f.0);
     }
 
     #[test]
-    fn a_model_kept_somewhere_else_isnt_lost_when_another_is_picked() {
-        let f = Folder::new("remember");
-        let mut s = Setup { narrator: Some(f.put(&format!("Elsewhere/{}", HIGH.files[0].1))), ..Setup::default() };
-        s.settle(&f.0);
-        assert_eq!(s.custom, s.narrator, "WUPI's own model, but not where High looks for it");
-        s.narrator = Some(f.put("Low/model.gguf"));
-        let kept = s.custom.clone();
-        s.settle(&f.0);
-        assert_eq!(s.custom, kept);
-        // One that couldn't be renamed the last time, and is now: Low finds it by itself.
-        s.custom = Some(f.put(LOW.files[0].1));
-        fs::remove_file(f.0.join("Low").join("model.gguf")).unwrap();
-        LOW.rename(&f.0);
-        s.settle(&f.0);
-        assert_eq!(s.custom, None);
+    fn old_low_and_memory_are_renamed_and_still_found() {
+        for (id, old) in [("flat", LOW), ("nested", "Low/model.gguf")] {
+            let f = Folder::new(id);
+            let mut s = Setup { narrator: Some(f.put(old)), embed: Some(f.put(OLD_MEMORY)), ..Setup::default() };
+            migrate(&f, &mut s);
+            let local = f.0.join("local.gguf");
+            assert_eq!(s.narrator.as_ref(), Some(&local));
+            assert_eq!(fs::read_to_string(&local).unwrap(), format!("GGUF {old}"));
+            assert_eq!(s.embed, Some(f.0.join(MEMORY)));
+            assert_eq!(memory_name(s.embed.as_ref().unwrap()), OLD_MEMORY);
+            assert!(!f.0.join("Low").exists());
+            assert_eq!(s.pick_of(&f.0, &local), "low");
+            assert_eq!(s.custom, None);
+            assert!(models::migrate(&f.0, &mut s, |_| Ok(()), |_| true).is_empty());
+        }
     }
 
     #[test]
-    fn a_model_that_cant_be_renamed_stays_whole_under_its_old_name() {
-        let f = Folder::new("stuck");
-        let (one, two) = (f.put(HIGH.files[0].1), f.put(HIGH.files[1].1));
-        // Something in the way: a file where the folder should go.
-        fs::write(f.0.join("High"), "x").unwrap();
-        assert!(HIGH.rename(&f.0).is_some_and(|n| n.contains("keeps its old name")));
-        assert!(one.is_file() && two.is_file() && is_whole(&one));
-        assert_eq!(settled(&f.0, one.clone()), one);
+    fn old_split_high_is_preserved_as_custom_and_swaps_with_new_high() {
+        let f = Folder::new("old-high");
+        let one = f.put("High/model-00001-of-00002.gguf");
+        f.put("High/model-00002-of-00002.gguf");
+        f.put("Low/model.gguf");
+        let mut s = Setup { narrator: Some(one), ..Setup::default() };
+        migrate(&f, &mut s);
+        let local = f.0.join("local-1-of-2.gguf");
+        assert_eq!(s.narrator.as_ref(), Some(&local));
+        assert!(is_whole(&local));
+        assert_eq!(s.pick_of(&f.0, &local), "custom");
+        assert_eq!(s.custom, s.narrator);
+        assert!(!s.model_path(&f.0, HIGH).exists());
+        assert!(s.model_path(&f.0, LOW).is_file());
+        assert!(fs::read_dir(&f.0).unwrap().all(|e| e.unwrap().path().is_file()));
+        assert!(models::migrate(&f.0, &mut s, |_| Ok(()), |_| true).is_empty());
+        f.put(HIGH);
+        s.activate(&f.0, HIGH, |_, _| Ok(())).unwrap();
+        assert_eq!(s.narrator, Some(f.0.join("local.gguf")));
+        let previous = s.custom.clone().unwrap();
+        assert!(is_whole(&previous));
+        s.activate(&f.0, previous.file_name().unwrap().to_str().unwrap(), |_, _| Ok(())).unwrap();
+        assert!(is_whole(&local) && is_whole(&f.0.join(HIGH)));
+        assert_eq!(s.narrator, Some(local));
+    }
+
+    #[test]
+    fn custom_downloads_are_flat_even_when_the_remote_name_is_reserved() {
+        for (id, name) in [("one", "mine.gguf"), ("reserved", "local.gguf"), ("dev", "model.gguf"), ("memory-name", "memory.gguf")] {
+            let f = Folder::new(id);
+            let memory = f.put(MEMORY);
+            let mut s = Setup { narrator: Some(f.put(&format!("Custom/{name}"))), ..Setup::default() };
+            f.put("Custom/other.gguf");
+            migrate(&f, &mut s);
+            assert_eq!(fs::read_to_string(memory).unwrap(), "GGUF memory.gguf");
+            assert!(f.0.join("other.gguf").is_file() && !f.0.join("Custom").exists());
+            assert_eq!(s.narrator, Some(f.0.join("local.gguf")));
+            assert_eq!(s.custom, s.narrator);
+            assert_eq!(fs::read_to_string(s.narrator.unwrap()).unwrap(), format!("GGUF Custom/{name}"));
+        }
+    }
+
+    #[test]
+    fn migration_keeps_unrelated_files_and_partial_downloads() {
+        let f = Folder::new("migration-part");
+        let keep = f.put("High/notes.txt");
+        f.put("Low/model.gguf.part");
+        let one = f.put("High/model-00001-of-00002.gguf");
+        f.put("High/model-00002-of-00002.gguf.part");
+        f.put("Custom/mine.gguf.part");
+        let mut s = Setup { narrator: Some(one), ..Setup::default() };
+        migrate(&f, &mut s);
+        assert!(keep.is_file() && !f.0.join("Low").exists());
+        assert!(f.0.join(format!("{LOW}.part")).is_file());
+        assert!(f.0.join("mine.gguf.part").is_file());
+        assert!(!f.0.join(format!("{HIGH}.part")).exists());
+        let one = s.narrator.unwrap();
+        assert!(one.is_file() && !is_whole(&one));
+        assert!(one.with_file_name(parts_of(one.file_name().unwrap().to_str().unwrap())[1].clone()).with_extension("gguf.part").is_file());
+    }
+
+    #[test]
+    fn migration_does_not_overwrite_existing_files_or_split_a_pair() {
+        let f = Folder::new("blocked");
+        let one = f.put("High/model-00001-of-00002.gguf");
+        f.put("High/model-00002-of-00002.gguf");
+        let other = f.put("Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00002-of-00002.gguf");
+        let local = f.put("local.gguf");
+        let before = fs::read(&other).unwrap();
+        f.put("Low/model.gguf");
+        let mut s = Setup::default();
+        migrate(&f, &mut s);
+        assert!(is_whole(&one));
+        assert_eq!(fs::read(other).unwrap(), before);
+        // The local.gguf nobody wrote down is the player's own: kept, and out of the way of a swap.
+        assert_eq!((s.narrator.as_ref(), s.custom.as_ref()), (Some(&local), Some(&local)));
+        s.activate(&f.0, LOW, |_, _| Ok(())).unwrap();
+        assert_eq!(s.custom, Some(f.0.join("linked-local.gguf")));
+        assert_eq!(fs::read(s.custom.unwrap()).unwrap(), b"GGUF local.gguf");
+        assert_eq!(fs::read(local).unwrap(), b"GGUF Low/model.gguf");
+    }
+
+    #[test]
+    fn an_installed_model_is_recognized_without_its_settings() {
+        assert_eq!(models::recognize("local.gguf", 6_249_794_528), LOW);
+        assert_eq!(models::recognize("local.gguf", 17_724_664_928), HIGH);
+        assert_eq!(models::recognize("local.gguf", 5), "linked-local.gguf");
+        let f = Folder::new("lost-settings");
+        let one = f.put("local-1-of-2.gguf");
+        f.put("local-2-of-2.gguf");
+        let mut s = Setup::default();
+        migrate(&f, &mut s);
+        assert_eq!((s.narrator.as_ref(), s.pick_of(&f.0, &one)), (Some(&one), "custom"));
+        f.put(HIGH);
+        s.activate(&f.0, HIGH, |_, _| Ok(())).unwrap();
+        let mine = s.custom.clone().unwrap();
+        assert!(mine != one && is_whole(&mine), "its files move out of the way together");
+        s.activate(&f.0, mine.file_name().unwrap().to_str().unwrap(), |_, _| Ok(())).unwrap();
+        assert!(is_whole(&one) && f.0.join(HIGH).is_file());
+    }
+
+    #[test]
+    fn the_sliders_stay_between_models_of_one_family() {
+        use crate::ai::gguf::Family;
+        let f = Folder::new("families");
+        // The smallest GGUF that says what it is: a header and its architecture.
+        let model = |name: &str, arch: &str| {
+            let mut b = b"GGUF".to_vec();
+            b.extend(3u32.to_le_bytes());
+            b.extend(0u64.to_le_bytes());
+            b.extend(1u64.to_le_bytes());
+            for (text, kind) in [("general.architecture", Some(8u32)), (arch, None)] {
+                b.extend((text.len() as u64).to_le_bytes());
+                b.extend(text.as_bytes());
+                b.extend(kind.map(u32::to_le_bytes).into_iter().flatten());
+            }
+            let p = f.0.join(name);
+            fs::write(&p, b).unwrap();
+            p
+        };
+        let (low, high, qwen) = (model("low.gguf", "gemma4"), model("high.gguf", "gemma4"), model("qwen.gguf", "qwen4exp"));
+        assert_eq!((family_of(&low), family_of(&qwen)), (Some(Family::Gemma), Some(Family::Qwen)));
+        assert_eq!(fresh_sampler(family_of(&low), &high), None, "Low to High keeps them");
+        assert_eq!(fresh_sampler(family_of(&low), &qwen), Some(Family::Qwen));
+        assert_eq!(fresh_sampler(family_of(&qwen), &high), Some(Family::Gemma));
+        assert_eq!(fresh_sampler(family_of(&f.0.join("gone.gguf")), &high), Some(Family::Gemma), "nothing known of the one before");
+    }
+
+    #[test]
+    fn a_swap_cut_off_before_its_save_is_put_right() {
+        // Low was installed. Its file has moved back, the new one hasn't moved in yet.
+        let f = Folder::new("cut-first");
+        let local = f.0.join("local.gguf");
+        f.put(LOW);
+        f.put(HIGH);
+        let was = Setup { narrator: Some(local.clone()), local_source: Some(LOW.into()), ..Setup::default() };
+        let mut s = was.clone();
+        migrate(&f, &mut s);
+        assert_eq!((s.narrator.as_ref(), s.pick_of(&f.0, &local)), (Some(&local), "low"));
+        assert!(!f.0.join(LOW).exists() && f.0.join(HIGH).is_file());
+        // Both have moved: what's installed isn't Low anymore, and Low is found under its own name.
+        let f = Folder::new("cut-second");
+        f.put(LOW);
+        let local = f.put("local.gguf");
+        let mut s = Setup { narrator: Some(local.clone()), ..was };
+        migrate(&f, &mut s);
+        assert_ne!(s.local_source.as_deref(), Some(LOW));
+        assert_eq!(s.narrator.as_ref(), Some(&local));
+        assert_eq!(s.model_path(&f.0, LOW), f.0.join(LOW));
+        s.activate(&f.0, LOW, |_, _| Ok(())).unwrap();
+        assert_eq!(fs::read_to_string(local).unwrap(), format!("GGUF {LOW}"));
+    }
+
+    #[test]
+    fn without_links_a_split_model_keeps_names_llama_cpp_can_read() {
+        let f = Folder::new("no-links");
+        let mut s = Setup { narrator: Some(f.put("High/model-00001-of-00002.gguf")), ..Setup::default() };
+        f.put("High/model-00002-of-00002.gguf");
+        models::migrate(&f.0, &mut s, |_| Ok(()), |_| false);
+        s.settle(&f.0);
+        let one = s.narrator.clone().unwrap();
+        assert!(is_whole(&one) && one.to_string_lossy().ends_with("-00001-of-00002.gguf"));
+        assert_eq!((s.local_source.as_ref(), s.custom.as_ref()), (None, Some(&one)));
+        assert!(SplitLinks::make(&one, &f.0, |_, _| Err(std::io::Error::other("unavailable"))).unwrap().first().is_none());
+        let cache = f.0.join("Cache");
+        assert!(can_link(&one, &cache) && !cache.join("wupi-link-check").exists());
+    }
+
+    #[test]
+    fn an_old_high_that_wasnt_in_use_is_kept_under_custom() {
+        let f = Folder::new("idle-high");
+        f.put("High/model-00001-of-00002.gguf");
+        f.put("High/model-00002-of-00002.gguf");
+        let mut s = Setup { narrator: Some(f.put("Low/model.gguf")), ..Setup::default() };
+        migrate(&f, &mut s);
+        assert_eq!(s.pick_of(&f.0, s.narrator.as_ref().unwrap()), "low");
+        let old = s.custom.clone().unwrap();
+        assert!(is_whole(&old) && old.to_string_lossy().contains("Qwen4"));
+        assert!(models::migrate(&f.0, &mut s, |_| Ok(()), |_| true).is_empty(), "once");
+        s.activate(&f.0, old.file_name().unwrap().to_str().unwrap(), |_, _| Ok(())).unwrap();
+        assert!(is_whole(s.narrator.as_ref().unwrap()) && f.0.join(LOW).is_file());
+        // One of the player's own, in use or used last, stays what Custom goes back to.
+        for in_use in [true, false] {
+            let f = Folder::new(if in_use { "own-in-use" } else { "own-last" });
+            f.put("High/model-00001-of-00002.gguf");
+            f.put("High/model-00002-of-00002.gguf");
+            let mine = f.put("Elsewhere/mine.gguf");
+            let mut s = if in_use {
+                Setup { narrator: Some(mine.clone()), ..Setup::default() }
+            } else {
+                Setup { narrator: Some(f.put("Low/model.gguf")), custom: Some(mine.clone()), ..Setup::default() }
+            };
+            migrate(&f, &mut s);
+            assert_eq!(s.custom, Some(mine));
+        }
+    }
+
+    #[test]
+    fn switching_presets_keeps_the_other_download_and_rolls_back_on_save_failure() {
+        let f = Folder::new("swap");
+        let active = f.0.join("local.gguf");
+        let mut s = Setup::default();
+        for (place, source) in [("high", HIGH), ("low", LOW)] {
+            let links = [format!("https://example.com/{source}")];
+            let dest = targets(&f.0, place, &links).unwrap()[0].1.clone();
+            assert_eq!(dest.parent(), Some(f.0.as_path()));
+            f.put(source);
+            s.activate(&f.0, source, |next, changed| {
+                assert!(changed && next.narrator.as_ref() == Some(&active));
+                Ok(())
+            }).unwrap();
+            assert_eq!(s.pick_of(&f.0, &active), place);
+            assert_eq!(s.model_path(&f.0, source), active);
+        }
+        assert!(s.activate(&f.0, HIGH, |_, _| Err::<(), _>("failed".into())).is_err());
+        assert_eq!(fs::read_to_string(&active).unwrap(), format!("GGUF {LOW}"));
+        assert_eq!(s.local_source.as_deref(), Some(LOW));
+        s.activate(&f.0, HIGH, |_, _| Ok(())).unwrap();
+        assert_eq!(fs::read_to_string(&active).unwrap(), format!("GGUF {HIGH}"));
+        assert_eq!(fs::read_to_string(f.0.join(LOW)).unwrap(), format!("GGUF {LOW}"));
+        assert!(!f.0.join("High").exists() && !f.0.join("Low").exists());
+    }
+
+    #[test]
+    fn old_single_high_keeps_its_selection_and_external_custom_history() {
+        let f = Folder::new("old-both");
+        let mine = f.put("Elsewhere/mine.gguf");
+        let mut s = Setup { narrator: Some(f.put("High/model.gguf")), custom: Some(mine.clone()), ..Setup::default() };
+        f.put("Low/model.gguf");
+        migrate(&f, &mut s);
+        assert_eq!(s.narrator, Some(f.0.join("local.gguf")));
+        assert_eq!(s.local_source.as_deref(), Some(HIGH));
+        assert!(s.model_path(&f.0, LOW).is_file());
+        assert_eq!(s.custom, Some(mine));
+    }
+
+    #[test]
+    fn a_lone_linked_download_without_settings_is_recovered() {
+        let f = Folder::new("recover-linked");
+        f.put("Custom/story.gguf");
+        let mut s = Setup::default();
+        migrate(&f, &mut s);
+        assert_eq!(s.narrator, Some(f.0.join("local.gguf")));
+        assert_eq!(s.local_source.as_deref(), Some("story.gguf"));
+        assert!(!f.0.join("Custom").exists());
+    }
+
+    #[test]
+    fn the_engine_can_open_short_names_through_real_filesystem_links() {
+        let f = Folder::new("real-split-links");
+        let first = f.put("local-1-of-2.gguf");
+        let second = f.put("local-2-of-2.gguf");
+        let cache = f.0.join("Cache");
+        fs::create_dir(&cache).unwrap();
+        let links = SplitLinks::prepare(&first, &cache).unwrap();
+        assert!(is_whole(links.first().unwrap()));
+        fs::write(&second, b"GGUF second").unwrap();
+        assert_eq!(fs::read(&links.0[1]).unwrap(), b"GGUF second");
+        drop(links);
+        assert!(is_whole(&first) && fs::read_dir(&cache).unwrap().next().is_none());
+        // A crash leaves them behind: the next start clears them, whatever model it runs.
+        std::mem::forget(SplitLinks::prepare(&first, &cache).unwrap());
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 2);
+        assert!(SplitLinks::prepare(&f.put("local.gguf"), &cache).unwrap().first().is_none());
+        assert!(is_whole(&first) && fs::read_dir(cache).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn short_shard_names_survive_settings_reload_and_server_restarts() {
+        let f = Folder::new("short-shards");
+        let first = f.put("Custom/Story-00001-of-00003.gguf");
+        f.put("Custom/Story-00002-of-00003.gguf");
+        f.put("Custom/Story-00003-of-00003.gguf");
+        let mut s = Setup { narrator: Some(first), ..Setup::default() };
+        migrate(&f, &mut s);
+        let s: Setup = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        let model = s.narrator.unwrap();
+        assert_eq!(model, f.0.join("local-1-of-3.gguf"));
+        assert_eq!(parts_of("local-3-of-3.gguf"), ["local-1-of-3.gguf", "local-2-of-3.gguf", "local-3-of-3.gguf"]);
+        assert!(is_whole(&model) && !f.0.join("Custom").exists());
+        let cache = f.0.join("cache");
+        fs::create_dir(&cache).unwrap();
+        // Use tiny fixtures to test link naming and lifetime even on filesystems
+        // which don't allow the test process to create links.
+        for _ in 0..2 {
+            let aliases = SplitLinks::make(&model, &cache, |from, to| fs::copy(from, to).map(|_| ())).unwrap();
+            assert_eq!(aliases.first(), Some(&cache.join("wupi-split-00001-of-00003.gguf")));
+            assert!(is_whole(aliases.first().unwrap()));
+            assert_eq!(fs::read(&aliases.0[2]).unwrap(), fs::read(f.0.join("local-3-of-3.gguf")).unwrap());
+            drop(aliases);
+            assert!(is_whole(&model) && fs::read_dir(&cache).unwrap().next().is_none());
+        }
+        let failed = SplitLinks::make(&model, &cache, |from, to| {
+            if named(from, "local-2-of-3.gguf") {
+                return Err(std::io::Error::other("unavailable"));
+            }
+            fs::copy(from, to).map(|_| ())
+        });
+        assert!(failed.is_err() && fs::read_dir(cache).unwrap().next().is_none());
     }
 
     #[test]
@@ -1169,12 +1509,12 @@ mod tests {
         let got = targets(&f.0, "custom", &link("https://huggingface.co/a/b/blob/main/Q4/Big%20One-00002-of-00003.gguf?download=true")).unwrap();
         assert_eq!(got.len(), 3);
         assert_eq!(got[0].0, "https://huggingface.co/a/b/resolve/main/Q4/Big%20One-00001-of-00003.gguf?download=true");
-        assert_eq!(got[2].1, f.0.join("Custom").join("Big One-00003-of-00003.gguf"));
+        assert_eq!(got[2].1, f.0.join("Big One-00003-of-00003.gguf"));
         let one = targets(&f.0, "custom", &link("https://example.com/m/mine.gguf")).unwrap();
-        assert_eq!(one, vec![("https://example.com/m/mine.gguf".to_string(), f.0.join("Custom").join("mine.gguf"))]);
-        assert_eq!(targets(&f.0, "low", &link("https://example.com/long-name.gguf")).unwrap()[0].1, f.0.join("Low").join("model.gguf"));
+        assert_eq!(one, vec![("https://example.com/m/mine.gguf".to_string(), f.0.join("mine.gguf"))]);
+        assert!(targets(&f.0, "low", &link("https://example.com/long-name.gguf")).is_err());
         assert_eq!(targets(&f.0, "memory", &link("https://example.com/long-name.gguf")).unwrap()[0].1, f.0.join("memory.gguf"));
-        assert!(targets(&f.0, "high", &link("https://example.com/x.gguf")).is_err(), "it has two files");
+        assert!(targets(&f.0, "high", &link("https://example.com/x.gguf")).is_err());
         assert!(targets(&f.0, "elsewhere", &link("https://example.com/x.gguf")).is_err());
         assert_eq!(split_name("model-00000-of-00002.gguf"), None);
         assert_eq!(split_name("é.gguf"), None);

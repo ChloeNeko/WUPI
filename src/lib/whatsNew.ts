@@ -17,6 +17,28 @@ export interface News {
 
 export const WHATS_NEW: News[] = [
   {
+    version: "0.5.6",
+    hello: "There's a brand new High model to play with!",
+    items: [
+      {
+        title: "A New High",
+        text: "High is Gemma 4 now! It's only half as big as the old one, so it downloads way faster and leaves lots of room on your PC.",
+      },
+      {
+        title: "Your Old High Is Safe",
+        text: "Already had the old one? It moved to Custom and your stories keep going with it. Tap High in Settings whenever you want to try the new one!",
+      },
+      {
+        title: "Tune Your Storyteller",
+        text: "Play with the sliders under Advanced as much as you like! They only change how your story is told, so your world always stays nice and tidy.",
+      },
+      {
+        title: "Prompts Are Yours",
+        text: "Settings has a new Prompts page! Peek at everything I whisper to the AI, change any of it, save your favorites as profiles, or tap the wand and let the AI write them for you.",
+      },
+    ],
+  },
+  {
     version: "0.5.5",
     hello: "Your stories listen to you even better now!",
     items: [
