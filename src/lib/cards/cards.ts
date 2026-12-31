@@ -52,9 +52,12 @@ export interface Card {
   background?: string | null;
   /** What this card's stories keep count of for the player character. */
   meters?: Meter[];
-  /** A Quick Play story's own card: written by the Designer from the player's first message,
-   *  kept out of every list of cards, and gone with its story (or kept for good as a real card). */
+  /** A Quick Play story's own card, kept out of every list of cards and gone with its story (or
+   *  kept for good as a real card). It says nothing itself: the story grows from the player's
+   *  first message. One from 0.6.0 or older has a description the Designer wrote. */
   quick?: boolean;
+  /** Quick Play only: the themes picked before the story opened (lib/story/themes.ts). */
+  themes?: string[];
   /** Someone met in a story and kept from its Chronicle: that story's id and who they were there. */
   met?: string;
 
@@ -117,10 +120,12 @@ export function blankCard(kind: CardKind): Card {
   };
 }
 
-/** Quick Play's card before its first message: nothing yet, the player's first words write it. */
 export function quickCard(): Card {
   return { ...blankCard("world"), name: "Quick Play", introductions: [], quick: true };
 }
+
+/** Whether a story has no written card behind it, only its first message and themes. */
+export const isUnwritten = (c: Card) => !!c.quick && !c.description.trim();
 
 export function blankPlayer(): PlayerCard {
   const now = Date.now();

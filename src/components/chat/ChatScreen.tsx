@@ -49,16 +49,18 @@ import { NamesContext, PersonCard, useNames, type Picked } from "@/components/ch
 import { SceneMenu } from "@/components/chat/SceneMenu";
 import { SendIcon } from "@/components/chat/SendIcon";
 import { ToolsMenu } from "@/components/chat/ToolsMenu";
+import { Chips } from "@/components/common/Chips";
 import { MenuItem, PopMenu } from "@/components/common/Menu";
 import { PredictBar, SpellLayer } from "@/components/common/Spell";
 import { RETRY_TURN } from "@/components/shell/ApiNotice";
-import { asFitted, blankCard, castOf, KIND_BY_ID, membersOf, PLAYER_META, playerLabel, storyLore, type Card, type PlayerCard } from "@/lib/cards/cards";
+import { asFitted, blankCard, castOf, isUnwritten, KIND_BY_ID, membersOf, PLAYER_META, playerLabel, storyLore, type Card, type PlayerCard } from "@/lib/cards/cards";
 import { NARRATION_CUE, partsOf, sameName, sceneCard, tintOf } from "@/lib/story/speakers";
 import { branchCut, branchedAt, MAX_KEPT_NUDGES, messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/story/chats";
-import { fillNames, smartQuotes, snapToWords, toParagraphs, withoutUnwritten, type Mark } from "@/lib/story/chatText";
+import { smartQuotes, snapToWords, toParagraphs, withoutUnwritten, type Mark } from "@/lib/story/chatText";
 import { namesIn, type NameHit } from "@/lib/story/names";
 import { chime } from "@/lib/story/chime";
-import { assistCard, draftOf, fitCharacter, fromDraft, quickStart } from "@/lib/cards/designer";
+import { THEMES, toggleTheme } from "@/lib/story/themes";
+import { draftOf, fitCharacter, fromDraft } from "@/lib/cards/designer";
 import { useLibrary } from "@/lib/cards/library";
 import { log } from "@/lib/app/log";
 import {
@@ -242,7 +244,8 @@ interface DraftBoxProps {
   target: RefObject<HTMLTextAreaElement | null>;
   /** What Phrase Prediction learns from. */
   texts: [string, number][];
-  designing: boolean;
+  /** Quick Play before its first message. */
+  unopened: boolean;
   queued: boolean;
   /** Something can be sent now. */
   ready: boolean;
@@ -258,7 +261,7 @@ interface DraftBoxProps {
 
 /** The message box, with its word suggestions, spelling and Send. Its text is kept in a store like
     a streaming reply's, so a key pressed in a long story doesn't draw every message above it again. */
-function DraftBox({ store, target, texts, designing, queued, ready, bare, onType, onSend, onGrow, onUp }: DraftBoxProps) {
+function DraftBox({ store, target, texts, unopened, queued, ready, bare, onType, onSend, onGrow, onUp }: DraftBoxProps) {
   const draft = useSyncExternalStore(store.subscribe, store.get);
   useLayoutEffect(onGrow, [draft, onGrow]);
   return (
@@ -270,8 +273,8 @@ function DraftBox({ store, target, texts, designing, queued, ready, bare, onType
           className="chat-input"
           rows={1}
           aria-label="Message"
-          title={designing ? undefined : "Keep thoughts in your chat and out of story prompts with [private]…[/private]."}
-          placeholder={designing ? "What Do You Want to Play?" : "Type a Message..."}
+          title={unopened ? undefined : "Keep thoughts in your chat and out of story prompts with [private]…[/private]."}
+          placeholder={unopened ? "What Do You Want to Play?" : "Type a Message..."}
           disabled={queued}
           value={draft}
           onChange={(e) => {
@@ -393,12 +396,17 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
   const { saveChat } = useChats();
   const { cards: saved, codex, players, saveCard } = useLibrary();
   const kind = KIND_BY_ID[card.kind];
-  /* Quick Play: the story's card is written from the player's first message (the premise),
-     which stays on screen but is never part of the story the AIs read. */
+  /* Quick Play: no card is written first. The story grows from the player's first message and the
+     themes picked before it. */
   const quick = !!card.quick;
+  const unwritten = isUnwritten(card);
+  const themes = card.themes ?? [];
   const narratorName = card.name.trim() || "Untitled";
   // The solo characters the card brings: a Group's members, or a Scenario's or World's Characters.
-  const [chat, setChat] = useState<Chat>(initial);
+  // 0.6.0 closed while it wrote a Quick Play card: the message waiting for it is sent as it is now.
+  const [chat, setChat] = useState<Chat>(() =>
+    unwritten && initial.messages.length === 1 ? { ...initial, messages: initial.messages.map((m) => ({ ...m, premise: undefined })) } : initial,
+  );
   const { guests, fitted } = chat;
   const cards = useMemo(() => asFitted(saved, fitted), [saved, fitted]);
   const castCards = useMemo(() => castOf(card, cards, guests), [card, cards, guests]);
@@ -659,7 +667,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
       profile: { pronouns, distance, narration, tracking },
       systems,
       history: history
-        // Quick Play's premise made the card: the story itself opens on the introduction.
+        // An older Quick Play story opens on its introduction, not on the message before it.
         .filter((m) => !m.premise)
         .map((m) => ({ id: m.id, role: m.role, text: messageText(m), afterword: m.afterword, epilogue: m.epilogue, finale: m.finale, opening: m.opening, nudge: m.nudge, cue: m.cue }))
         // A cue with no words is still the player's turn: the moment passed to who they picked.
@@ -704,17 +712,12 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
   );
 
   /* Retry buttons always act on the story as it is now, not as it was when something failed. */
-  const actions = useRef({ resync: () => {}, send: () => {}, reroll: () => {}, rewrite: () => {}, newLife: () => {}, opening: () => {}, design: (_premise: string) => {} });
+  const actions = useRef({ resync: () => {}, send: () => {}, reroll: () => {}, rewrite: () => {}, newLife: () => {}, opening: () => {} });
 
   /* Opening the story warms its cache; closing it stops its jobs and saves the cache. */
   useEffect(() => {
-    const opened0 = latest.current.messages;
-    // A Quick Play premise left without its card (the screen closed while it was being written)
-    // gets one now.
-    const waiting = opened0.length === 1 && opened0[0].premise ? messageText(opened0[0]) : "";
     // A New Life story starts by having the narrator open it.
     if (latest.current.legacy && latest.current.messages.length === 0) actions.current.opening();
-    else if (waiting.trim()) actions.current.design(waiting);
     else resync(latest.current.messages, true);
     // Back after time away: a short recap, for the player only.
     setPreviously(null);
@@ -1075,15 +1078,17 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     return final ? { text: final, list: next } : null;
   };
 
-  /* Quick Play. Until its card is written, the first message is the premise: the Designer writes
-     the card (kind, name, description, a Scenario's goal) and its introduction from it, and the
-     story goes on from that introduction like any card's. */
-  const designing = quick && messages.every((m) => m.premise);
-  const premiseText = messageText(messages.find((m) => m.premise) ?? { id: "", role: "player", versions: [""], current: 0 });
+  /* Quick Play before its first message: the themes can still be picked. */
+  const unopened = unwritten && !legacy && messages.length === 0;
+  const pickTheme = (theme: string) => {
+    const next = toggleTheme(themes, theme);
+    act(`Quick Play: themes are now ${next.join(", ") || "none"}`);
+    saveCard({ ...card, themes: next, name: next.join(", ") || "Quick Play" });
+  };
   /* The first turn often sets the scene itself, and building its place was most of the wait for the
      first reply. So it's built while the player types and reads their words over (ai_draft_ahead);
      the turn uses it only if they send those very words. */
-  const unplayed = !busy && !designing && !ended && !legacy && systems.world && messages.every((m) => m.role !== "player" || m.premise);
+  const unplayed = !busy && !ended && !legacy && systems.world && messages.every((m) => m.role !== "player" || m.premise);
   useEffect(() => {
     if (!unplayed) return;
     let timer = 0;
@@ -1110,89 +1115,11 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     };
   }, [unplayed, messages, draft, ctxFor]);
 
-  // The world is set up for the introduction once the new card has reached ctxFor.
-  const designed = useRef(false);
-  const cardDescription = card.description;
-  useEffect(() => {
-    if (!designed.current) return;
-    designed.current = false;
-    resync(latest.current.messages);
-  }, [cardDescription, resync]);
-
-  const designFrom = async (premise: string) => {
-    if (running.current) return;
-    act(`Quick Play: started a story from ${quote(premise, 400)}`);
-    const was = latest.current.messages.find((m) => m.premise);
-    const first: ChatMessage = { id: was?.id ?? crypto.randomUUID(), role: "player", versions: [premise], current: 0, premise: true };
-    setChat((c) => ({ ...c, messages: [first] }));
-    // Saved at once, so a screen closed meanwhile still has it to start from.
-    saveChat({ ...latest.current, messages: [first] });
-    setDraft("");
-    stopMimic();
-    clearTransient();
-    running.current = true;
-    const target = { id: crypto.randomUUID(), fresh: true };
-    setFailure(null);
-    setPending(target);
-    setThinking(true);
-    try {
-      const d = await quickStart(premise, { name: player.name, description: player.description }, { pronouns, distance });
-      const intro = smartQuotes(fillNames(d.introductions[0] ?? "", d.name, player.name).trim());
-      if (!intro) throw new Error("no introduction came back");
-      log("info", `[player] Quick Play wrote a ${d.kind} called "${d.name}"`);
-      designed.current = true;
-      saveCard({ ...card, ...fromDraft(d), introductions: d.introductions, quick: true });
-      const next: ChatMessage[] = [first, { id: target.id, role: "narrator", versions: [intro], current: 0, intro: true }];
-      setChat((c) => ({ ...c, messages: next }));
-      saveChat({ ...latest.current, messages: next });
-    } catch (e) {
-      log("warn", `[designer] Quick Play couldn't start: ${String(e)}`);
-      setFailure({ title: "Couldn't Start the Story", retry: () => void designFrom(premise) });
-    } finally {
-      running.current = false;
-      setThinking(false);
-      setPending(null);
-      if (prefs.replySound) chime();
-    }
-  };
-
-  /* Quick Play's introduction, written again: a new version, and one more for its card. */
-  const rerollIntro = async () => {
-    const m = latest.current.messages.find((x) => x.intro);
-    if (!m || running.current) return;
-    act(`rerolled Quick Play's introduction (${m.id}), now version ${m.versions.length + 1}`);
-    running.current = true;
-    clearTransient();
-    setFailure(null);
-    setPending({ id: m.id, fresh: false });
-    setThinking(true);
-    try {
-      const text = await assistCard("introduction", draftOf(card), {
-        player: { name: player.name, description: player.description },
-        premise: premiseText,
-        profile: { pronouns, distance },
-      });
-      const intro = smartQuotes(fillNames(text, card.name.trim(), player.name).trim());
-      if (!intro) throw new Error("no introduction came back");
-      const next = latest.current.messages.map((x) => (x.id === m.id ? { ...x, versions: [...x.versions, intro], current: x.versions.length } : x));
-      setChat((c) => ({ ...c, messages: next }));
-      saveCard({ ...card, introductions: [...card.introductions.filter((t) => t.trim()), text] });
-      resync(next);
-    } catch (e) {
-      log("warn", `[designer] Quick Play's introduction couldn't be written again: ${String(e)}`);
-      setFailure({ title: "Couldn't Write a New Opening", retry: () => void rerollIntro() });
-    } finally {
-      running.current = false;
-      setThinking(false);
-      setPending(null);
-    }
-  };
-
   /* Save as Card: the Designer turns the Quick Play story into a card of its own (what the story
      has established, written to be played fresh), and the story carries on under it. */
   const [journal, setJournal] = useState<{ tab: JournalTab; who?: number } | null>(null);
   /* The names of the people the player character knows open what they know about them. */
-  const names = useNames(chatId, systems.world && !designing, fate, messages);
+  const names = useNames(chatId, systems.world && !unopened, fate, messages);
   const [person, setPerson] = useState<Picked | null>(null);
   const hush = busy || !!editing || !!sel;
   useEffect(() => {
@@ -1204,6 +1131,8 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     setPerson({ who: Number(el.dataset.who), name: el.textContent ?? "", at: el.getBoundingClientRect() });
   };
   const [keeping, setKeeping] = useState(false);
+  /* What a Quick Play world grew from. A New Life in it has that from the life before. */
+  const began = !unwritten ? "" : legacy ? (legacy.began ?? "") : messages[0]?.role === "player" ? messageText(messages[0]).replace(/\[private\][\s\S]*?\[\/private\]/gi, "") : "";
   /* The Chronicle's character library: people met here kept as Character cards, and Character
      cards brought into this story alone. */
   const invited = useRef(guests);
@@ -1230,9 +1159,9 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
           const { [id]: _, ...fitted } = c.fitted ?? {};
           return { ...c, guests: c.guests?.filter((g) => g !== id), fitted: Object.keys(fitted).length ? fitted : undefined };
         }),
-      fit: (c) => fitCharacter(c.name, c.description, [card, ...(setting ? [setting] : [])].map(draftOf)),
+      fit: (c) => fitCharacter(c.name, c.description, [unwritten ? { ...card, description: `${(card.themes ?? []).join(", ")}\n${began}` } : card, ...(setting ? [setting] : [])].map(draftOf)),
     }),
-    [memberCards, card, setting, guests, cards, group, chatId, saveCard],
+    [memberCards, card, unwritten, began, setting, guests, cards, group, chatId, saveCard],
   );
   const [keptNote, setKeptNote] = useState(false);
   useEffect(() => {
@@ -1248,7 +1177,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     try {
       const d = await storyToCard(ctxFor(latest.current.messages));
       const now = Date.now();
-      const { quick: _quick, ...base } = card;
+      const { quick: _quick, themes: _themes, ...base } = card;
       const kept: Card = { ...base, ...fromDraft(d), id: crypto.randomUUID(), members: [], createdAt: now, updatedAt: now };
       saveCard(kept);
       // The story is the new card's now; the Quick Play card goes with nothing left using it (App).
@@ -1265,18 +1194,14 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
 
   const send = () => {
     if (busy || dead) return;
-    if (designing) {
-      const premise = smartQuotes(draft.get().trim());
-      if (premise) void designFrom(premise);
-      return;
-    }
     // Sent while a picked choice is still typing itself in: the whole choice goes, not the part
     // typed so far (a half-typed "I'll take the deal. I" once went out on its own).
-    const text = smartQuotes((mimicRef.current !== null && mimicFull.current ? mimicFull.current : draft.get()).trim());
+    // Themes alone are enough to open a Quick Play story on.
+    const text = smartQuotes((mimicRef.current !== null && mimicFull.current ? mimicFull.current : draft.get()).trim()) || (unopened ? themes.join(", ") : "");
     const flags = ended ? { afterword: true } : {};
     const chosen = picked >= 0 && choices.list[picked] !== undefined ? (smartQuotes(choices.list[picked].trim()) === text ? ", a choice sent as it was" : ", a choice edited first") : "";
     // Who they picked to answer, in order, minus anyone who has since left the scene.
-    const order = ended ? [] : cue.filter((n) => castPeople.some((p) => sameName(p.name, n)));
+    const order = ended || unopened ? [] : cue.filter((n) => castPeople.some((p) => sameName(p.name, n)));
     const cued = order.length ? { cue: order } : {};
     const to = order.length ? `, answered by ${order.join(", then ")}` : "";
     act(text ? `sent ${quote(text, 400)}${chosen}${to}${ended ? ", after the epilogue" : ""}` : order.length ? `passed the moment to ${order.join(", then ")}` : "sent with an empty box: the moment carries on");
@@ -1356,8 +1281,6 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
 
   const reroll = () => {
     if (busy || !last || last.role !== "narrator") return;
-    // Quick Play's introduction is the Designer's, not one of a card's ready-made ones.
-    if (last.intro && quick) return void rerollIntro();
     if (last.intro) return;
     act(`rerolled the newest reply (${last.id}), now version ${last.versions.length + 1}`);
     const history = messages.slice(0, -1);
@@ -1381,7 +1304,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     clearTransient();
     if (next[next.length - 1]?.id !== id) return;
     cancelIntroSettle();
-    // Quick Play's premise isn't part of the story: the introduction still opens it.
+    // An older Quick Play story's premise isn't part of it: the introduction still opens it.
     const story = next.filter((m) => !m.premise);
     if (story.length === 1 && story[0].intro) {
       introSettle.current = window.setTimeout(() => {
@@ -1470,7 +1393,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
         guests,
         fitted,
         messages: [],
-        legacy: { fromChat: chatId, previousName: player.name, epilogue: epilogueText, elapsed },
+        legacy: { fromChat: chatId, previousName: player.name, epilogue: epilogueText, elapsed, ...(began && { began }) },
         createdAt: now,
         updatedAt: now,
       });
@@ -1509,13 +1432,9 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
       setEditing(null);
       return;
     }
-    // Quick Play's premise, changed before the story got past its introduction: the card and
-    // the introduction are written again from the new words. Once the story is going, the
-    // premise is only words on the screen.
+    // An older Quick Play story's premise is only words on the screen.
     if (before.premise) {
-      setEditing(null);
-      if (quick && messages.every((m) => m.premise || m.intro)) void designFrom(text);
-      else keepWording(before.id, text);
+      keepWording(before.id, text);
       return;
     }
     // A move of the player's the story already answered: the story after it was written from
@@ -1754,7 +1673,6 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     rewrite: () => void rewrite(),
     newLife: () => {},
     opening: startOpening,
-    design: (premise: string) => void designFrom(premise),
   };
 
   const lastIsNarrator = last?.role === "narrator";
@@ -1779,7 +1697,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     if (busy) return null;
     return (
       <>
-        {m.role === "narrator" && i === messages.length - 1 && (!m.intro || quick) && (
+        {m.role === "narrator" && i === messages.length - 1 && !m.intro && (
           <ToolButton label="Reroll" onClick={reroll}>
             <RefreshCw />
           </ToolButton>
@@ -1990,8 +1908,8 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
         />
       )}
       <SceneMenu value={chat.background} cardImage={card.background ?? setting?.background ?? null} color={kind.color} onChange={setBackground} />
-      {/* Quick Play, once its card is written: keep the story as a card of its own. */}
-      {quick && !designing && (
+      {/* Quick Play, once it's under way: keep the story as a card of its own. */}
+      {quick && !unopened && (
         <div className="chat-scene chat-keep" style={{ "--c": kind.color } as CSSProperties}>
           <button type="button" aria-label="Save as Card" data-open={keeping} className="chat-scene-btn" disabled={busy || keeping} onClick={() => void keepAsCard()}>
             {keeping ? <LoaderCircle className="animate-spin" strokeWidth={2} /> : <Save strokeWidth={1.9} />}
@@ -2014,6 +1932,11 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
         }}
       >
         <div className="chat-thread">
+          {unopened && (
+            <div role="group" aria-label="Themes">
+              <Chips options={THEMES} value={themes} onToggle={pickTheme} color={kind.color} />
+            </div>
+          )}
           <NamesContext value={names}>
             <div className={cn("contents", !hush && "has-names")} onClick={onName}>
               {messages.map((m, i) => (m.role === "narrator" ? renderNarrator(m, i) : renderPlayer(m, i)))}
@@ -2183,11 +2106,11 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
         <ToolsMenu
           pending={chat.nudges ?? []}
           kept={chat.kept ?? []}
-          nudgeOff={dead || ended || !!ending || designing}
+          nudgeOff={dead || ended || !!ending || unopened}
           onAdd={addNudge}
           onDropPending={dropNudge}
           onDropKept={dropKept}
-          onJournal={systems.world && !designing ? (tab) => setJournal({ tab }) : null}
+          onJournal={systems.world && !unopened ? (tab) => setJournal({ tab }) : null}
           journalOff={busy}
         />
         <div className={cn("chat-unit", drawerOpen && "is-open")}>
@@ -2223,10 +2146,10 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
             store={draft}
             target={inputRef}
             texts={learnFrom}
-            designing={designing}
+            unopened={unopened}
             queued={queued}
             ready={!busy && !dead}
-            bare={!designing && ((cue.length > 0 && !ended) || last?.role === "player")}
+            bare={unopened ? themes.length > 0 : (cue.length > 0 && !ended) || last?.role === "player"}
             onType={stopMimic}
             onSend={send}
             onGrow={boxGrew}

@@ -694,7 +694,8 @@ impl Ai {
         };
         let archivist = s.systems.archivist;
         let threads = if archivist { threads } else { String::new() };
-        let mut sys = compose::turn("system", &compose::narrator_system_with(s, &threads));
+        // Measured at its longest, with the first message in it.
+        let mut sys = compose::turn("system", &compose::narrator_system_with(s, &threads, true));
         let sys_t = self.tokens(&sys).await;
         let shared = s.systems.world
             && s.systems.performer
@@ -704,6 +705,9 @@ impl Ai {
         let sole = !shared && s.systems.world && self.world(&s.chat_id).and_then(|w| lock(&w).sole_company()).unwrap_or(false);
         let start = self.window(s, sys_t, shared, sole).await;
         let h = &s.history;
+        if start == 0 && s.card.quick {
+            sys = compose::turn("system", &compose::narrator_system_with(s, &threads, false));
+        }
         // A new epoch (the window was cut, or this is the story's first prompt): the system turn
         // is being rebuilt anyway, so the threads are retaken as they stand now. Between cuts
         // the block never changes; what changes rides in each turn's GM note instead.
@@ -720,7 +724,7 @@ impl Ai {
                 state.threads_epoch = epoch;
             }
             if fresh != threads {
-                sys = compose::turn("system", &compose::narrator_system_with(s, &fresh));
+                sys = compose::turn("system", &compose::narrator_system_with(s, &fresh, start > 0));
             }
         }
         if open == Open::Reply

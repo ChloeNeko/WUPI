@@ -401,7 +401,6 @@ pub fn run() {
             narration::ai_story_delete,
             narration::wupi::ai_wupi,
             narration::wupi::ai_wupi_tool,
-            narration::designer::ai_quick_start,
             narration::designer::ai_card_assist,
             narration::designer::ai_card_wizard,
             narration::designer::ai_card_from_story,

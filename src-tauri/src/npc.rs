@@ -12011,6 +12011,12 @@ pub(crate) mod privacy {
         Ok(kept)
     }
 
+    pub(in crate::narration) fn words<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+        let mut text = Option::<String>::deserialize(d)?.unwrap_or_default();
+        project(&mut text);
+        Ok(text)
+    }
+
     /// A confidence and its reply must not become shared history on the next
     /// turn. Keep the full text for personal evidence, undo, editing and saves.
     pub(in crate::narration) fn shared_text(history: &[MessageIn], i: usize) -> Cow<'_, str> {

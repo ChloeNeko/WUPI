@@ -14,6 +14,12 @@ pub struct CardIn {
     pub description: String,
     #[serde(default)]
     pub cast: Option<String>,
+    /// Quick Play: nobody wrote a card. The story grows from the player's first message and these
+    /// themes (src/lib/story/narrator.ts).
+    #[serde(default)]
+    pub quick: bool,
+    #[serde(default)]
+    pub themes: Vec<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -78,6 +84,9 @@ pub struct LegacyIn {
     pub epilogue: String,
     /// How long ago they died, in words: "3 years".
     pub elapsed: String,
+    /// The message a Quick Play world grew from, which this story's own history doesn't have.
+    #[serde(default, deserialize_with = "crate::npc::privacy::words")]
+    pub began: String,
 }
 
 impl CardIn {
@@ -303,7 +312,11 @@ fn card_block(s: &StoryIn, card_max: usize, max_desc: usize, for_narration: bool
     };
     let story = if tag == "character" { crate::npc::character::fit(&story, card_max) } else { cut(&story, card_max) };
     let cut = |t: &str| cut(t, max_desc);
-    let mut out = format!("<{tag} name=\"{}\"{cast}>\n{story}\n</{tag}>\n", attr(&clean(&s.card.name)));
+    let mut out = if s.card.quick {
+        quick_block(s, if for_narration { 0 } else { card_max })
+    } else {
+        format!("<{tag} name=\"{}\"{cast}>\n{story}\n</{tag}>\n", attr(&clean(&s.card.name)))
+    };
     for m in &s.members {
         let description = crate::npc::character::fit(&crate::world::scenario::split(&m.description).0, max_desc);
         out += &format!("<member name=\"{}\">\n{description}\n</member>\n", attr(&clean(&m.name)));
@@ -314,6 +327,32 @@ fn card_block(s: &StoryIn, card_max: usize, max_desc: usize, for_narration: bool
     }
     out += &format!("<player name=\"{}\">\n{}\n</player>\n", attr(&clean(&s.player.name)), cut(&s.player.description));
     out
+}
+
+/// What a Quick Play story has in place of a card: its themes, and `most` characters of the message
+/// it grew from.
+fn quick_block(s: &StoryIn, most: usize) -> String {
+    let themes = s.card.themes.iter().map(|t| untag(&clean(t))).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ");
+    let themes = if themes.is_empty() { themes } else { format!("<themes>{themes}</themes>\n") };
+    let body = themes + &first_message(s, most);
+    if body.is_empty() { body } else { format!("<world>\n{body}</world>\n") }
+}
+
+/// The message a Quick Play story grew from, the only place its setting is written down. A New Life
+/// has it from the life before.
+fn first_message(s: &StoryIn, most: usize) -> String {
+    let (from, text) = match &s.legacy {
+        Some(l) => (&l.previous_name, clean(&l.began)),
+        None if s.history.first().is_some_and(|m| m.role == "player" && !is_commentary(&s.history, 0)) => {
+            (&s.player.name, clean(&crate::npc::privacy::shared_text(&s.history, 0)))
+        }
+        None => return String::new(),
+    };
+    let text: String = untag(&text).chars().take(most).collect();
+    if !s.card.quick || text.trim().is_empty() {
+        return String::new();
+    }
+    format!("<first_message from=\"{}\">\n{text}\n</first_message>\n", attr(&clean(from)))
 }
 
 /// Who tells the story, for jobs that read a finished scene.
@@ -407,9 +446,18 @@ pub fn as_told(s: &StoryIn, text: &str) -> String {
 /* Narrator */
 
 /// The narrator's system turn with the story's threads, as snapshotted at the last epoch cut
-/// (world.rs). Between cuts it never changes, so the prompt stays append-only.
-pub fn narrator_system_with(s: &StoryIn, threads: &str) -> String {
-    let data = style_block(s) + &card_block(s, 6000, 6000, true) + threads + &legacy_block(s);
+/// (world.rs). Between cuts it never changes, so the prompt stays append-only. `later`: the window
+/// no longer reaches back to the first message, which a Quick Play story then keeps here.
+pub fn narrator_system_with(s: &StoryIn, threads: &str, later: bool) -> String {
+    let first = if later || s.legacy.is_some() { first_message(s, 2000) } else { String::new() };
+    let data = style_block(s) + &card_block(s, 6000, 6000, true) + &first + threads + &legacy_block(s);
+    // A New Life opens on its own request (new_life_request), not on the player's first message.
+    let data = if s.card.quick && s.legacy.is_none() {
+        let name = clean(&s.player.name);
+        system(&prompts::QUICK_PLAY.replace("<player>", if name.is_empty() { "the player" } else { &name }), &data)
+    } else {
+        data
+    };
     system(&s.profile.narration, &if has_cast(s) { system(prompts::SPEAKERS, &data) } else { data })
 }
 
@@ -763,7 +811,7 @@ pub fn exchange(s: &StoryIn, range: std::ops::Range<usize>, clip_chars: usize) -
 /// Whether the story itself says who the player character is or what they carry, for a Player
 /// Card with nothing written on it.
 pub fn player_described(s: &StoryIn) -> bool {
-    if s.cards().any(|c| c.description.contains("<player_role>")) {
+    if s.cards().any(|c| c.quick || c.description.contains("<player_role>")) {
         return true;
     }
     const HELD: [&str; 40] = [
@@ -771,10 +819,7 @@ pub fn player_described(s: &StoryIn) -> bool {
         "scabbard", "holster", "hand", "hands", "fist", "fingers", "palm", "grip", "shoulder", "wrist", "neck", "coin", "coins", "money",
         "wallet", "sword", "blade", "knife", "dagger", "bow", "staff", "gun", "pistol", "key", "letter", "armor",
     ];
-    let opening = scene_messages(&s.history, 0)
-        .find(|m| m.role == "narrator")
-        .map(|m| crate::npc::words::normalize(&speech::without(&m.text)))
-        .unwrap_or_default();
+    let opening = crate::npc::words::normalize(&sheet_opening(s));
     let name = crate::npc::words::normalize(&format!("{}'s", clean(&s.player.name)));
     let words: Vec<&str> = opening.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|w| !w.is_empty()).collect();
     words
@@ -790,8 +835,9 @@ fn player_role(s: &StoryIn) -> String {
         .unwrap_or_default()
 }
 
+/// The first narrator message, or in Quick Play the player's own, which says who they are.
 fn sheet_opening(s: &StoryIn) -> String {
-    scene_messages(&s.history, 0).find(|m| m.role == "narrator").map(|m| clean(&speech::without(&m.text))).unwrap_or_default()
+    scene_messages(&s.history, 0).find(|m| s.card.quick || m.role == "narrator").map(|m| clean(&speech::without(&m.text))).unwrap_or_default()
 }
 
 /// An inferred role is not permission to furnish a blank card with occupational gear.
@@ -850,7 +896,7 @@ pub fn bonds_prompt(s: &StoryIn, cards: &[(String, String, String)]) -> String {
         let public = crate::npc::character::fit(&crate::world::scenario::split(description).0, 1500);
         user += &format!("<card id=\"{}\" name=\"{}\">\n{public}\n</card>\n", attr(label), attr(&clean(name)));
     }
-    if let Some(w) = s.cards().find(|c| c.kind != "character") {
+    if let Some(w) = s.cards().find(|c| c.kind != "character" && !c.quick) {
         // Only what the story sees: a Scenario's Goal, Milestones, Endings and Timeline stay hidden.
         let story = crate::world::scenario::split(&w.description).0;
         user += &format!("<setting name=\"{}\">\n{}\n</setting>\n", attr(&clean(&w.name)), cut(&story, 800));

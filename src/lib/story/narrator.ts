@@ -1,6 +1,6 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Card, CodexEntry } from "@/lib/cards/cards";
+import { isUnwritten, type Card, type CodexEntry } from "@/lib/cards/cards";
 import type { Called } from "@/lib/story/names";
 import type { ChatRole, Legacy } from "@/lib/story/chats";
 import { fillNames } from "@/lib/story/chatText";
@@ -210,14 +210,17 @@ function withGoal(card: NarratorContext["card"]): string {
 /** The shape the backend expects. Name placeholders from imported cards ({{char}}, {{user}})
  *  are filled in here, so no AI ever reads one. */
 function story(ctx: NarratorContext) {
-  const char = ctx.card.name.trim();
+  // Quick Play has no card written: the backend reads its setting from the first message and themes.
+  const quick = isUnwritten(ctx.card);
+  const name = quick ? "Narrator" : ctx.card.name;
+  const char = name.trim();
   const fill = (t: string, who = char) => fillNames(t, who, ctx.player.name);
   // The story's own card comes last, so its name wins over its setting's.
-  const names = { ...(ctx.setting && { [ctx.setting.kind]: ctx.setting.name }), [ctx.card.kind]: char, player: ctx.player.name.trim() || "the player" };
+  const names = { ...(ctx.setting && { [ctx.setting.kind]: ctx.setting.name }), ...(!quick && { [ctx.card.kind]: char }), player: ctx.player.name.trim() || "the player" };
   const instructions = (t = "") => fillNames(fillPrompt(t, names), char, names.player);
   return {
     chatId: ctx.chatId,
-    card: { kind: ctx.card.kind, name: ctx.card.name, description: fill(withGoal(ctx.card)), cast: ctx.card.cast ?? null },
+    card: { kind: ctx.card.kind, name, description: fill(withGoal(ctx.card)), cast: ctx.card.cast ?? null, quick, themes: ctx.card.themes ?? [] },
     setting: ctx.setting ? { kind: ctx.setting.kind, name: ctx.setting.name, description: fill(withGoal(ctx.setting), ctx.setting.name.trim()) } : null,
     members: ctx.members.map((m) => ({ name: m.name, description: fill(m.description, m.name.trim()) })),
     player: { name: ctx.player.name, description: fill(ctx.player.description, ctx.player.name) },
@@ -238,7 +241,7 @@ function story(ctx: NarratorContext) {
       cue: (h.cue ?? []).map((n) => n.trim()).filter(Boolean),
     })),
     kept: (ctx.kept ?? []).map((k) => fill(k)),
-    legacy: ctx.legacy ? { previousName: ctx.legacy.previousName, epilogue: ctx.legacy.epilogue, elapsed: ctx.legacy.elapsed } : null,
+    legacy: ctx.legacy ? { previousName: ctx.legacy.previousName, epilogue: ctx.legacy.epilogue, elapsed: ctx.legacy.elapsed, began: ctx.legacy.began ?? "" } : null,
     rerollOf: ctx.rerollOf ?? null,
     reworded: ctx.reworded ?? null,
     skipUpdate: ctx.skipUpdate ?? null,

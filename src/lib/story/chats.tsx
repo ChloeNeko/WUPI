@@ -32,8 +32,8 @@ export interface ChatMessage {
   afterword?: boolean;
   /** The first message of a New Life. */
   opening?: boolean;
-  /** Quick Play's first message: what the player wants to play. The story's card was written
-   *  from it; it stays on screen but no AI reads it as part of the story. */
+  /** Quick Play's first message in stories from 0.6.0 or older, which had a card written from it:
+   *  it stays on screen, but no AI reads it as part of the story. */
   premise?: boolean;
   /** A player message's nudge: what the player asked of this turn from outside the story. */
   nudge?: string;
@@ -53,6 +53,8 @@ export interface Legacy {
   epilogue: string;
   /** How long ago they died, in words: "3 years". */
   elapsed: string;
+  /** The first message a Quick Play world grew from. */
+  began?: string;
 }
 
 /** Short stable key for one version of a message. */

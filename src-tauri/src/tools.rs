@@ -279,16 +279,6 @@ pub(crate) mod designer {
                 introductions: d.introductions.clone(),
             }
         }
-        fn as_in(&self) -> DraftIn {
-            DraftIn {
-                kind: self.kind.clone(),
-                cast: self.cast.clone(),
-                name: self.name.clone(),
-                description: self.description.clone(),
-                goal: self.goal.clone(),
-                introductions: self.introductions.clone(),
-            }
-        }
     }
 
     fn default_profile() -> ProfileIn {
@@ -310,7 +300,7 @@ pub(crate) mod designer {
             if kind == "scenario" && !goal.is_empty() { format!("{}\n\n# Goal\n{goal}", d.description.trim_end()) } else { d.description.clone() };
         StoryIn {
             chat_id: String::new(),
-            card: CardIn { kind: kind.into(), name: d.name.clone(), description, cast: d.cast.clone() },
+            card: CardIn { kind: kind.into(), name: d.name.clone(), description, cast: d.cast.clone(), quick: false, themes: Vec::new() },
             setting: None,
             members: members.to_vec(),
             player,
@@ -380,21 +370,13 @@ pub(crate) mod designer {
         ai: &Ai,
         d: &DraftIn,
         members: &[PersonIn],
-        player: Option<&PersonIn>,
         profile: &ProfileIn,
-        premise: &str,
         instructions: &str,
     ) -> Result<String, String> {
-        // Written for whoever plays the card next, unless it's for this player's own story.
-        let player =
-            player.cloned().map(crate::npc::privacy::public_player).unwrap_or(PersonIn { name: "{{user}}".into(), description: String::new() });
-        let s = story_of(d, members, player, profile);
+        // Written for whoever plays the card next.
+        let s = story_of(d, members, PersonIn { name: "{{user}}".into(), description: String::new() }, profile);
         let system = compose::system(prompts::INTRODUCTION, &(compose::style_block(&s) + &compose::world_block(&s, 6000)));
-        let mut inner = String::new();
-        if !premise.trim().is_empty() {
-            inner += &format!("<premise>\n{}\n</premise>\n", untag(&clean(premise)));
-        }
-        inner += &instructions_block(instructions);
+        let inner = instructions_block(instructions);
         let request = if inner.is_empty() { "<introduction/>".to_string() } else { format!("<introduction>\n{inner}</introduction>") };
         let p = whole_prompt(&system, &request);
         let bans = ai.bans().await.clone();
@@ -406,63 +388,6 @@ pub(crate) mod designer {
             return Err("the introduction came back empty".into());
         }
         Ok(out)
-    }
-
-    /* Quick Play */
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct QuickIn {
-        premise: String,
-        #[serde(deserialize_with = "crate::npc::privacy::player")]
-        player: PersonIn,
-        #[serde(default = "default_profile")]
-        profile: ProfileIn,
-    }
-
-    /// Quick Play's first message: the card the story is told from (kind, name, description in
-    /// sections, a Scenario's goal) and its introduction, written from the player's own words.
-    #[tauri::command]
-    pub async fn ai_quick_start(ai: State<'_, AiState>, input: QuickIn) -> Result<DraftOut, String> {
-        quick_start(&*ai.get()?, input).await
-    }
-
-    async fn quick_start(ai: &Ai, input: QuickIn) -> Result<DraftOut, String> {
-        ready(ai).await?;
-        let premise = clean(&input.premise);
-        if premise.is_empty() {
-            return Err("there's nothing to start the story from".into());
-        }
-        let player = format!("<player name=\"{}\">\n{}\n</player>", attr(&clean(&input.player.name)), cut(&input.player.description, 2000));
-        let user = format!("<premise>\n{}\n</premise>\n{player}", untag(&premise));
-        let tags = card_tags();
-        let schema = json!({
-            "type": "object",
-            "properties": {
-                "kind": { "type": "string", "enum": KINDS },
-                "name": { "type": "string", "minLength": 1 },
-                "sections": sections_schema(&tags, 5, false),
-                "goal": { "type": "string" }
-            },
-            "required": ["kind", "name", "sections", "goal"]
-        });
-        let v = ask_json(ai, "designer quick start", &whole_prompt(&card_job(prompts::CARD_QUICK, ""), &user), 3400, schema).await?;
-        let kind = kind_of(v["kind"].as_str().unwrap_or("world"));
-        let mut draft = DraftOut {
-            kind: kind.into(),
-            cast: (kind == "character").then(|| "solo".into()),
-            name: tidy_line(v["name"].as_str().unwrap_or("")),
-            description: render("", &sections_of(&v["sections"], &tags, false), tags_for(kind, None)),
-            goal: if kind == "scenario" { tidy(v["goal"].as_str().unwrap_or("")) } else { String::new() },
-            introductions: Vec::new(),
-        };
-        if draft.name.is_empty() {
-            draft.name = "Quick Play".into();
-        }
-        eprintln!("[designer] quick start: a {kind} named {:?}, {} chars", draft.name, draft.description.len());
-        let intro = write_intro(ai, &draft.as_in(), &[], Some(&input.player), &input.profile, &premise, "").await?;
-        draft.introductions.push(intro);
-        Ok(draft)
     }
 
     /* The card editor's assist buttons */
@@ -478,11 +403,6 @@ pub(crate) mod designer {
         members: Vec<PersonIn>,
         #[serde(default)]
         instructions: String,
-        /// Who plays, when the introduction is for a story already going (Quick Play's reroll).
-        #[serde(default)]
-        player: Option<PersonIn>,
-        #[serde(default)]
-        premise: String,
         #[serde(default = "default_profile")]
         profile: ProfileIn,
     }
@@ -498,7 +418,7 @@ pub(crate) mod designer {
         ready(ai).await?;
         let d = &input.card;
         if input.field == "introduction" {
-            return write_intro(ai, d, &input.members, input.player.as_ref(), &input.profile, &input.premise, &input.instructions).await;
+            return write_intro(ai, d, &input.members, &input.profile, &input.instructions).await;
         }
         let kind = kind_of(&d.kind);
         let cast = d.cast.as_deref();
@@ -1042,7 +962,7 @@ pub(crate) mod designer {
                 .collect(),
         };
         if out.name.is_empty() {
-            out.name = clean(&story.card.name);
+            out.name = if story.card.quick { "Quick Play".into() } else { clean(&story.card.name) };
         }
         if out.description.is_empty() {
             out.description = story.card.description.clone();

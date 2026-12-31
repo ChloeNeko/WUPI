@@ -8,9 +8,8 @@ import { useLibrary } from "@/lib/cards/library";
 import { usePrefs } from "@/lib/app/prefs";
 
 /**
- * Quick Play: a story with no card made first. It opens empty, and the player's first message
- * says what they want to play; the Designer writes the story's card and its opening from it
- * (ChatScreen). With Player Cards made, it first asks who to play as.
+ * Quick Play: a story with no card made first. It opens empty, and grows from the player's first
+ * message and the themes they pick (ChatScreen). With Player Cards made, it first asks who to play as.
  */
 export function QuickPlay({ onStart, className }: { onStart: (chatId: string) => void; className?: string }) {
   const { players, saveCard } = useLibrary();

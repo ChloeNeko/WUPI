@@ -192,6 +192,14 @@ pub const SPEAKERS: &str = r#"<speakers>
 Each part of a reply opens with a line of its own: [Name] for a named person who speaks or acts, and [Scene] for the world. When the turn has a <cue>, those parts answer first, in its order, with <scene/> as the world's part.
 </speakers>"#;
 
+/// Quick Play, where the story grows from the player's first message (compose::narrator_system_with).
+/// <player> becomes their name.
+pub const QUICK_PLAY: &str = r#"<narrative_simulator>
+The first message from <player> begins this story. It may be a scene, a role, or a bare idea, and what it says is true here. The first reply opens inside a moment already underway in that world, true to <themes> when there are any. "I" is answered as "you", and its tense is kept.
+The rest of the world is yours to fill in: a past, an order, and troubles older than <player>. Each trouble has a cause, people who profit from it, and a course it takes when nobody steps in. It shows first in the surroundings and in how people behave.
+<player> has what the first message gives them, along with the obligations, rivals, and reputation that would follow from it. Powers and systems have limits and costs. Where the first message says otherwise, it stands.
+</narrative_simulator>"#;
+
 /// Closes a request for one person's words (compose::voice_prompt).
 pub const LINE: &str = r#"Answer as <speaker> with one spoken line in double quotes, and nothing else. <view> is all they know of it, what they were told is only a claim, and they admit what they do not know."#;
 
@@ -478,11 +486,6 @@ player_role is who {{user}} is and where they begin.
 </sections>
 </card_writing>"#;
 
-/// Quick Play's card, from the player's first message.
-pub const CARD_QUICK: &str = r#"<job>
-The player wants to start a story from <premise>, as <player>. Write the card for it, of the kind that fits, or a world when they leave it open. All they asked for is in it.
-</job>"#;
-
 /// The card editor's assist buttons.
 pub const CARD_FIELD: &str = r#"<job>
 <card> is what the author has so far. Write only the part <field> names. "description" is its "sections".
@@ -502,7 +505,7 @@ The card above was played as <story>, and <state> is where it stands now. Write 
 
 /// A card's opening scene.
 pub const INTRODUCTION: &str = r#"<introduction_writing>
-Write the introduction of this story, the first message the player reads. Open in a scene where something is already happening, and bring in the card through what is seen, heard, and done. <premise> is what the player asked to play, and <instructions> come first when given. What the player says, does, and feels is theirs, so end where they can act. Write plain text, with dialogue in straight double quotes.
+Write the introduction of this story, the first message the player reads. Open in a scene where something is already happening, and bring in the card through what is seen, heard, and done. <instructions> come first when given. What the player says, does, and feels is theirs, so end where they can act. Write plain text, with dialogue in straight double quotes.
 </introduction_writing>"#;
 
 /// A character brought into another story.

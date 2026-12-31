@@ -17497,15 +17497,15 @@ mod turns {
 
         /* Story setup */
 
-        /// The version of the story's opening, while the story hasn't really begun: the first
-        /// narrator message with nothing after it but, at most, the player's first turn. None once
-        /// it's under way, for a New Life (its world is the last life's), or with no introduction.
+        /// The version of the story's opening, while the story hasn't really begun: the introduction,
+        /// if there is one, with nothing after it but, at most, the player's first turn. None once
+        /// it's under way, or for a New Life (its world is the last life's).
         fn fresh_opening(s: &StoryIn) -> Option<String> {
             if s.legacy.is_some() {
                 return None;
             }
-            s.history.first().filter(|m| m.role == "narrator" && !m.opening && !m.epilogue && !m.text.trim().is_empty())?;
-            let rest = &s.history[1..];
+            let first = s.history.first().filter(|m| !m.opening && !m.epilogue && !m.afterword && !m.text.trim().is_empty())?;
+            let rest = &s.history[usize::from(first.role == "narrator")..];
             let unplayed = rest.is_empty() || (rest.len() == 1 && rest[0].role == "player");
             unplayed.then(|| Self::opening_mark(s))
         }
@@ -17514,8 +17514,12 @@ mod turns {
         /// when there is one (the Cartographer reads both, compose::cartographer_start_prompt), so
         /// editing that first turn before its reply builds the world again from the new words. Just
         /// the introduction reads as it always did, so worlds set up before this keep their mark.
+        /// A story that opens on the player's own turn has that turn's, and Quick Play's themes.
         fn opening_mark(s: &StoryIn) -> String {
-            let Some(first) = s.history.first().filter(|m| m.role == "narrator") else { return String::new() };
+            let Some(first) = s.history.first() else { return String::new() };
+            if first.role != "narrator" {
+                return story::variant(&format!("{}\u{1}{}", s.card.themes.join(","), first.text));
+            }
             match s.history.get(1).filter(|m| m.role == "player" && !m.afterword && !m.text.trim().is_empty()) {
                 Some(reply) => story::variant(&format!("{}\u{1}{}", first.text, reply.text)),
                 None => story::variant(&first.text),
@@ -17536,7 +17540,8 @@ mod turns {
             {
                 let mut w = lock(&world);
                 match w.meta("opening")? {
-                    Some(old) if old != mark => {}
+                    // Empty: opened on the player's turn, before that left a mark.
+                    Some(old) if !old.is_empty() && old != mark => {}
                     _ => return Ok(false),
                 }
                 w.set_turn("", "")?;
@@ -17892,7 +17897,7 @@ mod turns {
                         if let Some(Err(e)) = other {
                             eprintln!("[ai] cartographer start gave up, using a bare place: {e}");
                         }
-                        let place = if s.card.kind == "character" { "The Current Scene".to_string() } else { compose::clean(&s.card.name) };
+                        let place = if s.card.kind == "character" || s.card.quick { "The Current Scene".to_string() } else { compose::clean(&s.card.name) };
                         w.ensure_player(&player_name, &place)?;
                     }
                 }

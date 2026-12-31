@@ -121,7 +121,7 @@ export function SavesPage({ onPlay }: { onPlay: (chatId: string, at?: string) =>
   const { cards, allCards, players, saveCard } = useLibrary();
   // Cards made by imports in this batch, so two chats with the same character share one.
   const madeCards = useRef<Card[]>([]);
-  // Quick Play stories show with the card the Designer wrote for them.
+  // Quick Play stories show with their own cards.
   const saves = useMemo(() => chatsWithCards(chats, allCards).filter((s) => kind === "all" || s.card.kind === kind), [chats, allCards, kind]);
   // Stories whose card was deleted: they can't be played anymore, but they still take up space.
   const orphans = orphanedChats(chats, allCards);

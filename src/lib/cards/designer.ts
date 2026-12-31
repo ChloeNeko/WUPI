@@ -44,23 +44,17 @@ function need() {
   if (!isTauri()) throw new Error("The Designer only works inside WUPI.");
 }
 
-/** Quick Play's first message: the card the story is told from, with its introduction. */
-export async function quickStart(premise: string, player: { name: string; description: string }, profile: StyleProfile): Promise<Draft> {
-  need();
-  return invoke<Draft>("ai_quick_start", { input: { premise, player, profile } });
-}
-
 export type CardField = "description" | "name" | "goal" | "introduction";
 
 /** One field of a card written by the Designer. */
 export async function assistCard(
   field: CardField,
   card: Draft,
-  opts: { members?: { name: string; description: string }[]; instructions?: string; player?: { name: string; description: string }; premise?: string; profile?: StyleProfile } = {},
+  opts: { members?: { name: string; description: string }[]; instructions?: string; profile?: StyleProfile } = {},
 ): Promise<string> {
   need();
   return invoke<string>("ai_card_assist", {
-    input: { field, card, members: opts.members ?? [], instructions: opts.instructions ?? "", player: opts.player ?? null, premise: opts.premise ?? "", profile: opts.profile },
+    input: { field, card, members: opts.members ?? [], instructions: opts.instructions ?? "", profile: opts.profile },
   });
 }
 

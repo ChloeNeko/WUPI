@@ -159,7 +159,7 @@ export function HomePage({ go, play, openCards, demo = false }: HomePageProps) {
   const cards = demo ? DEMO_CARDS : library.cards;
   const players = demo ? [] : library.players;
 
-  // Quick Play stories with the card the Designer wrote for them.
+  // Quick Play stories with their own cards.
   const stories = chatsWithCards(chats, demo ? DEMO_CARDS : library.allCards);
   const [newest, ...rest] = stories;
   const others = rest.slice(0, 4);
