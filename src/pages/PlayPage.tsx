@@ -1,9 +1,9 @@
 import { BookX } from "lucide-react";
 import { ChatScreen } from "@/components/chat/ChatScreen";
 import { EmptyState, Page } from "@/components/common/Page";
-import { useChats } from "@/lib/chats";
-import { useLibrary } from "@/lib/library";
-import { usePrefs } from "@/lib/prefs";
+import { useChats } from "@/lib/story/chats";
+import { useLibrary } from "@/lib/cards/library";
+import { usePrefs } from "@/lib/app/prefs";
 
 /** The roleplay itself. Opened from a card, Continue on Home, or Saves. */
 export function PlayPage({ chatId, at, onPlay }: { chatId: string; at?: string; onPlay: (chatId: string) => void }) {

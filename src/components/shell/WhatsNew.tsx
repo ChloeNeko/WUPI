@@ -2,9 +2,9 @@ import { Heart } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { PawLogo } from "@/components/brand/PawLogo";
 import { Button } from "@/components/common/Button";
-import { usePrefs } from "@/lib/prefs";
-import { useUpdate } from "@/lib/update";
-import { WHATS_NEW, newsFor, newsSince, type News } from "@/lib/whatsNew";
+import { usePrefs } from "@/lib/app/prefs";
+import { useUpdate } from "@/lib/app/update";
+import { WHATS_NEW, newsFor, newsSince, type News } from "@/lib/app/whatsNew";
 
 const COLORS = ["var(--pastel-pink)", "var(--pastel-lavender)", "var(--pastel-sky)", "var(--pastel-mint)", "var(--pastel-butter)"];
 

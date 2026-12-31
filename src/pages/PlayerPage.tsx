@@ -3,10 +3,10 @@ import { AddCard, ArtCard } from "@/components/cards/ArtCard";
 import { PlayerEditor } from "@/components/cards/PlayerEditor";
 import { ImportButton } from "@/components/common/ImportButton";
 import { Page, PageHeader } from "@/components/common/Page";
-import { importPlayer } from "@/lib/importers";
-import { blankPlayer, PLAYER_META, type PlayerCard } from "@/lib/cards";
-import { useLibrary } from "@/lib/library";
-import { NAV_BY_ID } from "@/lib/nav";
+import { importPlayer } from "@/lib/cards/importers";
+import { blankPlayer, PLAYER_META, type PlayerCard } from "@/lib/cards/cards";
+import { useLibrary } from "@/lib/cards/library";
+import { NAV_BY_ID } from "@/lib/app/nav";
 
 /** The user's Player Cards: the personas they play as. */
 export function PlayerPage() {

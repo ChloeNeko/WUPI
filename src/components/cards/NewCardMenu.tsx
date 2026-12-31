@@ -2,7 +2,7 @@ import { WandSparkles } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import { BubblyPlus } from "@/components/common/BubblyPlus";
 import { MenuItem, PopMenu } from "@/components/common/Menu";
-import { CARD_KINDS, KIND_BY_ID, type CardKind } from "@/lib/cards";
+import { CARD_KINDS, KIND_BY_ID, type CardKind } from "@/lib/cards/cards";
 import { useDismiss } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 

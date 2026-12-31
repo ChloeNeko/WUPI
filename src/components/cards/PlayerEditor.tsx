@@ -2,9 +2,9 @@ import { CodexPicker } from "@/components/cards/CodexPicker";
 import { EditorShell } from "@/components/cards/EditorShell";
 import { Assist } from "@/components/common/Assist";
 import { Field, Input, LongNote, Textarea } from "@/components/common/Field";
-import { assistPerson } from "@/lib/designer";
-import { PLAYER_META, type PlayerCard } from "@/lib/cards";
-import { useEditing, useLibrary } from "@/lib/library";
+import { assistPerson } from "@/lib/cards/designer";
+import { PLAYER_META, type PlayerCard } from "@/lib/cards/cards";
+import { useEditing, useLibrary } from "@/lib/cards/library";
 
 interface PlayerEditorProps {
   initial: PlayerCard;

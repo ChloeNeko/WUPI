@@ -26,8 +26,9 @@ public
 models
 blueprint.md
 
-# The stable-diffusion.cpp tools, for later (gigabytes, downloaded)
+# Image engine, including the name used by older installs
 stable diffusion/
+engine/stable/
 
 # llama.cpp builds (downloaded, hundreds of MB)
 engine/cuda/
@@ -45,7 +46,7 @@ engine/*.log
 # everything git does).
 /example/
 
-# What WUPI keeps in its folder when run from here (src-tauri/src/folder.rs)
+# What WUPI keeps in its folder when run from here (src-tauri/src/storage.rs)
 /Backups/
 /Data/
 /.wupi.lock

@@ -2,8 +2,8 @@ import { RefreshCw, X } from "lucide-react";
 import type { CSSProperties } from "react";
 import { PawLogo } from "@/components/brand/PawLogo";
 import { Button } from "@/components/common/Button";
-import { bytes } from "@/lib/setup";
-import { dismissUpdate, installUpdate, useUpdate } from "@/lib/update";
+import { bytes } from "@/lib/app/setup";
+import { dismissUpdate, installUpdate, useUpdate } from "@/lib/app/update";
 import { cn } from "@/lib/utils";
 
 /**

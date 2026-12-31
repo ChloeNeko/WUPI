@@ -1,6 +1,6 @@
 import { Check, Download, LoaderCircle, RotateCcw, Trash2, X } from "lucide-react";
 import { useEffect, useState, type CSSProperties } from "react";
-import { bytes, discardPlan, planNow, planShare, rate, retryPlan, timeLeft, usePlan } from "@/lib/setup";
+import { bytes, discardPlan, planNow, planShare, rate, retryPlan, timeLeft, usePlan } from "@/lib/app/setup";
 
 /**
  * The setup's downloads, still going after it: a small pill at the top right with how far along

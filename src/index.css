@@ -159,7 +159,7 @@
 /*
  * The sky (components/shell/Backdrop.tsx).
  * --sky-tint is the pastel of the section on screen, or of the card being played. html[data-sky]
- * is the time of day: the story's clock while playing, the real one elsewhere (lib/sky.ts). The
+ * is the time of day: the story's clock while playing, the real one elsewhere (lib/app/sky.ts). The
  * custom properties are registered so they can fade instead of snapping.
  * Everything here is either still or moved by transform and opacity alone, so it's composited,
  * never repainted: the GPU belongs to the model.
@@ -551,7 +551,7 @@ html[data-backdrop][data-photo="true"] .chat-root::before {
 }
 
 /*
- * Appearance (Settings > Appearance, lib/prefs.tsx). Background: a shade over the sky and the
+ * Appearance (Settings > Appearance, lib/app/prefs.tsx). Background: a shade over the sky and the
  * story's matte for Dim; brighter auroras and a lighter vignette for Vivid; None is the matte
  * everywhere (App.tsx hands the Backdrop `matte`). Opacity only, so it stays composited. The
  * story's colors (--story-text, --speech, --asterisk) are set on the root by prefs.tsx.
@@ -3048,55 +3048,6 @@ body.touring .cat-button {
 .assist-pop .chat-rw-go { color: var(--c); }
 @keyframes assist-in {
   from { opacity: 0; transform: translateY(-4px) scale(0.94); }
-}
-
-/* Settings > Prompts: a group's prompts, each opening in place. Nothing here clips, so a wand's
-   box can hang over the rows below. */
-.prompt-list {
-  margin-bottom: 16px;
-  border-radius: 18px;
-  border: 1px solid var(--border);
-  background: oklch(1 0 0 / 2%);
-  animation: prompts-in 260ms var(--ease-out) backwards;
-}
-.prompt-item + .prompt-item { border-top: 1px solid var(--border); }
-.prompt-name {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  align-self: stretch;
-  align-items: center;
-  gap: 10px;
-  padding: 0 0 0 18px;
-  font-family: var(--font-display);
-  font-size: 14px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  text-align: left;
-  color: var(--muted-foreground);
-  outline: none;
-  transition: color 200ms var(--ease-out);
-}
-.prompt-name:is(:hover, :focus-visible),
-.prompt-item[data-open="true"] .prompt-name { color: var(--foreground); }
-.prompt-text {
-  display: block;
-  field-sizing: content;
-  min-height: 0;
-  max-height: 58vh;
-  font-size: 14px;
-  line-height: 1.65;
-  animation: prompts-in 260ms var(--ease-out) backwards;
-}
-.prompt-word {
-  padding: 2px 8px;
-  border-radius: 8px;
-  font-size: 12px;
-  color: var(--pastel-butter);
-  background: color-mix(in oklch, var(--pastel-butter) 12%, transparent);
-}
-@keyframes prompts-in {
-  from { opacity: 0; transform: translateY(-4px); }
 }
 
 /* Home: every way to begin in one row of equal buttons. Quick Play and the Card Wizard, which

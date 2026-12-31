@@ -9,14 +9,14 @@ import { PlayButton } from "@/components/chat/PlayButton";
 import { NewCardMenu } from "@/components/cards/NewCardMenu";
 import { Input } from "@/components/common/Field";
 import { ImportButton } from "@/components/common/ImportButton";
-import { importCards } from "@/lib/importers";
+import { importCards } from "@/lib/cards/importers";
 import { EmptyState, Page, PageHeader } from "@/components/common/Page";
 import { Segmented } from "@/components/common/Segmented";
-import { blankCard, CARD_KINDS, KIND_BY_ID, settingOf, type Card, type CardKind } from "@/lib/cards";
-import type { Chat } from "@/lib/chats";
-import { DEMO_CARDS } from "@/lib/demo";
-import { useLibrary } from "@/lib/library";
-import { NAV_BY_ID } from "@/lib/nav";
+import { blankCard, CARD_KINDS, KIND_BY_ID, settingOf, type Card, type CardKind } from "@/lib/cards/cards";
+import type { Chat } from "@/lib/story/chats";
+import { DEMO_CARDS } from "@/lib/cards/demo";
+import { useLibrary } from "@/lib/cards/library";
+import { NAV_BY_ID } from "@/lib/app/nav";
 
 export type CardsFilter = "all" | CardKind;
 type CastFilter = "all" | "solo" | "group";
@@ -24,7 +24,7 @@ type CastFilter = "all" | "solo" | "group";
 /** What the Cards page should open straight into, if anything. */
 export type CardsIntent = { filter: CardsFilter; create?: CardKind; editId?: string; wizard?: boolean };
 
-/** `demo` (the tour) shows example cards (lib/demo) in place of the player's own, none of them live. */
+/** `demo` (the tour) shows example cards (lib/cards/demo) in place of the player's own, none of them live. */
 export function CardsPage({ intent, onPlay, demo = false }: { intent: CardsIntent; onPlay: (chatId: string) => void; demo?: boolean }) {
   const nav = NAV_BY_ID.cards;
   const library = useLibrary();

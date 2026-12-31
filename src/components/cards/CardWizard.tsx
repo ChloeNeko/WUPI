@@ -4,10 +4,10 @@ import { SendIcon } from "@/components/chat/SendIcon";
 import { Button } from "@/components/common/Button";
 import { Page, PageHeader } from "@/components/common/Page";
 import { SaveButton } from "@/components/common/SaveButton";
-import { blankCard, KIND_BY_ID, type Card } from "@/lib/cards";
-import { fromDraft, wizardTurn, type Draft, type WizardMessage } from "@/lib/designer";
-import { log } from "@/lib/log";
-import { usePrefs } from "@/lib/prefs";
+import { blankCard, KIND_BY_ID, type Card } from "@/lib/cards/cards";
+import { fromDraft, wizardTurn, type Draft, type WizardMessage } from "@/lib/cards/designer";
+import { log } from "@/lib/app/log";
+import { usePrefs } from "@/lib/app/prefs";
 import { cn, composing } from "@/lib/utils";
 
 const COLOR = "var(--pastel-sky)";
@@ -150,7 +150,7 @@ export function CardWizard({ onClose, onDone }: { onClose: () => void; onDone: (
     setBusy(true);
     setFailed(false);
     try {
-      const r = await wizardTurn(from, list, { pronouns: prefs.pronouns, perspective: prefs.perspective, length: prefs.length, distance: prefs.distance });
+      const r = await wizardTurn(from, list, { pronouns: prefs.pronouns, distance: prefs.distance });
       if (!alive.current) return;
       setKept({ draft: r.draft, messages: [...list, { role: "wizard", text: r.reply || "Done! Take a look." }] });
     } catch (e) {

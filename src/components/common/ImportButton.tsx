@@ -1,7 +1,7 @@
 import { Import, LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/common/Button";
-import { ImportError } from "@/lib/importers";
+import { ImportError } from "@/lib/cards/importers";
 
 interface ImportButtonProps {
   /** What the button says to screen readers: "Import Cards". */

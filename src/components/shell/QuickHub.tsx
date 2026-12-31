@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { NAV, type PageId } from "@/lib/nav";
+import { NAV, type PageId } from "@/lib/app/nav";
 
 interface QuickHubProps {
   /** Null while playing a story, so no page is marked. */

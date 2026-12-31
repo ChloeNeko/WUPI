@@ -48,7 +48,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_Storage_FileSystem",
-  # Opening WUPI twice brings the open window forward (single.rs).
+  # Opening WUPI twice brings the open window forward (lib.rs).
   "Win32_System_Threading",
   "Win32_UI_WindowsAndMessaging",
 ] }
@@ -60,5 +60,5 @@ codegen-units = 1
 lto = true
 opt-level = 3
 # Panics unwind (the default): one in a background job ends that job, not WUPI, and the locks it
-# held recover (ai::lock). Aborting would close the app on any of them.
+# held recover (narration::lock). Aborting would close the app on any of them.
 strip = true

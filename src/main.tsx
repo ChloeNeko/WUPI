@@ -1,11 +1,11 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { closeAsked } from "./lib/system";
+import { closeAsked } from "./lib/app/system";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./index.css";
-import { captureLogs } from "./lib/log";
+import { captureLogs } from "./lib/app/log";
 
 captureLogs();
 

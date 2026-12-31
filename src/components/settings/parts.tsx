@@ -2,7 +2,7 @@ import { ChevronDown, LoaderCircle, X, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@/components/common/Button";
-import { engineInfo, type EngineInfo } from "@/lib/narrator";
+import { engineInfo, type EngineInfo } from "@/lib/story/narrator";
 import { cn } from "@/lib/utils";
 
 /** A setting on one line: what it is on the left, the control or the value on the right. */

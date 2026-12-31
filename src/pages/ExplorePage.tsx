@@ -3,8 +3,8 @@ import { useState } from "react";
 import { Input } from "@/components/common/Field";
 import { EmptyState, Page, PageHeader } from "@/components/common/Page";
 import { Segmented } from "@/components/common/Segmented";
-import { CARD_KINDS, type CardKind } from "@/lib/cards";
-import { NAV_BY_ID } from "@/lib/nav";
+import { CARD_KINDS, type CardKind } from "@/lib/cards/cards";
+import { NAV_BY_ID } from "@/lib/app/nav";
 
 type Source = "cards" | "codex";
 

@@ -1,6 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import type { CSSProperties } from "react";
-import { sameName, tintOf } from "@/lib/speakers";
+import { sameName, tintOf } from "@/lib/story/speakers";
 import { cn } from "@/lib/utils";
 
 export interface CastPerson {

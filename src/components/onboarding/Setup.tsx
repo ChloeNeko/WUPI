@@ -7,8 +7,8 @@ import { Input, SecretInput } from "@/components/common/Field";
 import { ModelSelect } from "@/components/common/ModelSelect";
 import { Select } from "@/components/common/Select";
 import { LocalPlan } from "@/components/onboarding/LocalPlan";
-import { PROVIDERS, apiStatus, getApi, setApi, type ApiConfig, type ApiStatus, type Provider } from "@/lib/api";
-import { usePrefs } from "@/lib/prefs";
+import { PROVIDERS, apiStatus, getApi, setApi, type ApiConfig, type ApiStatus, type Provider } from "@/lib/app/api";
+import { usePrefs } from "@/lib/app/prefs";
 import {
   bytes,
   gb,
@@ -28,7 +28,7 @@ import {
   type Pick,
   type SetupStatus,
   type SystemInfo,
-} from "@/lib/setup";
+} from "@/lib/app/setup";
 import { cn } from "@/lib/utils";
 
 type Step = "hello" | "local" | "storyteller" | "ready";

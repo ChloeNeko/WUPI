@@ -1,9 +1,9 @@
 import { MapPin, Moon, Skull, Sun, Sunrise, Sunset, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
-import { KIND_BY_ID, type Card, type PlayerCard } from "@/lib/cards";
-import type { Chat } from "@/lib/chats";
-import { glance, type Glance } from "@/lib/narrator";
-import { phaseOf, type SkyPhase } from "@/lib/sky";
+import { KIND_BY_ID, type Card, type PlayerCard } from "@/lib/cards/cards";
+import type { Chat } from "@/lib/story/chats";
+import { glance, type Glance } from "@/lib/story/narrator";
+import { phaseOf, type SkyPhase } from "@/lib/app/sky";
 import { cn } from "@/lib/utils";
 
 /** When and where each of these stories stands, read from their saves. Empty until it arrives. */

@@ -4,7 +4,7 @@ import { BubblyPlus } from "@/components/common/BubblyPlus";
 import { Button } from "@/components/common/Button";
 import { CustomModel } from "@/components/settings/CustomModel";
 import { Note, Nothing, Reveal, Row, SliderRow, Status, useSaved, type Loaded } from "@/components/settings/parts";
-import { LOCAL_SAMPLERS, getLocal, getLocalDefaults, setLocal, type LocalConfig } from "@/lib/api";
+import { LOCAL_SAMPLERS, getLocal, getLocalDefaults, setLocal, type LocalConfig } from "@/lib/app/api";
 import {
   PICKS,
   applySetup,
@@ -23,7 +23,7 @@ import {
   type Pick,
   type SetupStatus,
   type SystemInfo,
-} from "@/lib/setup";
+} from "@/lib/app/setup";
 import { cn, composing } from "@/lib/utils";
 
 /** Everything ready for the local model to run: the engine, the memory and the model itself. */

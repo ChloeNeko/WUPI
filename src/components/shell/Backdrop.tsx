@@ -259,7 +259,7 @@ const MOTES: [left: number, bottom: number, seconds: number, delay: number][] = 
  * The sky behind every glass surface: a night over a far country. Slow aurora in the color of
  * wherever you are (--sky-tint), stars with a few constellations among them (new ones on every
  * page), hills on the horizon with a lit tower and a cat watching it all, and now and then
- * something in the sky. It follows the time of day through html[data-sky] (lib/sky.ts).
+ * something in the sky. It follows the time of day through html[data-sky] (lib/app/sky.ts).
  * While a story is open (`matte`) it all fades to a plain dark matte, so the story has the
  * screen to itself and the sky stops running. A story with a background of its own (`image`,
  * from the story or its card) shows that picture over the matte instead, kept dim.

@@ -27,7 +27,7 @@ import {
   type ApiProfiles,
   type ApiStatus,
   type Provider,
-} from "@/lib/api";
+} from "@/lib/app/api";
 
 const API_STATE: Record<ApiStatus["state"], { label: string; color: string }> = {
   off: { label: "Disconnected", color: "var(--muted-foreground)" },

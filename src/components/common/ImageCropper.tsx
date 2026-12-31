@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import Cropper from "react-easy-crop";
 import { Button } from "@/components/common/Button";
 import { SaveButton } from "@/components/common/SaveButton";
-import { cropImage, type CropArea } from "@/lib/image";
+import { cropImage, type CropArea } from "@/lib/cards/image";
 
 interface ImageCropperProps {
   /** Image to crop, as an object or data URL. */

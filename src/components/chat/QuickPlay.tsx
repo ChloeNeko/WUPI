@@ -1,11 +1,11 @@
 import { CircleUser, Zap } from "lucide-react";
 import { useCallback, useRef, useState, type CSSProperties } from "react";
 import { MenuItem, PopMenu } from "@/components/common/Menu";
-import { PLAYER_META, playerLabel, quickCard, type PlayerCard } from "@/lib/cards";
-import { newChat, useChats } from "@/lib/chats";
+import { PLAYER_META, playerLabel, quickCard, type PlayerCard } from "@/lib/cards/cards";
+import { newChat, useChats } from "@/lib/story/chats";
 import { useDismiss } from "@/lib/hooks";
-import { useLibrary } from "@/lib/library";
-import { usePrefs } from "@/lib/prefs";
+import { useLibrary } from "@/lib/cards/library";
+import { usePrefs } from "@/lib/app/prefs";
 
 /**
  * Quick Play: a story with no card made first. It opens empty, and the player's first message

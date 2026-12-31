@@ -1,6 +1,6 @@
 import { Check, ChevronDown, LoaderCircle, RefreshCw, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { listModels, type ModelInfo, type Provider } from "@/lib/api";
+import { listModels, type ModelInfo, type Provider } from "@/lib/app/api";
 import { cn } from "@/lib/utils";
 
 /**

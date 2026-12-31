@@ -2,11 +2,11 @@ import { Plus, Trash2 } from "lucide-react";
 import { EditorShell } from "@/components/cards/EditorShell";
 import { Assist } from "@/components/common/Assist";
 import { Field, Input, Textarea } from "@/components/common/Field";
-import { assistEntries, assistEntry } from "@/lib/designer";
+import { assistEntries, assistEntry } from "@/lib/cards/designer";
 import { SectionTitle } from "@/components/common/Page";
 import { TagInput } from "@/components/common/TagInput";
-import { blankEntry, CODEX_META, type Codex, type CodexEntry } from "@/lib/cards";
-import { useEditing, useLibrary } from "@/lib/library";
+import { blankEntry, CODEX_META, type Codex, type CodexEntry } from "@/lib/cards/cards";
+import { useEditing, useLibrary } from "@/lib/cards/library";
 
 interface CodexEditorProps {
   initial: Codex;

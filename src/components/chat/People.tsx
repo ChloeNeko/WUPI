@@ -1,11 +1,11 @@
 import { BookOpen, X } from "lucide-react";
 import { createContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { messageText, type ChatMessage } from "@/lib/chats";
-import { log } from "@/lib/log";
-import { namesIn, namesOf, type Called, type Names } from "@/lib/names";
-import { peopleKnown, personKnown, type Acquaintance } from "@/lib/narrator";
-import { lineAt } from "@/lib/search";
-import { tintOf } from "@/lib/speakers";
+import { messageText, type ChatMessage } from "@/lib/story/chats";
+import { log } from "@/lib/app/log";
+import { namesIn, namesOf, type Called, type Names } from "@/lib/story/names";
+import { peopleKnown, personKnown, type Acquaintance } from "@/lib/story/narrator";
+import { lineAt } from "@/lib/story/search";
+import { tintOf } from "@/lib/story/speakers";
 import { showMessage } from "@/lib/utils";
 
 /** The names the story's words make clickable. */

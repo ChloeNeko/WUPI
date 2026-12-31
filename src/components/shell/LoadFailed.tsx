@@ -1,6 +1,6 @@
 import { RefreshCw, TriangleAlert } from "lucide-react";
-import { useChats } from "@/lib/chats";
-import { useLibrary } from "@/lib/library";
+import { useChats } from "@/lib/story/chats";
+import { useLibrary } from "@/lib/cards/library";
 
 /**
  * Cards or stories couldn't be read from storage. Until they can, the app would look empty and

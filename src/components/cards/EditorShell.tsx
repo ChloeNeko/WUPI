@@ -4,7 +4,7 @@ import { Button } from "@/components/common/Button";
 import { SaveButton } from "@/components/common/SaveButton";
 import { Page, PageHeader } from "@/components/common/Page";
 import { ImagePicker } from "@/components/cards/ImagePicker";
-import { watchUnsaved } from "@/lib/unsaved";
+import { watchUnsaved } from "@/lib/app/unsaved";
 
 interface EditorShellProps {
   title: string;

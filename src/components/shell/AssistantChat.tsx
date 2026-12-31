@@ -1,13 +1,13 @@
 import { ArrowUp, Check, ChevronDown, Eye, Square, SquarePen, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { CatBubble } from "@/components/brand/CatBubble";
-import { inApp, wupiStep, type AssistantMessage, type Now, type Turn } from "@/lib/assistant";
-import { useChats } from "@/lib/chats";
-import { useLibrary } from "@/lib/library";
-import type { PageId } from "@/lib/nav";
-import { usePrefs } from "@/lib/prefs";
+import { inApp, wupiStep, type AssistantMessage, type Now, type Turn } from "@/lib/assistant/assistant";
+import { useChats } from "@/lib/story/chats";
+import { useLibrary } from "@/lib/cards/library";
+import type { PageId } from "@/lib/app/nav";
+import { usePrefs } from "@/lib/app/prefs";
 import { cn, composing } from "@/lib/utils";
-import { ToolRunner, undoSteps, type ToolEnv } from "@/lib/wupiTools";
+import { ToolRunner, undoSteps, type ToolEnv } from "@/lib/assistant/wupiTools";
 import type { CardsIntent } from "@/pages/CardsPage";
 
 const PEEK_ZONE_X = 200;
@@ -204,10 +204,6 @@ export function AssistantChat({ page, playing, go, play, openCards }: AssistantC
         const refs = runner.current.refs();
         const s = await wupiStep(turns.current, refs, step === MAX_STEPS - 1, ctl.signal);
         if (ctl.signal.aborted) break;
-        if (s.help !== null) {
-          const mine = turns.current.map((t) => t.role).lastIndexOf("user");
-          if (mine >= 0) turns.current[mine].help = s.help;
-        }
         turns.current.push({ role: "model", text: s.raw, ...(s.thought ? { thought: s.thought } : {}) });
         if (!s.calls.length) {
           update(() => ({ pending: false, text: s.reply ?? "Done!" }));

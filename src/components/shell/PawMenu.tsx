@@ -4,8 +4,8 @@ import paw from "@/assets/paw.png";
 import { PawLogo } from "@/components/brand/PawLogo";
 import { MenuDivider, MenuItem, PopMenu } from "@/components/common/Menu";
 import { useDismiss } from "@/lib/hooks";
-import { restart, shutdown, sleep } from "@/lib/system";
-import { checkForUpdates, installUpdate, useUpdate, type UpdatePhase } from "@/lib/update";
+import { restart, shutdown, sleep } from "@/lib/app/system";
+import { checkForUpdates, installUpdate, useUpdate, type UpdatePhase } from "@/lib/app/update";
 import { cn } from "@/lib/utils";
 
 export function PawMenu() {

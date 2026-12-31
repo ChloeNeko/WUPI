@@ -15,7 +15,7 @@ export interface NudgeProps {
 
 /**
  * Writing a nudge, above the tools button (ToolsMenu): the player says what they want of the
- * story from outside it, in their own words. The engine works out what it's about (ai/nudge.rs),
+ * story from outside it, in their own words. The engine works out what it's about (npc.rs),
  * so there's nothing to pick. Waiting and kept nudges show above the box.
  */
 export function NudgePanel({ pending, kept, onAdd, onDropPending, onDropKept }: NudgeProps) {

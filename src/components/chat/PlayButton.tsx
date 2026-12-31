@@ -2,11 +2,11 @@ import { CircleUser } from "lucide-react";
 import { useCallback, useRef, useState, type CSSProperties } from "react";
 import { SendIcon } from "@/components/chat/SendIcon";
 import { MenuItem, PopMenu } from "@/components/common/Menu";
-import { KIND_BY_ID, PLAYER_META, playerLabel, settingOf, type Card, type PlayerCard } from "@/lib/cards";
-import { newChat, useChats } from "@/lib/chats";
+import { KIND_BY_ID, PLAYER_META, playerLabel, settingOf, type Card, type PlayerCard } from "@/lib/cards/cards";
+import { newChat, useChats } from "@/lib/story/chats";
 import { useDismiss } from "@/lib/hooks";
-import { useLibrary } from "@/lib/library";
-import { usePrefs } from "@/lib/prefs";
+import { useLibrary } from "@/lib/cards/library";
+import { usePrefs } from "@/lib/app/prefs";
 
 interface PlayButtonProps {
   card: Card;

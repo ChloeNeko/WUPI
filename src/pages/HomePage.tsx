@@ -7,22 +7,22 @@ import { PawLogo } from "@/components/brand/PawLogo";
 import { PlayButton } from "@/components/chat/PlayButton";
 import { Button } from "@/components/common/Button";
 import { Page, SectionTitle } from "@/components/common/Page";
-import { CARD_KINDS, KIND_BY_ID, type Card } from "@/lib/cards";
-import { messageText, useChats, type Chat } from "@/lib/chats";
-import { useLibrary } from "@/lib/library";
-import type { Glance } from "@/lib/narrator";
-import type { PageId } from "@/lib/nav";
-import { usePrefs } from "@/lib/prefs";
-import { DEMO_CARDS, DEMO_CHATS, DEMO_GLANCES } from "@/lib/demo";
-import { chatsWithCards } from "@/lib/recent";
-import { useEngine } from "@/lib/useEngine";
+import { CARD_KINDS, KIND_BY_ID, type Card } from "@/lib/cards/cards";
+import { messageText, useChats, type Chat } from "@/lib/story/chats";
+import { useLibrary } from "@/lib/cards/library";
+import type { Glance } from "@/lib/story/narrator";
+import type { PageId } from "@/lib/app/nav";
+import { usePrefs } from "@/lib/app/prefs";
+import { DEMO_CARDS, DEMO_CHATS, DEMO_GLANCES } from "@/lib/cards/demo";
+import { chatsWithCards } from "@/lib/story/recent";
+import { useEngine } from "@/lib/app/useEngine";
 import type { CardsIntent } from "@/pages/CardsPage";
 
 interface HomePageProps {
   go: (id: PageId) => void;
   play: (chatId: string) => void;
   openCards: (intent: CardsIntent) => void;
-  /** The tour: example stories and cards (lib/demo) instead of the player's own, none of them live. */
+  /** The tour: example stories and cards (lib/cards/demo) instead of the player's own, none of them live. */
   demo?: boolean;
 }
 

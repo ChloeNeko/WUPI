@@ -54,7 +54,7 @@ export function Field({ label, htmlFor, action, children }: { label: string; htm
 }
 
 /** The most of one description the storyteller is given (NARRATED_CHARS and narrator_system_with in
- *  ai/compose.rs): past this, descriptions may be shortened. */
+ *  compose.rs): past this, descriptions may be shortened. */
 const SEEN_CHARS = 6000;
 
 /** Under a description too long for the storyteller to see whole. */

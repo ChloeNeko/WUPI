@@ -4,11 +4,11 @@ import { CodexEditor } from "@/components/codex/CodexEditor";
 import { BubblyPlus } from "@/components/common/BubblyPlus";
 import { Input } from "@/components/common/Field";
 import { ImportButton } from "@/components/common/ImportButton";
-import { importLorebook } from "@/lib/importers";
+import { importLorebook } from "@/lib/cards/importers";
 import { EmptyState, Page, PageHeader } from "@/components/common/Page";
-import { blankCodex, CODEX_META, type Codex } from "@/lib/cards";
-import { useLibrary } from "@/lib/library";
-import { NAV_BY_ID } from "@/lib/nav";
+import { blankCodex, CODEX_META, type Codex } from "@/lib/cards/cards";
+import { useLibrary } from "@/lib/cards/library";
+import { NAV_BY_ID } from "@/lib/app/nav";
 
 function CodexTile({ codex, onClick }: { codex: Codex; onClick: () => void }) {
   const { icon: Icon, color } = CODEX_META;

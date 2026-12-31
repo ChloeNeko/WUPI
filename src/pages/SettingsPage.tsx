@@ -22,25 +22,24 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { PawLogo } from "@/components/brand/PawLogo";
 import { Button } from "@/components/common/Button";
-import { Toggle } from "@/components/common/Field";
+import { Field, Textarea, Toggle } from "@/components/common/Field";
 import { Page, PageHeader } from "@/components/common/Page";
 import { Segmented } from "@/components/common/Segmented";
 import { Select } from "@/components/common/Select";
 import { LocalSection } from "@/components/settings/LocalSection";
 import { OnlineSection } from "@/components/settings/OnlineSection";
-import { PromptsSection } from "@/components/settings/PromptsSection";
-import { takeSettingsSection, type SettingsSection } from "@/lib/settingsSection";
+import { takeSettingsSection, type SettingsSection } from "@/lib/app/settingsSection";
 import { GeneralForm, ProfileForm } from "@/components/settings/ProfileForm";
 import { ConfirmButton, Divider, Note, Row, STATE, Value, Warning, size, useEngineInfo, type Loaded } from "@/components/settings/parts";
-import type { Card, Codex, PlayerCard } from "@/lib/cards";
-import { reason } from "@/lib/disk";
-import { useChats, type Chat } from "@/lib/chats";
-import { useLibrary } from "@/lib/library";
-import { autoBackups, backUp, clearCache, openFolder, resetMemory, restoreBackup } from "@/lib/narrator";
-import { NAV_BY_ID } from "@/lib/nav";
-import { ASTERISKS, BACKGROUNDS, DIALOGUES, STORY_TEXTS, TEXT_SCALE, TEXT_SIZES, UPDATE_MODES, usePrefs, type Swatch } from "@/lib/prefs";
+import type { Card, Codex, PlayerCard } from "@/lib/cards/cards";
+import { reason } from "@/lib/app/disk";
+import { useChats, type Chat } from "@/lib/story/chats";
+import { useLibrary } from "@/lib/cards/library";
+import { autoBackups, backUp, clearCache, openFolder, resetMemory, restoreBackup } from "@/lib/story/narrator";
+import { NAV_BY_ID } from "@/lib/app/nav";
+import { ASTERISKS, BACKGROUNDS, DIALOGUES, STORY_TEXTS, TEXT_SCALE, TEXT_SIZES, UPDATE_MODES, usePrefs, type Swatch } from "@/lib/app/prefs";
 import { hasNews, openWhatsNew } from "@/components/shell/WhatsNew";
-import { checkForUpdates, installUpdate, useUpdate } from "@/lib/update";
+import { checkForUpdates, installUpdate, useUpdate } from "@/lib/app/update";
 import { cn } from "@/lib/utils";
 
 type Section = SettingsSection;
@@ -56,6 +55,21 @@ const SECTIONS: { id: Section; label: string; icon: LucideIcon }[] = [
   { id: "storage", label: "Storage", icon: HardDrive },
   { id: "about", label: "About", icon: Info },
 ];
+
+function StoryInstructions() {
+  const { prefs, setPrefs, ready } = usePrefs();
+  return (
+    <div className="flex flex-col gap-5 py-5">
+      <p className="text-sm text-muted-foreground">Narration opens every request to the storyteller. In it, {"<player>, <character>, <world> and <scenario>"} turn into the story's own names. Tracking tells the local model how to record what each reply changed, and its field names have to stay as they are. Leave a box blank to send nothing for it.</p>
+      <Field label="Narration" htmlFor="narration">
+        <Textarea id="narration" rows={7} className="resize-y" disabled={!ready} value={prefs.narration} onChange={(e) => setPrefs({ narration: e.target.value })} />
+      </Field>
+      <Field label="Tracking" htmlFor="tracking">
+        <Textarea id="tracking" rows={7} className="resize-y" disabled={!ready} value={prefs.tracking} onChange={(e) => setPrefs({ tracking: e.target.value })} />
+      </Field>
+    </div>
+  );
+}
 
 /* Appearance */
 
@@ -396,7 +410,7 @@ export function SettingsPage() {
           {section === "appearance" && <Appearance color={nav.color} />}
           {section === "local" && <LocalSection color={nav.color} loaded={loaded} />}
           {section === "online" && <OnlineSection color={nav.color} />}
-          {section === "prompts" && <PromptsSection color={nav.color} />}
+          {section === "prompts" && <StoryInstructions />}
           {section === "storage" && <Storage {...loaded} />}
           {section === "about" && <About color={nav.color} />}
         </div>

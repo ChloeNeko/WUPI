@@ -2,8 +2,8 @@ import { Download, LoaderCircle, Power, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { PawLogo } from "@/components/brand/PawLogo";
 import { Button } from "@/components/common/Button";
-import { usePrefs } from "@/lib/prefs";
-import { dismissPrompt, installOnClose, installUpdate, useUpdate } from "@/lib/update";
+import { usePrefs } from "@/lib/app/prefs";
+import { dismissPrompt, installOnClose, installUpdate, useUpdate } from "@/lib/app/update";
 
 /**
  * A new version found at launch, with updates set to Ask Before Update: install it now (WUPI

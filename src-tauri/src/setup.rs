@@ -1,6 +1,6 @@
 //! The first-run setup and Settings > Local: the local model WUPI always runs (it keeps track of
 //! everything, and tells the story unless an online storyteller does), and which engine builds
-//! and model files it runs on. Kept in the WUPI folder's `Data\Settings\setup.json` (folder.rs).
+//! and model files it runs on. Kept in the engine section of Data\Settings\config.json.
 //!
 //! The engines are llama.cpp's own release, the build WUPI is made for ([`ENGINE_BUILD`]), and
 //! stable-diffusion.cpp's ([`SD_BUILD`]), both fetched for the graphics card this PC has. Models
@@ -11,7 +11,7 @@
 //! WUPI set up that way keeps running on it until its local model is in (the 0.2.1 popup).
 //!
 //! A dev checkout (`engine/` and `models/` beside or above the exe, as in C:\WUPI) still runs with
-//! no setup at all (ai::engine::Paths::locate).
+//! no setup at all (narration::engine::Paths::locate).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -19,12 +19,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::storage::settings::ENGINE;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use tauri::{ipc::Channel, AppHandle, Manager};
+use tauri::{AppHandle, Manager, ipc::Channel};
 
 /// The llama.cpp release WUPI is built against: the first with Qwen 4 and the MoE cache's
-/// `--moe-cache-fit` (engine.rs). An engine fetched for an older release is fetched again.
+/// `--moe-cache-fit` (ai.rs). An engine fetched for an older release is fetched again.
 pub const ENGINE_BUILD: &str = "b13435";
 const RELEASES: &str = "https://github.com/ggml-org/llama.cpp/releases/download";
 
@@ -33,12 +34,11 @@ pub const SD_BUILD: &str = "master-1248-c48ce01";
 const SD_NAME: &str = "sd-master-c48ce01";
 const SD_RELEASES: &str = "https://github.com/leejet/stable-diffusion.cpp/releases/download";
 /// The image engine's folder inside Engine, apart from llama.cpp's: both bring their own ggml DLLs.
-const SD_DIR: &str = "Stable Diffusion";
+const SD_DIR: &str = "stable";
 
 /// The version whose What's New popup asks an older install to set up the local model again.
 pub const NOTES: &str = "0.2.1";
 
-mod models;
 use models::{HIGH, LOW, MEMORY, OLD_MEMORY};
 
 fn named(p: &Path, name: &str) -> bool {
@@ -47,15 +47,26 @@ fn named(p: &Path, name: &str) -> bool {
 
 /// Runs before llama.cpp opens any files. Persist the selection with each move.
 pub fn tidy_models(app: &AppHandle) -> Vec<String> {
-    let models = crate::folder::models();
+    let models = crate::paths::models();
+    let cache = crate::paths::data().join("Cache");
+    let mut notes = Vec::new();
+    if let Err(e) = tidy_stable() {
+        notes.push(format!("[setup] couldn't update the image engine path: {e}"));
+    }
+    if let Err(e) = tidy_downloads(&crate::paths::engine(), &cache, false) {
+        notes.push(format!("[setup] couldn't organize engine downloads: {e}"));
+    }
     let mut setup = Setup::read();
     // Left by a WUPI that crashed, they'd hold on to a deleted model's space.
-    let cache = crate::folder::data().join("Cache");
     SplitLinks::clear(&cache);
-    let mut notes = models::migrate(&models, &mut setup, |next| next.save(app), |p| can_link(p, &cache));
+    notes.extend(models::migrate(&models, &mut setup, |next| next.save(app), |p| can_link(p, &cache)));
     // Any Gemma, the player's own too: they all share the same defaults.
-    if setup.narrator.as_ref().and_then(|p| crate::ai::gguf::read_meta(p).ok()).is_some_and(|m| m.family() == crate::ai::gguf::Family::Gemma)
-        && let Err(e) = crate::ai::local::upgrade_gemma(&crate::folder::data())
+    if setup
+        .narrator
+        .as_ref()
+        .and_then(|p| crate::narration::gguf::read_meta(p).ok())
+        .is_some_and(|m| m.family() == crate::narration::gguf::Family::Gemma)
+        && let Err(e) = crate::narration::local::upgrade_gemma(&crate::paths::data())
     {
         notes.push(format!("[setup] couldn't refresh Gemma narration defaults: {e}"));
     }
@@ -152,7 +163,8 @@ impl SplitLinks {
             if to.symlink_metadata().is_ok() {
                 fs::remove_file(&to).map_err(|e| format!("couldn't clear a cached model link: {e}"))?;
             }
-            link(&from, &to).map_err(|e| format!("couldn't link {} for llama.cpp. Split models need a drive supporting file links: {e}", from.display()))?;
+            link(&from, &to)
+                .map_err(|e| format!("couldn't link {} for llama.cpp. Split models need a drive supporting file links: {e}", from.display()))?;
             links.0.push(to);
         }
         Ok(links)
@@ -208,23 +220,23 @@ pub struct Setup {
     /// The tour of the app that follows the setup was finished or skipped.
     pub tour: bool,
     /// The library kept by older versions inside the WebView (cards, Codex, Player Cards, stories)
-    /// was copied into Data's folders (store.rs). The old copy is left where it was.
+    /// was copied into Data's folders (storage.rs). The old copy is left where it was.
     pub imported: bool,
 }
 
 impl Setup {
     /// Paths inside the WUPI folder are kept relative to it, so the folder can move.
     fn read() -> Setup {
-        let mut s: Setup = fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut s: Setup = ENGINE.read(&crate::paths::data()).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
         for p in [&mut s.engine, &mut s.narrator, &mut s.custom, &mut s.embed, &mut s.stable].into_iter().flatten() {
-            *p = crate::folder::load(p);
+            *p = crate::paths::load(p);
         }
         s
     }
 
     pub fn load(_app: &AppHandle) -> Setup {
         let mut s = Self::read();
-        s.settle(&crate::folder::models());
+        s.settle(&crate::paths::models());
         s
     }
 
@@ -234,17 +246,11 @@ impl Setup {
     }
 
     pub fn save(&self, _app: &AppHandle) -> Result<(), String> {
-        let f = file();
-        if let Some(d) = f.parent() {
-            fs::create_dir_all(d).map_err(|e| e.to_string())?;
-        }
         let mut s = self.clone();
         for p in [&mut s.engine, &mut s.narrator, &mut s.custom, &mut s.embed, &mut s.stable].into_iter().flatten() {
-            *p = crate::folder::store(p);
+            *p = crate::paths::store(p);
         }
-        let tmp = f.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, &f).map_err(|e| e.to_string())?;
+        ENGINE.save(&crate::paths::data(), serde_json::to_value(&s).map_err(|e| e.to_string())?)?;
         let shown = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "none".into());
         crate::logs::line(&format!(
             "[setup] saved: mode {}, engine {}, local model {}, memory {}, image engine {}, setup {}, tour {}",
@@ -268,10 +274,6 @@ impl Setup {
     pub fn chosen(&self) -> Option<(PathBuf, PathBuf, PathBuf)> {
         Some((self.engine.clone()?, self.narrator.clone()?, self.embed.clone()?))
     }
-}
-
-fn file() -> PathBuf {
-    crate::folder::data().join("Settings").join("setup.json")
 }
 
 /// The engine build that fits this PC's graphics: CUDA where NVIDIA's driver is installed,
@@ -352,7 +354,11 @@ async fn fetch(http: &reqwest::Client, url: &str, to: &Path, part: usize, parts:
     let r = fetch_into(http, url, to, part, parts, on).await;
     let secs = started.elapsed().as_secs_f64();
     match &r {
-        Ok(bytes) => crate::logs::line(&format!("[download] {name}: done, {:.1} MB in {secs:.0} s ({:.1} MB/s)", *bytes as f64 / 1e6, *bytes as f64 / 1e6 / secs.max(0.001))),
+        Ok(bytes) => crate::logs::line(&format!(
+            "[download] {name}: done, {:.1} MB in {secs:.0} s ({:.1} MB/s)",
+            *bytes as f64 / 1e6,
+            *bytes as f64 / 1e6 / secs.max(0.001)
+        )),
         Err(e) => crate::logs::line(&format!("[download] {name}: stopped after {secs:.0} s: {e}")),
     }
     r.map(|_| ())
@@ -367,7 +373,11 @@ async fn fetch_into(http: &reqwest::Client, url: &str, to: &Path, part: usize, p
         if have > 0 {
             req = req.header("Range", format!("bytes={have}-"));
         }
-        crate::logs::line(&format!("[download] {url} to {}{}", to.display(), if have > 0 { format!(", picking up at {have} bytes") } else { String::new() }));
+        crate::logs::line(&format!(
+            "[download] {url} to {}{}",
+            to.display(),
+            if have > 0 { format!(", picking up at {have} bytes") } else { String::new() }
+        ));
         let r = req.send().await.map_err(|e| format!("couldn't reach the download: {e}"))?;
         // 416: the `.part` already holds the whole file (or more than the file now is). Starting
         // over is the only way forward; asking for the same range again would fail forever.
@@ -391,12 +401,8 @@ async fn fetch_into(http: &reqwest::Client, url: &str, to: &Path, part: usize, p
     let resumed = status.as_u16() == 206 && have > 0;
     let mut done = if resumed { have } else { 0 };
     let total = r.content_length().map(|n| n + done).unwrap_or(0);
-    let file = if resumed {
-        OpenOptions::new().append(true).open(&partial)
-    } else {
-        File::create(&partial)
-    }
-    .map_err(|e| format!("couldn't write the download: {e}"))?;
+    let file = if resumed { OpenOptions::new().append(true).open(&partial) } else { File::create(&partial) }
+        .map_err(|e| format!("couldn't write the download: {e}"))?;
     // Written a megabyte at a time rather than once per network chunk.
     let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
     let mut stream = r.bytes_stream();
@@ -462,6 +468,33 @@ fn find_server(dir: &Path) -> Option<PathBuf> {
 /// The image engine's program: its server, else its command line tool (older builds: sd.exe).
 fn find_stable(dir: &Path) -> Option<PathBuf> {
     ["sd-server.exe", "sd-cli.exe", "sd.exe"].iter().find_map(|n| find_exe(dir, n))
+}
+
+/// Keep the image engine's DLLs together. Repair a stale path even when the
+/// player has already renamed the folder. Leave custom locations alone.
+fn tidy_stable() -> Result<(), String> {
+    let data = crate::paths::data();
+    let engine = crate::paths::engine();
+    let old = engine.join("Stable Diffusion");
+    let new = engine.join(SD_DIR);
+    let mut settings = ENGINE.read(&data).unwrap_or_else(|| serde_json::json!({}));
+    let saved = settings.get("stable").and_then(|v| v.as_str()).map(|p| crate::paths::load(Path::new(p)));
+    let moved = old.is_dir() && !new.try_exists().map_err(|e| e.to_string())?;
+    if moved {
+        fs::rename(&old, &new).map_err(|e| e.to_string())?;
+    }
+    if !new.is_dir() || saved.as_ref().is_some_and(|p| p.is_file() || !(crate::paths::within(p, &old) || crate::paths::within(p, &new))) {
+        return Ok(());
+    }
+    let Some(program) = find_stable(&new) else { return Ok(()) };
+    settings["stable"] = serde_json::json!(crate::paths::store(&program));
+    if let Err(e) = ENGINE.save(&data, settings) {
+        if moved {
+            fs::rename(&new, &old).map_err(|undo| format!("{e}, couldn't restore the original folder: {undo}"))?;
+        }
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Holds the one download slot while it runs.
@@ -540,15 +573,17 @@ pub struct Status {
 #[tauri::command]
 pub async fn setup_status(app: AppHandle) -> Status {
     let s = Setup::load(&app);
-    let folder = crate::ai::engine::Paths::find_root(app.path().resource_dir().ok());
+    let folder = crate::narration::engine::Paths::find_root(app.path().resource_dir().ok());
     // What actually runs: the setup's choice, else the WUPI folder's own files.
     let from_folder = |sub: &[&str]| folder.as_ref().map(|r| sub.iter().fold(r.clone(), |p, s| p.join(s)));
     let engine = s.engine.clone().or_else(|| {
-        folder.as_ref().and_then(|r| ["cuda", "vulkan", "cpu"].iter().map(|b| r.join("engine").join(b).join("llama-server.exe")).find(|p| p.is_file()))
+        folder
+            .as_ref()
+            .and_then(|r| ["cuda", "vulkan", "cpu"].iter().map(|b| r.join("engine").join(b).join("llama-server.exe")).find(|p| p.is_file()))
     });
     let narrator = s.narrator.clone().or_else(|| from_folder(&["models", "model.gguf"]));
     let embed = s.embed.clone().or_else(|| from_folder(&["models", "embed.gguf"]));
-    let (running, error) = match app.try_state::<crate::ai::AiState>().map(|st| st.get()) {
+    let (running, error) = match app.try_state::<crate::narration::AiState>().map(|st| st.get()) {
         Some(Ok(_)) => (true, None),
         Some(Err(e)) => (false, Some(e)),
         None => (false, None),
@@ -556,7 +591,7 @@ pub async fn setup_status(app: AppHandle) -> Status {
     // An engine the setup fetched for an older llama.cpp release counts as missing, so it's fetched
     // again (it can't run Qwen 4 or the MoE cache). A WUPI folder's own engine is left as it is.
     let current = s.engine.is_none() || s.engine_build == ENGINE_BUILD;
-    let models = crate::folder::models();
+    let models = crate::paths::models();
     let narrator = item(narrator.as_deref(), is_whole);
     let pick = narrator.path.as_ref().filter(|_| narrator.ok).map(|p| s.pick_of(&models, Path::new(p)).to_string());
     let own = |name: &str| item(Some(&s.model_path(&models, name)), is_whole);
@@ -587,7 +622,7 @@ pub async fn setup_status(app: AppHandle) -> Status {
 pub async fn setup_engine(app: AppHandle, backend: String, on: Channel<Progress>) -> Result<String, String> {
     let _slot = Slot::take()?;
     let assets = engine_assets(&backend)?;
-    let dir = crate::folder::engine().join(&backend);
+    let dir = crate::paths::engine().join(&backend);
     let server = install(&app, &format!("{RELEASES}/{ENGINE_BUILD}"), &assets, dir, &on, Unpack::Llama).await?;
     let mut s = Setup::load(&app);
     s.engine = Some(server.clone());
@@ -602,7 +637,7 @@ pub async fn setup_engine(app: AppHandle, backend: String, on: Channel<Progress>
 pub async fn setup_stable(app: AppHandle, backend: String, on: Channel<Progress>) -> Result<String, String> {
     let _slot = Slot::take()?;
     let assets = stable_assets(&backend)?;
-    let dir = crate::folder::engine().join(SD_DIR);
+    let dir = crate::paths::engine().join(SD_DIR);
     let program = install(&app, &format!("{SD_RELEASES}/{SD_BUILD}"), &assets, dir, &on, Unpack::Stable).await?;
     let mut s = Setup::load(&app);
     s.stable = Some(program.clone());
@@ -619,16 +654,15 @@ enum Unpack {
     Stable,
 }
 
-/// Fetches a release's zips into Engine's downloads folder (`release` is the address they're
-/// under), then unpacks them into a fresh `dir`. Returns the program WUPI runs from it.
+/// Cache unfinished archives alongside the other temporary files until installation succeeds.
 async fn install(app: &AppHandle, release: &str, assets: &[String], dir: PathBuf, on: &Channel<Progress>, kind: Unpack) -> Result<PathBuf, String> {
-    let downloads = crate::folder::engine().join("downloads");
-    fs::create_dir_all(&downloads).map_err(|e| e.to_string())?;
+    let cache = crate::paths::data().join("Cache");
+    fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     let http = client()?;
     let parts = assets.len();
     let mut zips = Vec::new();
     for (i, name) in assets.iter().enumerate() {
-        let to = downloads.join(name);
+        let to = cache.join(name);
         if !to.is_file() {
             fetch(&http, &format!("{release}/{name}"), &to, i + 1, parts, on).await?;
         }
@@ -637,7 +671,10 @@ async fn install(app: &AppHandle, release: &str, assets: &[String], dir: PathBuf
     // A fresh folder, so files from an older build never mix in. The engine running from it (a
     // re-download) is stopped first: Windows won't delete files a running program holds.
     let _ = on.send(Progress { stage: "unpack".into(), part: parts, parts, done: 0, total: 0 });
-    if let Some(state) = app.try_state::<crate::ai::AiState>() && let Ok(a) = state.get() && a.runs_from(&dir) {
+    if let Some(state) = app.try_state::<crate::narration::AiState>()
+        && let Ok(a) = state.get()
+        && a.runs_from(&dir)
+    {
         let _ = state.replace(Err("WUPI's engine is being replaced".into()));
         a.shutdown().await;
     }
@@ -686,8 +723,6 @@ async fn install(app: &AppHandle, release: &str, assets: &[String], dir: PathBuf
     })
     .await
     .map_err(|e| e.to_string())??;
-    // The zips are gone; their folder goes too, so Engine holds only the builds.
-    let _ = fs::remove_dir(&downloads);
     Ok(program)
 }
 
@@ -723,10 +758,10 @@ fn targets(models: &Path, place: &str, urls: &[String]) -> Result<Vec<(String, P
 #[tauri::command]
 pub async fn setup_model(app: AppHandle, place: String, urls: Vec<String>, on: Channel<Progress>) -> Result<String, String> {
     let _slot = Slot::take()?;
-    let models = crate::folder::models();
+    let models = crate::paths::models();
     let files = targets(&models, &place, &urls)?;
     let first = files.first().ok_or("no model links")?.1.clone();
-    let source = first.file_name().unwrap().to_string_lossy();
+    let source = first.file_name().ok_or("invalid model filename")?.to_string_lossy();
     if place != "memory" && is_whole(&Setup::load(&app).model_path(&models, &source)) {
         return activate(&app, &source).await;
     }
@@ -745,11 +780,7 @@ pub async fn setup_model(app: AppHandle, place: String, urls: Vec<String>, on: C
             return Err("that download isn't a GGUF model".into());
         }
     }
-    if place == "memory" {
-        choose(&app, "embed", first)
-    } else {
-        activate(&app, &source).await
-    }
+    if place == "memory" { choose(&app, "embed", first) } else { activate(&app, &source).await }
 }
 
 /// Goes back to a model already on this PC.
@@ -772,8 +803,10 @@ async fn select_file(app: &AppHandle, kind: &str, path: PathBuf) -> Result<Strin
     if !is_whole(&path) {
         return Err("some of that model's files are missing beside it".into());
     }
-    if kind == "narrator" && path.parent().is_some_and(|d| crate::folder::same(d, &crate::folder::models()))
-        && let Some(name) = path.file_name().and_then(|n| n.to_str()) && models::valid_source(name)
+    if kind == "narrator"
+        && path.parent().is_some_and(|d| crate::paths::same(d, &crate::paths::models()))
+        && let Some(name) = path.file_name().and_then(|n| n.to_str())
+        && models::valid_source(name)
     {
         return activate(app, name).await;
     }
@@ -783,7 +816,7 @@ async fn select_file(app: &AppHandle, kind: &str, path: PathBuf) -> Result<Strin
 /// Windows locks a mapped model. Stop the engine just before a swap. The
 /// setup flow reloads it on success. On failure restore the previous engine.
 async fn activate(app: &AppHandle, source: &str) -> Result<String, String> {
-    let models = crate::folder::models();
+    let models = crate::paths::models();
     let mut s = Setup::load(app);
     if !models::valid_source(source) {
         return Err("invalid model filename".into());
@@ -792,19 +825,19 @@ async fn activate(app: &AppHandle, source: &str) -> Result<String, String> {
         return Err("that model isn't on this PC anymore".into());
     }
     let kept = models.join(source);
-    if split_name(source).is_some() && is_whole(&kept) && !can_link(&kept, &crate::folder::data().join("Cache")) {
+    if split_name(source).is_some() && is_whole(&kept) && !can_link(&kept, &crate::paths::data().join("Cache")) {
         return choose(app, "narrator", kept);
     }
     let swapping = s.local_source.as_deref().is_some_and(|old| old != source)
-        || s.narrator.as_ref().is_some_and(|p| crate::folder::same(p, &models.join(source)));
-    if swapping && let Ok(old) = app.state::<crate::ai::AiState>().replace(Err("Switching models".into())) {
+        || s.narrator.as_ref().is_some_and(|p| crate::paths::same(p, &models.join(source)));
+    if swapping && let Ok(old) = app.state::<crate::narration::AiState>().replace(Err("Switching models".into())) {
         old.shutdown().await;
     }
     // Read now: the swap renames the file.
     let before = s.narrator.as_deref().and_then(family_of);
     let result = s.activate(&models, source, |next, changed| {
+        let path = next.narrator.as_ref().ok_or("missing narrator model")?;
         next.save(app)?;
-        let path = next.narrator.as_ref().unwrap();
         if changed {
             new_narrator(before, path);
         }
@@ -818,15 +851,17 @@ async fn activate(app: &AppHandle, source: &str) -> Result<String, String> {
 
 /// The sampler the local model chosen now was made to write with, for Settings' Reset.
 #[tauri::command]
-pub fn setup_sampler_defaults(app: AppHandle) -> crate::ai::local::LocalConfig {
-    crate::ai::local::defaults_for(narrator_family(&app))
+pub fn setup_sampler_defaults(app: AppHandle) -> crate::narration::local::LocalConfig {
+    crate::narration::local::defaults_for(narrator_family(&app))
 }
 
 /// Which prompt format the local model chosen now reads: the setup's choice, else a WUPI folder's.
-fn narrator_family(app: &AppHandle) -> crate::ai::gguf::Family {
+fn narrator_family(app: &AppHandle) -> crate::narration::gguf::Family {
     let s = Setup::load(app);
-    let path = s.narrator.or_else(|| crate::ai::engine::Paths::find_root(app.path().resource_dir().ok()).map(|r| r.join("models").join("model.gguf")));
-    path.and_then(|p| crate::ai::gguf::read_meta(&p).ok()).map(|m| m.family()).unwrap_or(crate::ai::gguf::Family::Gemma)
+    let path = s
+        .narrator
+        .or_else(|| crate::narration::engine::Paths::find_root(app.path().resource_dir().ok()).map(|r| r.join("models").join("model.gguf")));
+    path.and_then(|p| crate::narration::gguf::read_meta(&p).ok()).map(|m| m.family()).unwrap_or(crate::narration::gguf::Family::Gemma)
 }
 
 /// Picks a model file already on this PC for the narrator or the embedder (`kind`). None when
@@ -839,10 +874,12 @@ pub async fn setup_model_pick(app: AppHandle, kind: String) -> Result<Option<Str
     }
     let a = app.clone();
     // It opens beside the custom model used last, so the others there are one click away.
-    let from = Setup::load(&app).custom.and_then(|p| p.parent().map(Path::to_path_buf)).filter(|d| d.is_dir()).unwrap_or_else(crate::folder::models);
-    let picked = tauri::async_runtime::spawn_blocking(move || a.dialog().file().set_title("Choose a GGUF Model").add_filter("GGUF Model", &["gguf"]).set_directory(from).blocking_pick_file())
-        .await
-        .map_err(|e| e.to_string())?;
+    let from = Setup::load(&app).custom.and_then(|p| p.parent().map(Path::to_path_buf)).filter(|d| d.is_dir()).unwrap_or_else(crate::paths::models);
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        a.dialog().file().set_title("Choose a GGUF Model").add_filter("GGUF Model", &["gguf"]).set_directory(from).blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     let Some(p) = picked.and_then(|f| f.into_path().ok()) else { return Ok(None) };
     if !is_gguf(&p) {
         return Err("that file isn't a GGUF model".into());
@@ -859,7 +896,7 @@ fn choose(app: &AppHandle, kind: &str, path: PathBuf) -> Result<String, String> 
     let changed = kind == "narrator" && s.narrator.as_deref() != Some(path.as_path());
     let before = s.narrator.as_deref().and_then(family_of);
     if kind == "narrator" {
-        if !s.own_preset(&crate::folder::models(), &path) {
+        if !s.own_preset(&crate::paths::models(), &path) {
             s.custom = Some(path.clone());
         }
         s.narrator = Some(path.clone());
@@ -874,25 +911,25 @@ fn choose(app: &AppHandle, kind: &str, path: PathBuf) -> Result<String, String> 
 }
 
 /// The kind of model a file holds, when it can be read.
-fn family_of(path: &Path) -> Option<crate::ai::gguf::Family> {
-    crate::ai::gguf::read_meta(path).ok().map(|m| m.family())
+fn family_of(path: &Path) -> Option<crate::narration::gguf::Family> {
+    crate::narration::gguf::read_meta(path).ok().map(|m| m.family())
 }
 
 /// The family whose sampler a new local model starts on, or None to keep the sliders as they are:
 /// two models of one family share their defaults, so what the player set still fits.
-fn fresh_sampler(before: Option<crate::ai::gguf::Family>, path: &Path) -> Option<crate::ai::gguf::Family> {
-    let now = family_of(path).unwrap_or(crate::ai::gguf::Family::Gemma);
+fn fresh_sampler(before: Option<crate::narration::gguf::Family>, path: &Path) -> Option<crate::narration::gguf::Family> {
+    let now = family_of(path).unwrap_or(crate::narration::gguf::Family::Gemma);
     (before != Some(now)).then_some(now)
 }
 
 /// A new local model, after one of the family `before` (Settings > Local shows its sampler). The
-/// stories' saved caches it can't use are cleared when the engine starts on it (engine.rs).
-fn new_narrator(before: Option<crate::ai::gguf::Family>, path: &Path) {
+/// stories' saved caches it can't use are cleared when the engine starts on it (ai.rs).
+fn new_narrator(before: Option<crate::narration::gguf::Family>, path: &Path) {
     let Some(family) = fresh_sampler(before, path) else {
         crate::logs::line(&format!("[setup] new local model {}: same family, sampler kept", path.display()));
         return;
     };
-    if let Err(e) = crate::ai::local::reset_for(family, &crate::folder::data()) {
+    if let Err(e) = crate::narration::local::reset_for(family, &crate::paths::data()) {
         crate::logs::line(&format!("[setup] couldn't set the new model's sampler: {e}"));
     }
     crate::logs::line(&format!("[setup] new local model {} ({family:?}): sampler set to its own", path.display()));
@@ -904,17 +941,59 @@ pub fn setup_cancel() {
     CANCEL.store(true, Ordering::SeqCst);
 }
 
-/// Deletes what stopped downloads left behind: the models' `.part` files and the engine's
-/// downloads folder (its zips, whole or part fetched). Finished engines and models stay. Refused
-/// while a download runs, since its file is still open; holding the slot keeps one from starting.
+/// Keep resumable engine archives in Cache. Only retire files that follow
+/// WUPI's release naming scheme, never the cache or unrelated downloads.
+fn tidy_downloads(engine: &Path, cache: &Path, discard: bool) -> Result<(), String> {
+    let old = engine.join("downloads");
+    let mut assets = Vec::new();
+    for backend in ["cuda", "vulkan", "cpu"] {
+        assets.extend(engine_assets(backend)?);
+        assets.extend(stable_assets(backend)?);
+    }
+    for dir in [old.as_path(), cache] {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+                continue;
+            }
+            let file = entry.file_name();
+            let Some(name) = file.to_str() else { continue };
+            let asset = name.strip_suffix(".part").unwrap_or(name);
+            let current = assets.iter().any(|a| a == asset);
+            let known = ["llama-b", "cudart-llama-", "sd-master-", "cudart-sd-"].iter().any(|prefix| asset.starts_with(prefix))
+                && asset.contains("-bin-win-")
+                && asset.ends_with("-x64.zip");
+            if !current && !known {
+                continue;
+            }
+            let path = entry.path();
+            if discard || !current {
+                fs::remove_file(&path).map_err(|e| format!("couldn't delete {}: {e}", path.display()))?;
+            } else if dir == old {
+                fs::create_dir_all(cache).map_err(|e| e.to_string())?;
+                let dest = cache.join(name);
+                if !dest.try_exists().map_err(|e| e.to_string())? {
+                    fs::rename(&path, dest).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+    }
+    // Unknown files and conflicting copies stay where they are.
+    let _ = fs::remove_dir(old);
+    Ok(())
+}
+
+/// Cancelled model files and cached engine archives can be discarded while the slot is idle.
 #[tauri::command]
 pub fn setup_discard() -> Result<(), String> {
     let _slot = Slot::take()?;
-    discard_partials(&crate::folder::models(), &crate::folder::engine().join("downloads"))
-}
-
-fn discard_partials(models: &Path, downloads: &Path) -> Result<(), String> {
-    for dir in [models.to_path_buf(), models.join("Low"), models.join("High"), models.join("Custom")] {
+    let models = crate::paths::models();
+    for dir in [models.clone(), models.join("Low"), models.join("High"), models.join("Custom")] {
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
             if p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("part")) {
@@ -922,10 +1001,7 @@ fn discard_partials(models: &Path, downloads: &Path) -> Result<(), String> {
             }
         }
     }
-    if downloads.exists() {
-        fs::remove_dir_all(downloads).map_err(|e| format!("couldn't delete the engine's downloads: {e}"))?;
-    }
-    Ok(())
+    tidy_downloads(&crate::paths::engine(), &crate::paths::data().join("Cache"), true)
 }
 
 /// Saves how WUPI runs its AI (local, or both with an online storyteller) and, with `done`, that
@@ -993,7 +1069,7 @@ pub struct System {
 /// The graphics card, processor, memory and free disk space, so the setup can suggest how to run.
 #[tauri::command]
 pub async fn setup_system() -> System {
-    let dir = crate::folder::root();
+    let dir = crate::paths::root();
     let gpu = machine::gpus().into_iter().max_by_key(|g| g.vram);
     let backend = match &gpu {
         Some(g) => backend_for(&g.name),
@@ -1032,7 +1108,7 @@ mod machine {
     use std::path::Path;
 
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_ANY};
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_ANY, RegGetValueW};
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
     use super::Gpu;
@@ -1048,7 +1124,9 @@ mod machine {
         // SAFETY: the strings are NUL terminated and outlive the calls; the second call writes at
         // most `len` bytes, the size the first call reported.
         unsafe {
-            if RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), n.as_ptr(), RRF_RT_ANY, std::ptr::null_mut(), std::ptr::null_mut(), &mut len) != 0 || len == 0 {
+            if RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), n.as_ptr(), RRF_RT_ANY, std::ptr::null_mut(), std::ptr::null_mut(), &mut len) != 0
+                || len == 0
+            {
                 return None;
             }
             let mut buf = vec![0u8; len as usize];
@@ -1094,7 +1172,9 @@ mod machine {
     }
 
     pub fn cpu() -> String {
-        text(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
+        text(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString")
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default()
     }
 
     pub fn ram() -> u64 {
@@ -1135,435 +1215,317 @@ mod machine {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) mod models {
+    //! Downloads live directly in Models. The installed model has the short local
+    //! name(s). Keep its source filename in the engine settings so switching can restore
+    //! the other download without guessing its identity from GGUF metadata.
+    use super::{Setup, is_whole, parts_of, split_name};
+    use crate::paths::same;
+    use std::fs;
+    use std::path::{Path, PathBuf};
 
-    #[test]
-    fn model_links_become_direct_downloads() {
-        assert_eq!(
-            direct_link("https://huggingface.co/ggml-org/embeddinggemma-300M-GGUF/blob/main/embeddinggemma-300M-Q8_0.gguf").unwrap(),
-            ("https://huggingface.co/ggml-org/embeddinggemma-300M-GGUF/resolve/main/embeddinggemma-300M-Q8_0.gguf".into(), "embeddinggemma-300M-Q8_0.gguf".into())
-        );
-        assert_eq!(direct_link("https://example.com/m/model.gguf?download=true").unwrap().1, "model.gguf");
-        assert!(direct_link("https://huggingface.co/some/repo").is_err(), "a page, not a file");
-        assert!(direct_link("C:\\models\\model.gguf").is_err());
-        assert_eq!(engine_assets("cuda").unwrap().len(), 2, "the build and its CUDA runtime");
-        assert!(engine_assets("metal").is_err());
-        assert_eq!(stable_assets("cuda").unwrap().len(), 2, "the image engine and its CUDA runtime");
-        assert_eq!(stable_assets("vulkan").unwrap(), vec![format!("{SD_NAME}-bin-win-vulkan-x64.zip")]);
-        assert!(stable_assets("metal").is_err());
-    }
+    pub(super) const LOW: &str = "Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf";
+    pub(super) const HIGH: &str = "gemma-4-26B-A4B-it-heretic-ara-v2-Q4_K_M.gguf";
+    pub(super) const MEMORY: &str = "memory.gguf";
+    pub(super) const OLD_MEMORY: &str = "embeddinggemma-2-Q8_0.gguf";
+    /// High up to 0.5.5. It stays on the PC of anyone who has it, as a model of their own.
+    const QWEN: &str = "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf";
+    /// Exact file sizes identify a preset when its original name is missing.
+    const SIZES: [(&str, u64); 2] = [(LOW, 6_249_794_528), (HIGH, 17_724_664_928)];
 
-    /// A Models folder of its own for a test, gone when it ends.
-    struct Folder(PathBuf);
-    impl Folder {
-        fn new(name: &str) -> Folder {
-            let dir = std::env::temp_dir().join(format!("wupi-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            Folder(dir)
-        }
-        fn put(&self, name: &str) -> PathBuf {
-            let p = self.0.join(name);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::write(&p, format!("GGUF {name}")).unwrap();
-            p
-        }
-    }
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+    fn local_names(source: &str) -> Vec<String> {
+        match split_name(source) {
+            Some((_, n)) => (1..=n).map(|i| format!("local-{i}-of-{n}.gguf")).collect(),
+            None => vec!["local.gguf".into()],
         }
     }
 
-    fn migrate(f: &Folder, s: &mut Setup) {
-        models::migrate(&f.0, s, |_| Ok(()), |_| true);
-        s.settle(&f.0);
+    pub(super) fn valid_source(name: &str) -> bool {
+        Path::new(name).file_name().is_some_and(|n| n == name)
+            && !name.contains(['/', '\\', ':'])
+            && name.to_ascii_lowercase().ends_with(".gguf")
+            && ![MEMORY, OLD_MEMORY, "model.gguf", "embed.gguf"].iter().any(|reserved| name.eq_ignore_ascii_case(reserved))
+            && !name.eq_ignore_ascii_case("local.gguf")
+            && !split_name(name).is_some_and(|(stem, _)| stem.eq_ignore_ascii_case("local"))
     }
 
-    #[test]
-    fn old_low_and_memory_are_renamed_and_still_found() {
-        for (id, old) in [("flat", LOW), ("nested", "Low/model.gguf")] {
-            let f = Folder::new(id);
-            let mut s = Setup { narrator: Some(f.put(old)), embed: Some(f.put(OLD_MEMORY)), ..Setup::default() };
-            migrate(&f, &mut s);
-            let local = f.0.join("local.gguf");
-            assert_eq!(s.narrator.as_ref(), Some(&local));
-            assert_eq!(fs::read_to_string(&local).unwrap(), format!("GGUF {old}"));
-            assert_eq!(s.embed, Some(f.0.join(MEMORY)));
-            assert_eq!(memory_name(s.embed.as_ref().unwrap()), OLD_MEMORY);
-            assert!(!f.0.join("Low").exists());
-            assert_eq!(s.pick_of(&f.0, &local), "low");
-            assert_eq!(s.custom, None);
-            assert!(models::migrate(&f.0, &mut s, |_| Ok(()), |_| true).is_empty());
+    /// Reserve the installed and memory names even for a custom URL ending in local.gguf.
+    pub(super) fn archive_name(name: &str) -> String {
+        if valid_source(name) { name.to_string() } else { format!("linked-{name}") }
+    }
+
+    /// What an installed model nobody wrote down is: a preset by its size, else one of the player's own.
+    pub(super) fn recognize(name: &str, size: u64) -> String {
+        SIZES.iter().find(|(_, n)| *n == size).map_or_else(|| archive_name(name), |(source, _)| source.to_string())
+    }
+
+    /// The installed model by its local name(s), whole.
+    fn installed_file(models: &Path) -> Option<PathBuf> {
+        std::iter::once("local.gguf".to_string())
+            .chain((1..=99).map(|n| format!("local-1-of-{n}.gguf")))
+            .map(|n| models.join(n))
+            .find(|p| is_whole(p))
+    }
+
+    fn size(p: &Path) -> u64 {
+        fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+    }
+
+    fn preset(source: &str) -> &'static str {
+        if source.eq_ignore_ascii_case(LOW) {
+            "low"
+        } else if source.eq_ignore_ascii_case(HIGH) {
+            "high"
+        } else {
+            "custom"
         }
     }
 
-    #[test]
-    fn old_split_high_is_preserved_as_custom_and_swaps_with_new_high() {
-        let f = Folder::new("old-high");
-        let one = f.put("High/model-00001-of-00002.gguf");
-        f.put("High/model-00002-of-00002.gguf");
-        f.put("Low/model.gguf");
-        let mut s = Setup { narrator: Some(one), ..Setup::default() };
-        migrate(&f, &mut s);
-        let local = f.0.join("local-1-of-2.gguf");
-        assert_eq!(s.narrator.as_ref(), Some(&local));
-        assert!(is_whole(&local));
-        assert_eq!(s.pick_of(&f.0, &local), "custom");
-        assert_eq!(s.custom, s.narrator);
-        assert!(!s.model_path(&f.0, HIGH).exists());
-        assert!(s.model_path(&f.0, LOW).is_file());
-        assert!(fs::read_dir(&f.0).unwrap().all(|e| e.unwrap().path().is_file()));
-        assert!(models::migrate(&f.0, &mut s, |_| Ok(()), |_| true).is_empty());
-        f.put(HIGH);
-        s.activate(&f.0, HIGH, |_, _| Ok(())).unwrap();
-        assert_eq!(s.narrator, Some(f.0.join("local.gguf")));
-        let previous = s.custom.clone().unwrap();
-        assert!(is_whole(&previous));
-        s.activate(&f.0, previous.file_name().unwrap().to_str().unwrap(), |_, _| Ok(())).unwrap();
-        assert!(is_whole(&local) && is_whole(&f.0.join(HIGH)));
-        assert_eq!(s.narrator, Some(local));
-    }
-
-    #[test]
-    fn custom_downloads_are_flat_even_when_the_remote_name_is_reserved() {
-        for (id, name) in [("one", "mine.gguf"), ("reserved", "local.gguf"), ("dev", "model.gguf"), ("memory-name", "memory.gguf")] {
-            let f = Folder::new(id);
-            let memory = f.put(MEMORY);
-            let mut s = Setup { narrator: Some(f.put(&format!("Custom/{name}"))), ..Setup::default() };
-            f.put("Custom/other.gguf");
-            migrate(&f, &mut s);
-            assert_eq!(fs::read_to_string(memory).unwrap(), "GGUF memory.gguf");
-            assert!(f.0.join("other.gguf").is_file() && !f.0.join("Custom").exists());
-            assert_eq!(s.narrator, Some(f.0.join("local.gguf")));
-            assert_eq!(s.custom, s.narrator);
-            assert_eq!(fs::read_to_string(s.narrator.unwrap()).unwrap(), format!("GGUF Custom/{name}"));
+    impl Setup {
+        fn installed(&self) -> Option<&str> {
+            self.local_source.as_deref().filter(|s| valid_source(s))
         }
-    }
 
-    #[test]
-    fn migration_keeps_unrelated_files_and_partial_downloads() {
-        let f = Folder::new("migration-part");
-        let keep = f.put("High/notes.txt");
-        f.put("Low/model.gguf.part");
-        let one = f.put("High/model-00001-of-00002.gguf");
-        f.put("High/model-00002-of-00002.gguf.part");
-        f.put("Custom/mine.gguf.part");
-        let mut s = Setup { narrator: Some(one), ..Setup::default() };
-        migrate(&f, &mut s);
-        assert!(keep.is_file() && !f.0.join("Low").exists());
-        assert!(f.0.join(format!("{LOW}.part")).is_file());
-        assert!(f.0.join("mine.gguf.part").is_file());
-        assert!(!f.0.join(format!("{HIGH}.part")).exists());
-        let one = s.narrator.unwrap();
-        assert!(one.is_file() && !is_whole(&one));
-        assert!(one.with_file_name(parts_of(one.file_name().unwrap().to_str().unwrap())[1].clone()).with_extension("gguf.part").is_file());
-    }
+        pub(super) fn model_path(&self, models: &Path, source: &str) -> PathBuf {
+            if self.installed().is_some_and(|s| s.eq_ignore_ascii_case(source)) { models.join(&local_names(source)[0]) } else { models.join(source) }
+        }
 
-    #[test]
-    fn migration_does_not_overwrite_existing_files_or_split_a_pair() {
-        let f = Folder::new("blocked");
-        let one = f.put("High/model-00001-of-00002.gguf");
-        f.put("High/model-00002-of-00002.gguf");
-        let other = f.put("Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00002-of-00002.gguf");
-        let local = f.put("local.gguf");
-        let before = fs::read(&other).unwrap();
-        f.put("Low/model.gguf");
-        let mut s = Setup::default();
-        migrate(&f, &mut s);
-        assert!(is_whole(&one));
-        assert_eq!(fs::read(other).unwrap(), before);
-        // The local.gguf nobody wrote down is the player's own: kept, and out of the way of a swap.
-        assert_eq!((s.narrator.as_ref(), s.custom.as_ref()), (Some(&local), Some(&local)));
-        s.activate(&f.0, LOW, |_, _| Ok(())).unwrap();
-        assert_eq!(s.custom, Some(f.0.join("linked-local.gguf")));
-        assert_eq!(fs::read(s.custom.unwrap()).unwrap(), b"GGUF local.gguf");
-        assert_eq!(fs::read(local).unwrap(), b"GGUF Low/model.gguf");
-    }
-
-    #[test]
-    fn an_installed_model_is_recognized_without_its_settings() {
-        assert_eq!(models::recognize("local.gguf", 6_249_794_528), LOW);
-        assert_eq!(models::recognize("local.gguf", 17_724_664_928), HIGH);
-        assert_eq!(models::recognize("local.gguf", 5), "linked-local.gguf");
-        let f = Folder::new("lost-settings");
-        let one = f.put("local-1-of-2.gguf");
-        f.put("local-2-of-2.gguf");
-        let mut s = Setup::default();
-        migrate(&f, &mut s);
-        assert_eq!((s.narrator.as_ref(), s.pick_of(&f.0, &one)), (Some(&one), "custom"));
-        f.put(HIGH);
-        s.activate(&f.0, HIGH, |_, _| Ok(())).unwrap();
-        let mine = s.custom.clone().unwrap();
-        assert!(mine != one && is_whole(&mine), "its files move out of the way together");
-        s.activate(&f.0, mine.file_name().unwrap().to_str().unwrap(), |_, _| Ok(())).unwrap();
-        assert!(is_whole(&one) && f.0.join(HIGH).is_file());
-    }
-
-    #[test]
-    fn the_sliders_stay_between_models_of_one_family() {
-        use crate::ai::gguf::Family;
-        let f = Folder::new("families");
-        // The smallest GGUF that says what it is: a header and its architecture.
-        let model = |name: &str, arch: &str| {
-            let mut b = b"GGUF".to_vec();
-            b.extend(3u32.to_le_bytes());
-            b.extend(0u64.to_le_bytes());
-            b.extend(1u64.to_le_bytes());
-            for (text, kind) in [("general.architecture", Some(8u32)), (arch, None)] {
-                b.extend((text.len() as u64).to_le_bytes());
-                b.extend(text.as_bytes());
-                b.extend(kind.map(u32::to_le_bytes).into_iter().flatten());
+        pub(super) fn pick_of(&self, models: &Path, p: &Path) -> &'static str {
+            if let Some(source) = self.installed()
+                && same(p, &self.model_path(models, source))
+            {
+                return preset(source);
             }
-            let p = f.0.join(name);
-            fs::write(&p, b).unwrap();
-            p
-        };
-        let (low, high, qwen) = (model("low.gguf", "gemma4"), model("high.gguf", "gemma4"), model("qwen.gguf", "qwen4exp"));
-        assert_eq!((family_of(&low), family_of(&qwen)), (Some(Family::Gemma), Some(Family::Qwen)));
-        assert_eq!(fresh_sampler(family_of(&low), &high), None, "Low to High keeps them");
-        assert_eq!(fresh_sampler(family_of(&low), &qwen), Some(Family::Qwen));
-        assert_eq!(fresh_sampler(family_of(&qwen), &high), Some(Family::Gemma));
-        assert_eq!(fresh_sampler(family_of(&f.0.join("gone.gguf")), &high), Some(Family::Gemma), "nothing known of the one before");
-    }
+            preset(&p.file_name().unwrap_or_default().to_string_lossy())
+        }
 
-    #[test]
-    fn a_swap_cut_off_before_its_save_is_put_right() {
-        // Low was installed. Its file has moved back, the new one hasn't moved in yet.
-        let f = Folder::new("cut-first");
-        let local = f.0.join("local.gguf");
-        f.put(LOW);
-        f.put(HIGH);
-        let was = Setup { narrator: Some(local.clone()), local_source: Some(LOW.into()), ..Setup::default() };
-        let mut s = was.clone();
-        migrate(&f, &mut s);
-        assert_eq!((s.narrator.as_ref(), s.pick_of(&f.0, &local)), (Some(&local), "low"));
-        assert!(!f.0.join(LOW).exists() && f.0.join(HIGH).is_file());
-        // Both have moved: what's installed isn't Low anymore, and Low is found under its own name.
-        let f = Folder::new("cut-second");
-        f.put(LOW);
-        let local = f.put("local.gguf");
-        let mut s = Setup { narrator: Some(local.clone()), ..was };
-        migrate(&f, &mut s);
-        assert_ne!(s.local_source.as_deref(), Some(LOW));
-        assert_eq!(s.narrator.as_ref(), Some(&local));
-        assert_eq!(s.model_path(&f.0, LOW), f.0.join(LOW));
-        s.activate(&f.0, LOW, |_, _| Ok(())).unwrap();
-        assert_eq!(fs::read_to_string(local).unwrap(), format!("GGUF {LOW}"));
-    }
+        pub(super) fn own_preset(&self, models: &Path, p: &Path) -> bool {
+            [LOW, HIGH].iter().any(|source| same(p, &self.model_path(models, source)))
+        }
 
-    #[test]
-    fn without_links_a_split_model_keeps_names_llama_cpp_can_read() {
-        let f = Folder::new("no-links");
-        let mut s = Setup { narrator: Some(f.put("High/model-00001-of-00002.gguf")), ..Setup::default() };
-        f.put("High/model-00002-of-00002.gguf");
-        models::migrate(&f.0, &mut s, |_| Ok(()), |_| false);
-        s.settle(&f.0);
-        let one = s.narrator.clone().unwrap();
-        assert!(is_whole(&one) && one.to_string_lossy().ends_with("-00001-of-00002.gguf"));
-        assert_eq!((s.local_source.as_ref(), s.custom.as_ref()), (None, Some(&one)));
-        assert!(SplitLinks::make(&one, &f.0, |_, _| Err(std::io::Error::other("unavailable"))).unwrap().first().is_none());
-        let cache = f.0.join("Cache");
-        assert!(can_link(&one, &cache) && !cache.join("wupi-link-check").exists());
-    }
-
-    #[test]
-    fn an_old_high_that_wasnt_in_use_is_kept_under_custom() {
-        let f = Folder::new("idle-high");
-        f.put("High/model-00001-of-00002.gguf");
-        f.put("High/model-00002-of-00002.gguf");
-        let mut s = Setup { narrator: Some(f.put("Low/model.gguf")), ..Setup::default() };
-        migrate(&f, &mut s);
-        assert_eq!(s.pick_of(&f.0, s.narrator.as_ref().unwrap()), "low");
-        let old = s.custom.clone().unwrap();
-        assert!(is_whole(&old) && old.to_string_lossy().contains("Qwen4"));
-        assert!(models::migrate(&f.0, &mut s, |_| Ok(()), |_| true).is_empty(), "once");
-        s.activate(&f.0, old.file_name().unwrap().to_str().unwrap(), |_, _| Ok(())).unwrap();
-        assert!(is_whole(s.narrator.as_ref().unwrap()) && f.0.join(LOW).is_file());
-        // One of the player's own, in use or used last, stays what Custom goes back to.
-        for in_use in [true, false] {
-            let f = Folder::new(if in_use { "own-in-use" } else { "own-last" });
-            f.put("High/model-00001-of-00002.gguf");
-            f.put("High/model-00002-of-00002.gguf");
-            let mine = f.put("Elsewhere/mine.gguf");
-            let mut s = if in_use {
-                Setup { narrator: Some(mine.clone()), ..Setup::default() }
-            } else {
-                Setup { narrator: Some(f.put("Low/model.gguf")), custom: Some(mine.clone()), ..Setup::default() }
-            };
-            migrate(&f, &mut s);
-            assert_eq!(s.custom, Some(mine));
+        /// Transfer the local name to a completed download. A failed rename or save
+        /// unwinds the entire swap, even if the two models have different part counts.
+        pub(super) fn activate<T>(&mut self, models: &Path, source: &str, save: impl FnOnce(&Setup, bool) -> Result<T, String>) -> Result<T, String> {
+            let current = self.model_path(models, source);
+            let already_installed = current != models.join(source) && is_whole(&current);
+            if !valid_source(source) || !(already_installed || is_whole(&models.join(source))) {
+                return Err("that model isn't complete on this PC".into());
+            }
+            let mut next = self.clone();
+            let mut moves = Vec::new();
+            let local = models.join(&local_names(source)[0]);
+            if !already_installed {
+                if let Some(old) = self.installed().filter(|old| !old.eq_ignore_ascii_case(source)) {
+                    for (short, original) in local_names(old).iter().zip(parts_of(old)) {
+                        let from = models.join(short);
+                        if next.custom.as_ref().is_some_and(|p| same(p, &from)) {
+                            next.custom = Some(models.join(&original));
+                        }
+                        if from.is_file() {
+                            moves.push((from, models.join(original)));
+                        }
+                    }
+                }
+                for (original, short) in parts_of(source).iter().zip(local_names(source)) {
+                    moves.push((models.join(original), models.join(short)));
+                }
+            }
+            let changed = !moves.is_empty() || self.narrator.as_ref() != Some(&local);
+            next.local_source = Some(source.into());
+            next.narrator = Some(local.clone());
+            if preset(source) == "custom" {
+                next.custom = Some(local);
+            }
+            let result = relocate(&moves, || save(&next, changed))?;
+            *self = next;
+            Ok(result)
         }
     }
 
-    #[test]
-    fn switching_presets_keeps_the_other_download_and_rolls_back_on_save_failure() {
-        let f = Folder::new("swap");
-        let active = f.0.join("local.gguf");
-        let mut s = Setup::default();
-        for (place, source) in [("high", HIGH), ("low", LOW)] {
-            let links = [format!("https://example.com/{source}")];
-            let dest = targets(&f.0, place, &links).unwrap()[0].1.clone();
-            assert_eq!(dest.parent(), Some(f.0.as_path()));
-            f.put(source);
-            s.activate(&f.0, source, |next, changed| {
-                assert!(changed && next.narrator.as_ref() == Some(&active));
+    fn relocate<T>(moves: &[(PathBuf, PathBuf)], finish: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        fn move_one(from: &Path, to: &Path) -> Result<(), String> {
+            if to.symlink_metadata().is_ok() {
+                return Err(format!("{} is already in use", to.display()));
+            }
+            fs::rename(from, to).map_err(|e| format!("couldn't move {} to {}: {e}", from.display(), to.display()))
+        }
+        let mut done = 0;
+        let result = moves
+            .iter()
+            .try_for_each(|(from, to)| {
+                move_one(from, to)?;
+                done += 1;
                 Ok(())
-            }).unwrap();
-            assert_eq!(s.pick_of(&f.0, &active), place);
-            assert_eq!(s.model_path(&f.0, source), active);
-        }
-        assert!(s.activate(&f.0, HIGH, |_, _| Err::<(), _>("failed".into())).is_err());
-        assert_eq!(fs::read_to_string(&active).unwrap(), format!("GGUF {LOW}"));
-        assert_eq!(s.local_source.as_deref(), Some(LOW));
-        s.activate(&f.0, HIGH, |_, _| Ok(())).unwrap();
-        assert_eq!(fs::read_to_string(&active).unwrap(), format!("GGUF {HIGH}"));
-        assert_eq!(fs::read_to_string(f.0.join(LOW)).unwrap(), format!("GGUF {LOW}"));
-        assert!(!f.0.join("High").exists() && !f.0.join("Low").exists());
-    }
-
-    #[test]
-    fn old_single_high_keeps_its_selection_and_external_custom_history() {
-        let f = Folder::new("old-both");
-        let mine = f.put("Elsewhere/mine.gguf");
-        let mut s = Setup { narrator: Some(f.put("High/model.gguf")), custom: Some(mine.clone()), ..Setup::default() };
-        f.put("Low/model.gguf");
-        migrate(&f, &mut s);
-        assert_eq!(s.narrator, Some(f.0.join("local.gguf")));
-        assert_eq!(s.local_source.as_deref(), Some(HIGH));
-        assert!(s.model_path(&f.0, LOW).is_file());
-        assert_eq!(s.custom, Some(mine));
-    }
-
-    #[test]
-    fn a_lone_linked_download_without_settings_is_recovered() {
-        let f = Folder::new("recover-linked");
-        f.put("Custom/story.gguf");
-        let mut s = Setup::default();
-        migrate(&f, &mut s);
-        assert_eq!(s.narrator, Some(f.0.join("local.gguf")));
-        assert_eq!(s.local_source.as_deref(), Some("story.gguf"));
-        assert!(!f.0.join("Custom").exists());
-    }
-
-    #[test]
-    fn the_engine_can_open_short_names_through_real_filesystem_links() {
-        let f = Folder::new("real-split-links");
-        let first = f.put("local-1-of-2.gguf");
-        let second = f.put("local-2-of-2.gguf");
-        let cache = f.0.join("Cache");
-        fs::create_dir(&cache).unwrap();
-        let links = SplitLinks::prepare(&first, &cache).unwrap();
-        assert!(is_whole(links.first().unwrap()));
-        fs::write(&second, b"GGUF second").unwrap();
-        assert_eq!(fs::read(&links.0[1]).unwrap(), b"GGUF second");
-        drop(links);
-        assert!(is_whole(&first) && fs::read_dir(&cache).unwrap().next().is_none());
-        // A crash leaves them behind: the next start clears them, whatever model it runs.
-        std::mem::forget(SplitLinks::prepare(&first, &cache).unwrap());
-        assert_eq!(fs::read_dir(&cache).unwrap().count(), 2);
-        assert!(SplitLinks::prepare(&f.put("local.gguf"), &cache).unwrap().first().is_none());
-        assert!(is_whole(&first) && fs::read_dir(cache).unwrap().next().is_none());
-    }
-
-    #[test]
-    fn short_shard_names_survive_settings_reload_and_server_restarts() {
-        let f = Folder::new("short-shards");
-        let first = f.put("Custom/Story-00001-of-00003.gguf");
-        f.put("Custom/Story-00002-of-00003.gguf");
-        f.put("Custom/Story-00003-of-00003.gguf");
-        let mut s = Setup { narrator: Some(first), ..Setup::default() };
-        migrate(&f, &mut s);
-        let s: Setup = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
-        let model = s.narrator.unwrap();
-        assert_eq!(model, f.0.join("local-1-of-3.gguf"));
-        assert_eq!(parts_of("local-3-of-3.gguf"), ["local-1-of-3.gguf", "local-2-of-3.gguf", "local-3-of-3.gguf"]);
-        assert!(is_whole(&model) && !f.0.join("Custom").exists());
-        let cache = f.0.join("cache");
-        fs::create_dir(&cache).unwrap();
-        // Use tiny fixtures to test link naming and lifetime even on filesystems
-        // which don't allow the test process to create links.
-        for _ in 0..2 {
-            let aliases = SplitLinks::make(&model, &cache, |from, to| fs::copy(from, to).map(|_| ())).unwrap();
-            assert_eq!(aliases.first(), Some(&cache.join("wupi-split-00001-of-00003.gguf")));
-            assert!(is_whole(aliases.first().unwrap()));
-            assert_eq!(fs::read(&aliases.0[2]).unwrap(), fs::read(f.0.join("local-3-of-3.gguf")).unwrap());
-            drop(aliases);
-            assert!(is_whole(&model) && fs::read_dir(&cache).unwrap().next().is_none());
-        }
-        let failed = SplitLinks::make(&model, &cache, |from, to| {
-            if named(from, "local-2-of-3.gguf") {
-                return Err(std::io::Error::other("unavailable"));
+            })
+            .and_then(|_| finish());
+        if result.is_err() {
+            for (from, to) in moves[..done].iter().rev() {
+                if let Err(e) = move_one(to, from) {
+                    crate::logs::line(&format!("[setup] couldn't undo a model move: {e}"));
+                }
             }
-            fs::copy(from, to).map(|_| ())
-        });
-        assert!(failed.is_err() && fs::read_dir(cache).unwrap().next().is_none());
+        }
+        result
     }
 
-    #[test]
-    fn a_model_in_several_files_is_fetched_and_checked_whole() {
-        let f = Folder::new("split");
-        let link = |s: &str| vec![s.to_string()];
-        let got = targets(&f.0, "custom", &link("https://huggingface.co/a/b/blob/main/Q4/Big%20One-00002-of-00003.gguf?download=true")).unwrap();
-        assert_eq!(got.len(), 3);
-        assert_eq!(got[0].0, "https://huggingface.co/a/b/resolve/main/Q4/Big%20One-00001-of-00003.gguf?download=true");
-        assert_eq!(got[2].1, f.0.join("Big One-00003-of-00003.gguf"));
-        let one = targets(&f.0, "custom", &link("https://example.com/m/mine.gguf")).unwrap();
-        assert_eq!(one, vec![("https://example.com/m/mine.gguf".to_string(), f.0.join("mine.gguf"))]);
-        assert!(targets(&f.0, "low", &link("https://example.com/long-name.gguf")).is_err());
-        assert_eq!(targets(&f.0, "memory", &link("https://example.com/long-name.gguf")).unwrap()[0].1, f.0.join("memory.gguf"));
-        assert!(targets(&f.0, "high", &link("https://example.com/x.gguf")).is_err());
-        assert!(targets(&f.0, "elsewhere", &link("https://example.com/x.gguf")).is_err());
-        assert_eq!(split_name("model-00000-of-00002.gguf"), None);
-        assert_eq!(split_name("é.gguf"), None);
-
-        let first = f.put("High/model-00001-of-00002.gguf");
-        assert!(!is_whole(&first), "the second file is missing");
-        f.put("High/model-00002-of-00002.gguf");
-        assert!(is_whole(&first));
-        assert!(is_whole(&f.put("mine.gguf")));
-        // An older version kept a linked model in Models itself.
-        assert_eq!(targets(&f.0, "custom", &link("https://example.com/m/mine.gguf")).unwrap()[0].1, f.0.join("mine.gguf"));
-    }
-
-    #[test]
-    fn discarding_deletes_only_partial_downloads() {
-        let root = std::env::temp_dir().join(format!("wupi-discard-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let models = root.join("Models");
-        let downloads = root.join("Engine").join("downloads");
-        fs::create_dir_all(&models).unwrap();
-        fs::create_dir_all(&downloads).unwrap();
-        fs::write(models.join("story.gguf"), b"GGUF").unwrap();
-        fs::write(models.join("big.gguf.part"), b"GG").unwrap();
-        fs::create_dir_all(models.join("High")).unwrap();
-        fs::write(models.join("High").join("model-00001-of-00002.gguf.part"), b"GG").unwrap();
-        fs::write(downloads.join("llama.zip.part"), b"PK").unwrap();
-        discard_partials(&models, &downloads).unwrap();
-        assert!(models.join("story.gguf").is_file(), "finished models stay");
-        assert!(!models.join("big.gguf.part").exists() && fs::read_dir(models.join("High")).unwrap().next().is_none());
-        assert!(!downloads.exists());
-        // Nothing left to delete is fine too.
-        discard_partials(&models, &downloads).unwrap();
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn graphics_cards_pick_their_engine() {
-        let nvidia = backend_for("NVIDIA GeForce RTX 4090");
-        assert!(nvidia == "cuda" || nvidia == detect_gpu(), "CUDA, when NVIDIA's driver is there");
-        assert_ne!(backend_for("AMD Radeon RX 7900 XTX"), "cuda");
-        assert_ne!(backend_for("Intel(R) Arc(TM) A770 Graphics"), "cuda");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn this_pc_can_be_read() {
-        assert!(machine::ram() > 0, "installed memory");
-        assert!(machine::free(&std::env::temp_dir()) > 0, "free disk space");
-        // Graphics cards and the processor name depend on the PC; reading them mustn't fail.
-        eprintln!("graphics {:?}, processor {:?}, memory {}", machine::gpus(), machine::cpu(), machine::ram());
+    /// Move each legacy group as a unit, including any resumable partial files.
+    /// Only exact model paths below Models are touched, never an external file picked by hand.
+    /// `can_link` says whether a model in several files can run under the short names (SplitLinks).
+    pub(super) fn migrate(
+        models: &Path,
+        setup: &mut Setup,
+        save: impl Fn(&Setup) -> Result<(), String>,
+        can_link: impl Fn(&Path) -> bool,
+    ) -> Vec<String> {
+        let mut notes = Vec::new();
+        let custom = models.join("Custom");
+        let mut groups = vec![
+            (models.join(OLD_MEMORY), MEMORY.to_string()),
+            (models.join("Low").join("model.gguf"), LOW.to_string()),
+            (models.join("High").join("model.gguf"), HIGH.to_string()),
+            (models.join("High").join("model-00001-of-00002.gguf"), QWEN.to_string()),
+        ];
+        let directory = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_dir() && !m.is_symlink());
+        let entries = directory(&custom).then(|| fs::read_dir(&custom).ok()).flatten();
+        for entry in entries.into_iter().flatten().flatten() {
+            let file = entry.file_name();
+            let Some(name) = file.to_str() else { continue };
+            let name = name.strip_suffix(".part").unwrap_or(name);
+            if !name.to_ascii_lowercase().ends_with(".gguf") {
+                continue;
+            }
+            let first = parts_of(name).remove(0);
+            let source = custom.join(&first);
+            if !groups.iter().any(|(p, _)| *p == source) {
+                groups.push((source, archive_name(&first)));
+            }
+        }
+        let mut linked = Vec::new();
+        for (old, target) in groups {
+            if let Some(parent) = old.parent()
+                && parent != models
+                && !directory(parent)
+            {
+                continue;
+            }
+            let mut moves = Vec::new();
+            let mut next = setup.clone();
+            let Some(name) = old.file_name() else { continue };
+            let old_names = parts_of(&name.to_string_lossy());
+            for (src, dest) in old_names.iter().zip(parts_of(&target)) {
+                let from = old.with_file_name(src);
+                let to = models.join(dest);
+                if from.is_file() {
+                    moves.push((from.clone(), to.clone()));
+                }
+                if from.with_extension("gguf.part").is_file() {
+                    moves.push((from.with_extension("gguf.part"), to.with_extension("gguf.part")));
+                }
+                for p in [&mut next.narrator, &mut next.custom, &mut next.embed].into_iter().flatten() {
+                    if same(p, &from) && (from.is_file() || to.is_file()) {
+                        *p = to.clone();
+                    }
+                }
+            }
+            let changed = next.narrator != setup.narrator || next.custom != setup.custom || next.embed != setup.embed;
+            if moves.is_empty() && !changed {
+                continue;
+            }
+            match relocate(&moves, || if changed { save(&next) } else { Ok(()) }) {
+                Ok(()) => {
+                    *setup = next;
+                    if old.parent() == Some(custom.as_path()) && is_whole(&models.join(&target)) {
+                        linked.push(models.join(&target));
+                    }
+                    notes.push(format!("[setup] moved {} into Models", old.display()));
+                }
+                Err(e) => notes.push(format!("[setup] kept {}: {e}", old.display())),
+            }
+        }
+        // Closed between a swap's moves and its save: the configured model is back under
+        // its own name, and the local name is gone or already another model's.
+        if let Some(source) = setup.installed() {
+            let (local, kept) = (setup.model_path(models, source), models.join(source));
+            if is_whole(&kept) && size(&kept) != size(&local) {
+                setup.local_source = None;
+                let gone = !is_whole(&local);
+                if let Some(p) = setup.narrator.as_mut()
+                    && gone
+                    && same(p, &local)
+                {
+                    *p = kept.clone();
+                }
+                if let Some(p) = setup.custom.as_mut()
+                    && same(p, &local)
+                {
+                    *p = kept;
+                }
+            }
+        }
+        let unnamed = setup.installed().is_none();
+        // An installed model with nothing written down about it (the settings were lost, or Models came from
+        // another PC). Left unknown, it would block its own name for every other model.
+        if unnamed && let Some(p) = installed_file(models) {
+            let mut next = setup.clone();
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            let source = Some(recognize(&name, size(&p))).filter(|s| !models.join(s).exists()).unwrap_or_else(|| archive_name(&name));
+            if !next.narrator.as_ref().is_some_and(|n| is_whole(n)) {
+                next.narrator = Some(p.clone());
+            }
+            if preset(&source) == "custom" && !next.custom.as_ref().is_some_and(|c| is_whole(c)) {
+                next.custom = Some(p.clone());
+            }
+            notes.push(format!("[setup] {} is taken for {source}", p.display()));
+            next.local_source = Some(source);
+            match save(&next) {
+                Ok(()) => *setup = next,
+                Err(e) => notes.push(format!("[setup] couldn't save that: {e}")),
+            }
+        }
+        // Also cover downloads from before WUPI used subfolders. Leave arbitrary files
+        // in Models alone unless they were explicitly selected in the engine settings.
+        if unnamed {
+            let selected = setup
+                .narrator
+                .clone()
+                .or_else(|| [HIGH, LOW, QWEN].into_iter().map(|n| models.join(n)).find(|p| is_whole(p)))
+                .or_else(|| setup.custom.clone())
+                .or_else(|| (linked.len() == 1).then(|| linked.remove(0)));
+            if let Some(p) = selected
+                && p.parent().is_some_and(|dir| same(dir, models))
+                && is_whole(&p)
+                && let Some(name) = p.file_name().and_then(|n| n.to_str())
+                && valid_source(name)
+                && (split_name(name).is_none() || can_link(&p))
+            {
+                match setup.activate(models, name, |next, _| save(next)) {
+                    Ok(()) => notes.push(format!("[setup] {} now uses the local model name", p.display())),
+                    Err(e) => notes.push(format!("[setup] kept {}: {e}", p.display())),
+                }
+            }
+        }
+        // The High from before, downloaded but not in use: Custom offers it, unless the player has one of
+        // their own there.
+        let old = models.join(QWEN);
+        let mut next = setup.clone();
+        next.settle(models);
+        if next.custom.is_none() && is_whole(&old) {
+            next.custom = Some(old);
+            match save(&next) {
+                Ok(()) => {
+                    *setup = next;
+                    notes.push("[setup] the High from before is kept under Custom".into());
+                }
+                Err(e) => notes.push(format!("[setup] couldn't save that: {e}")),
+            }
+        }
+        for folder in ["Low", "High", "Custom"] {
+            // Never remove unrelated files, or an old download that couldn't be moved.
+            let dir = models.join(folder);
+            if directory(&dir) {
+                let _ = fs::remove_dir(dir);
+            }
+        }
+        notes
     }
 }

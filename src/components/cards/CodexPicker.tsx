@@ -1,8 +1,8 @@
 import { X } from "lucide-react";
 import { useRef, useState } from "react";
 import { MenuItem, PopMenu } from "@/components/common/Menu";
-import { CODEX_META } from "@/lib/cards";
-import { useLibrary } from "@/lib/library";
+import { CODEX_META } from "@/lib/cards/cards";
+import { useLibrary } from "@/lib/cards/library";
 import { cn } from "@/lib/utils";
 
 interface CodexPickerProps {

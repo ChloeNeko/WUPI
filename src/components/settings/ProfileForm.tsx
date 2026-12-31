@@ -1,12 +1,12 @@
 import { useState, type ReactNode } from "react";
 import { Assist } from "@/components/common/Assist";
 import { Chips } from "@/components/common/Chips";
-import { assistPerson } from "@/lib/designer";
+import { assistPerson } from "@/lib/cards/designer";
 import { Input, Textarea, Toggle } from "@/components/common/Field";
 import { Segmented } from "@/components/common/Segmented";
 import { Divider } from "@/components/settings/parts";
 import { Row, SystemsForm } from "@/components/settings/SystemsForm";
-import { DISTANCES, PRONOUNS, RESPONSE_LENGTHS, usePrefs } from "@/lib/prefs";
+import { DISTANCES, PRONOUNS, usePrefs } from "@/lib/app/prefs";
 
 /** One question: label on top (with the Designer's wand at its end, if any), answer below, divider between. */
 function Question({ label, htmlFor, action, children }: { label: string; htmlFor?: string; action?: ReactNode; children: ReactNode }) {
@@ -101,28 +101,6 @@ export function GeneralForm({ color }: { color: string }) {
   const { prefs, setPrefs } = usePrefs();
   return (
     <>
-      <Question label="Perspective">
-        <Segmented
-          className="self-start"
-          value={prefs.perspective}
-          onChange={(perspective) => setPrefs({ perspective })}
-          options={[
-            { id: "first", label: "First Person", color },
-            { id: "second", label: "Second Person", color },
-            { id: "third", label: "Third Person", color },
-          ]}
-        />
-      </Question>
-
-      <Question label="Response Length">
-        <Segmented
-          className="self-start"
-          value={prefs.length}
-          onChange={(length) => setPrefs({ length })}
-          options={RESPONSE_LENGTHS.map((l) => ({ ...l, color }))}
-        />
-      </Question>
-
       <Question label="Measurement">
         <Segmented
           className="self-start"
@@ -138,7 +116,7 @@ export function GeneralForm({ color }: { color: string }) {
         <Toggle label="Story Notifications" checked={prefs.changeNotices} onChange={(changeNotices) => setPrefs({ changeNotices })} />
       </Row>
 
-      {/* Two soft notes when a reply is ready while another window is in use (lib/chime). */}
+      {/* Two soft notes when a reply is ready while another window is in use (lib/story/chime). */}
       <Row label="Reply Sound">
         <Toggle label="Reply Sound" checked={prefs.replySound} onChange={(replySound) => setPrefs({ replySound })} />
       </Row>

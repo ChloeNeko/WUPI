@@ -5,16 +5,16 @@
  * its misspelled words underlined with a magenta squiggle; right click one for fixes, likeliest
  * first. The textarea itself is untouched, so typing, undo and IME all work as before.
  *
- * PredictBar: five word chips above the box, like a phone keyboard (lib/predict).
+ * PredictBar: five word chips above the box, like a phone keyboard (lib/typing/predict).
  *
  * Both write through insertText, so Ctrl+Z takes a fix back.
  */
 import { BookPlus } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { learn, predict } from "@/lib/predict";
-import { usePrefs } from "@/lib/prefs";
-import { misspelt, useSpeller, type Misspelt } from "@/lib/spell";
+import { learn, predict } from "@/lib/typing/predict";
+import { usePrefs } from "@/lib/app/prefs";
+import { misspelt, useSpeller, type Misspelt } from "@/lib/typing/spell";
 import { cn } from "@/lib/utils";
 
 type Area = RefObject<HTMLTextAreaElement | null>;

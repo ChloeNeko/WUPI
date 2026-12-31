@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { usePrefs, type Distance } from "@/lib/prefs";
+import { usePrefs, type Distance } from "@/lib/app/prefs";
 
 export type Route = [number | null, number | null, boolean, string, number];
 type Node = { id: number; name: string; x: number; y: number; depth: number };

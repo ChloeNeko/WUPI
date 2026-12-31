@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { KIND_BY_ID, type Card } from "@/lib/cards";
+import { KIND_BY_ID, type Card } from "@/lib/cards/cards";
 import { useDismiss } from "@/lib/hooks";
-import { unsaved, type Unsaved } from "@/lib/unsaved";
+import { unsaved, type Unsaved } from "@/lib/app/unsaved";
 
 /** How long its name shows the first time, so it's clear what the little picture is. */
 const HELLO_MS = 2600;
@@ -10,7 +10,7 @@ let greeted = false;
 /**
  * The way back into the story just left for another page: its card's picture in the bottom left
  * corner, across from the cat, on every page. Its name slides out on hover, and by itself the first time WUPI shows it. The story
- * opens as it was, words not sent yet included (lib/storyPlace). From an editor with changes not
+ * opens as it was, words not sent yet included (lib/story/storyPlace). From an editor with changes not
  * saved yet, it asks about them first.
  */
 export function StoryReturn({ card, onReturn }: { card: Card; onReturn: () => void }) {

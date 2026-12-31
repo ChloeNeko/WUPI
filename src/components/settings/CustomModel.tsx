@@ -2,7 +2,7 @@ import { Download, FolderOpen, LoaderCircle } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/common/Button";
 import { Input } from "@/components/common/Field";
-import { modelLink, pickModel } from "@/lib/setup";
+import { modelLink, pickModel } from "@/lib/app/setup";
 import { cn } from "@/lib/utils";
 
 /**

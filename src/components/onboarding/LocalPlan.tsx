@@ -26,7 +26,7 @@ import {
   type Pick,
   type SetupStatus,
   type SystemInfo,
-} from "@/lib/setup";
+} from "@/lib/app/setup";
 import { cn } from "@/lib/utils";
 
 /** One thing WUPI needs: what it is in plain words, its size, and how its download is going.
@@ -92,7 +92,7 @@ function Choice({ on, disabled, onClick, title, sub, badge }: { on: boolean; dis
  * What WUPI needs to run on this PC, said simply: the engines and the memory, which come by
  * themselves for the graphics card WUPI found, and the local model, the one choice: Low, which only
  * keeps track, High, which also tells the story, or Custom, one of the player's own. The one this PC
- * runs best is marked. Shared by the setup and the 0.2.1 popup, which start the download (lib/setup
+ * runs best is marked. Shared by the setup and the 0.2.1 popup, which start the download (lib/app/setup
  * startPlan); one from a pasted link starts here. `onChanged` runs when a model file on this PC was
  * chosen.
  */

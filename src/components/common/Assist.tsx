@@ -1,7 +1,7 @@
 import { Undo2, WandSparkles } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { useDismiss } from "@/lib/hooks";
-import { log } from "@/lib/log";
+import { log } from "@/lib/app/log";
 import { cn } from "@/lib/utils";
 
 interface AssistProps {
@@ -20,7 +20,7 @@ interface AssistProps {
 
 /**
  * The Designer's wand beside a field: optional instructions, then the AI writes it
- * (lib/designer.ts). What it replaced can be taken back with Undo for a little while.
+ * (lib/cards/designer.ts). What it replaced can be taken back with Undo for a little while.
  */
 export function Assist({ label, color = "var(--primary)", run, ask, align = "right", disabled, className }: AssistProps) {
   const [open, setOpen] = useState(false);

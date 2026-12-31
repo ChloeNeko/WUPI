@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Toggle } from "@/components/common/Field";
-import { usePrefs, type Systems } from "@/lib/prefs";
-import { setupStatus } from "@/lib/setup";
+import { usePrefs, type Systems } from "@/lib/app/prefs";
+import { setupStatus } from "@/lib/app/setup";
 import { cn } from "@/lib/utils";
 
 type Key = keyof Systems;
@@ -10,7 +10,7 @@ type Group = "recap" | "skill" | "player" | "npc" | "world";
 /**
  * The engine's systems, a few switches at a time. Each switch turns a whole group on or off, and
  * a group sits dimmed while one it builds on is off. What each group holds, and why it needs the
- * others, mirrors Systems::settle in src-tauri/src/ai/systems.rs:
+ * others, mirrors Systems::settle in src-tauri/src/npc.rs:
  * - Story Recap: the Previously card after time away. Needs nothing.
  * - Skill Check: how actions turn out (the referee's dice) and fight plans.
  * - Player Tracking: reading what changed after each reply, and the player's threads.
@@ -24,7 +24,7 @@ const GROUPS: { id: Group; label: string; keys: Key[]; needs?: Group[] }[] = [
   { id: "skill", label: "Skill Check", keys: ["referee", "tactics"], needs: ["world"] },
   { id: "player", label: "Player Tracking", keys: ["tracker", "archivist"], needs: ["world"] },
   { id: "npc", label: "NPC Tracking", keys: ["performer", "rumors", "offscreen"], needs: ["world"] },
-  { id: "world", label: "World Tracking", keys: ["engineNarrator", "world", "time", "scenario", "events", "developer", "economy"] },
+  { id: "world", label: "World Tracking", keys: ["world", "time", "scenario", "events", "developer", "economy"] },
 ];
 
 export function Row({ label, dim, children }: { label: string; dim?: boolean; children: ReactNode }) {

@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 import { useEffect, useRef } from "react";
-import { usePrefs } from "@/lib/prefs";
-import { ALERT_PREVIEW, dismissAlert, lookForUpdate, openUpdate, useUpdate } from "@/lib/update";
+import { usePrefs } from "@/lib/app/prefs";
+import { ALERT_PREVIEW, dismissAlert, lookForUpdate, openUpdate, useUpdate } from "@/lib/app/update";
 
 /** How often a new version is looked for while WUPI is open. */
 const EVERY = 30 * 60 * 1000;

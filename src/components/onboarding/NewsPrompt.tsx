@@ -17,7 +17,7 @@ import {
   type Pick,
   type SetupStatus,
   type SystemInfo,
-} from "@/lib/setup";
+} from "@/lib/app/setup";
 
 type Step = "local" | "storyteller";
 

@@ -3,12 +3,12 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { playedAs, StoryMeta, useGlances } from "@/components/cards/StoryMeta";
 import { Button } from "@/components/common/Button";
-import { KIND_BY_ID, type Card } from "@/lib/cards";
-import { broughtInto, useChats, type Chat } from "@/lib/chats";
-import { reason } from "@/lib/disk";
-import { useLibrary } from "@/lib/library";
-import { bringStory } from "@/lib/narrator";
-import { usePrefs } from "@/lib/prefs";
+import { KIND_BY_ID, type Card } from "@/lib/cards/cards";
+import { broughtInto, useChats, type Chat } from "@/lib/story/chats";
+import { reason } from "@/lib/app/disk";
+import { useLibrary } from "@/lib/cards/library";
+import { bringStory } from "@/lib/story/narrator";
+import { usePrefs } from "@/lib/app/prefs";
 import { cn } from "@/lib/utils";
 
 interface BringStoriesProps {

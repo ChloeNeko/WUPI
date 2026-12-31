@@ -1,5 +1,5 @@
 import { flushSync } from "react-dom";
-import { beforeFlush } from "@/lib/disk";
+import { beforeFlush } from "@/lib/app/disk";
 import {
   ChevronLeft,
   ChevronRight,
@@ -52,15 +52,15 @@ import { ToolsMenu } from "@/components/chat/ToolsMenu";
 import { MenuItem, PopMenu } from "@/components/common/Menu";
 import { PredictBar, SpellLayer } from "@/components/common/Spell";
 import { RETRY_TURN } from "@/components/shell/ApiNotice";
-import { asFitted, blankCard, castOf, KIND_BY_ID, membersOf, PLAYER_META, playerLabel, storyLore, type Card, type PlayerCard } from "@/lib/cards";
-import { NARRATION_CUE, partsOf, sameName, sceneCard, tintOf } from "@/lib/speakers";
-import { branchCut, branchedAt, MAX_KEPT_NUDGES, messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/chats";
-import { fillNames, smartQuotes, snapToWords, toParagraphs, withoutUnwritten, type Mark } from "@/lib/chatText";
-import { namesIn, type NameHit } from "@/lib/names";
-import { chime } from "@/lib/chime";
-import { assistCard, draftOf, fitCharacter, fromDraft, quickStart } from "@/lib/designer";
-import { useLibrary } from "@/lib/library";
-import { log } from "@/lib/log";
+import { asFitted, blankCard, castOf, KIND_BY_ID, membersOf, PLAYER_META, playerLabel, storyLore, type Card, type PlayerCard } from "@/lib/cards/cards";
+import { NARRATION_CUE, partsOf, sameName, sceneCard, tintOf } from "@/lib/story/speakers";
+import { branchCut, branchedAt, MAX_KEPT_NUDGES, messageText, useChats, versionKey, withText, type Chat, type ChatMessage } from "@/lib/story/chats";
+import { fillNames, smartQuotes, snapToWords, toParagraphs, withoutUnwritten, type Mark } from "@/lib/story/chatText";
+import { namesIn, type NameHit } from "@/lib/story/names";
+import { chime } from "@/lib/story/chime";
+import { assistCard, draftOf, fitCharacter, fromDraft, quickStart } from "@/lib/cards/designer";
+import { useLibrary } from "@/lib/cards/library";
+import { log } from "@/lib/app/log";
 import {
   branchStory,
   devKill,
@@ -82,10 +82,10 @@ import {
   type Fate,
   type NarratorContext,
   withRetries,
-} from "@/lib/narrator";
-import { TEXT_SCALE, usePrefs } from "@/lib/prefs";
-import { phaseOf, setSkyPhase, setSkyTint } from "@/lib/sky";
-import { keepPlace, placeOf } from "@/lib/storyPlace";
+} from "@/lib/story/narrator";
+import { TEXT_SCALE, usePrefs } from "@/lib/app/prefs";
+import { phaseOf, setSkyPhase, setSkyTint } from "@/lib/app/sky";
+import { keepPlace, placeOf } from "@/lib/story/storyPlace";
 import { cn, composing, showMessage } from "@/lib/utils";
 
 export interface ChatPlayer {
@@ -227,7 +227,7 @@ function StreamedParagraphs({ store, marks, onGrow }: { store: TextStore; marks:
   return <Paragraphs text={text} speech="chat-speech" marks={marks} />;
 }
 
-/* A Group's, a World's and a Scenario's replies come person by person (lib/speakers.ts): each
+/* A Group's, a World's and a Scenario's replies come person by person (lib/story/speakers.ts): each
    part under its speaker's own portrait and name, as if each of them answered in turn. The
    scene (before the first name, or after [Scene]) goes under the card, badged with its kind so
    the card's own narration is told apart. Someone with a name but no card (a guard captain the
@@ -644,7 +644,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
   }, []);
 
   const chatId = chat.id;
-  const { pronouns, perspective, length, distance, systems } = prefs;
+  const { pronouns, distance, narration, tracking, systems } = prefs;
   const legacy = chat.legacy;
   const ctxFor = useCallback(
     (history: ChatMessage[], rerollOf?: string): NarratorContext => ({
@@ -656,7 +656,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
       members: memberCards.map((c) => ({ name: c.name, description: c.description })),
       player: { name: player.name, description: player.description },
       codex: lore,
-      profile: { pronouns, perspective, length, distance },
+      profile: { pronouns, distance, narration, tracking },
       systems,
       history: history
         // Quick Play's premise made the card: the story itself opens on the introduction.
@@ -667,7 +667,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
       // Read as the story stands when it's sent, without remaking every job that holds ctxFor.
       kept: latest.current.kept ?? [],
     }),
-    [chatId, legacy, card, setting, memberCards, lore, player.name, player.description, pronouns, perspective, length, distance, systems],
+    [chatId, legacy, card, setting, memberCards, lore, player.name, player.description, pronouns, distance, narration, tracking, systems],
   );
 
   /* Whenever the story changes without the narrator writing, the backend brings the world in line
@@ -1136,7 +1136,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     setPending(target);
     setThinking(true);
     try {
-      const d = await quickStart(premise, { name: player.name, description: player.description }, { pronouns, perspective, length, distance });
+      const d = await quickStart(premise, { name: player.name, description: player.description }, { pronouns, distance });
       const intro = smartQuotes(fillNames(d.introductions[0] ?? "", d.name, player.name).trim());
       if (!intro) throw new Error("no introduction came back");
       log("info", `[player] Quick Play wrote a ${d.kind} called "${d.name}"`);
@@ -1170,7 +1170,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
       const text = await assistCard("introduction", draftOf(card), {
         player: { name: player.name, description: player.description },
         premise: premiseText,
-        profile: { pronouns, perspective, length, distance },
+        profile: { pronouns, distance },
       });
       const intro = smartQuotes(fillNames(text, card.name.trim(), player.name).trim());
       if (!intro) throw new Error("no introduction came back");

@@ -1,6 +1,6 @@
 import { Check } from "lucide-react";
 import type { CSSProperties } from "react";
-import { KIND_BY_ID, type Card } from "@/lib/cards";
+import { KIND_BY_ID, type Card } from "@/lib/cards/cards";
 import { cn } from "@/lib/utils";
 
 interface CardChipsProps {

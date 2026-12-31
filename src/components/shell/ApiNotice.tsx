@@ -1,7 +1,7 @@
 import { Cpu, CloudOff, Settings } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/common/Button";
-import { STORYTELLER_CHANGED, pickProfile, watchApiNotices, type ApiNotice as Notice } from "@/lib/api";
+import { STORYTELLER_CHANGED, pickProfile, watchApiNotices, type ApiNotice as Notice } from "@/lib/app/api";
 
 /** The same problem, once answered, stays quiet this long: every turn while it lasts would ask. */
 const QUIET_MS = 10 * 60 * 1000;
@@ -10,7 +10,7 @@ const QUIET_MS = 10 * 60 * 1000;
 export const RETRY_TURN = "wupi:retry-turn";
 
 /**
- * The online storyteller couldn't be reached after its tries (src-tauri/src/ai/api.rs `notify`):
+ * The online storyteller couldn't be reached after its tries (src-tauri/src/ai.rs `notify`):
  * the connection check failed, or a turn didn't get an answer. Says why in plain words, and asks
  * what to do: carry on with the local model (no profile in use; a turn that failed is written by
  * it at once), or go fix the connection in Settings > Online.

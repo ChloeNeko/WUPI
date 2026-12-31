@@ -2,9 +2,9 @@ import { ArrowLeft, ArrowRight, Check, Compass, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Button } from "@/components/common/Button";
 import type { CardsIntent } from "@/pages/CardsPage";
-import { NAV, type PageId } from "@/lib/nav";
-import { usePrefs } from "@/lib/prefs";
-import { tourDone, usePlan } from "@/lib/setup";
+import { NAV, type PageId } from "@/lib/app/nav";
+import { usePrefs } from "@/lib/app/prefs";
+import { tourDone, usePlan } from "@/lib/app/setup";
 
 /** What of the app is built so far. The tour adds to it step by step; outside the tour it's all. */
 export interface Reveal {

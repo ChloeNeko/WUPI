@@ -8,12 +8,12 @@ import { Assist } from "@/components/common/Assist";
 import { Field, Input, LongNote, Textarea } from "@/components/common/Field";
 import { Meters } from "@/components/common/Meters";
 import { Segmented } from "@/components/common/Segmented";
-import { castOf, hasCast, isSetting, KIND_BY_ID, settingsOf, type Card } from "@/lib/cards";
-import { storiesToBring, useChats, type Chat } from "@/lib/chats";
-import { assistCard, draftOf } from "@/lib/designer";
-import { useEditing, useLibrary } from "@/lib/library";
-import { soundMeters } from "@/lib/meters";
-import { usePrefs } from "@/lib/prefs";
+import { castOf, hasCast, isSetting, KIND_BY_ID, settingsOf, type Card } from "@/lib/cards/cards";
+import { storiesToBring, useChats, type Chat } from "@/lib/story/chats";
+import { assistCard, draftOf } from "@/lib/cards/designer";
+import { useEditing, useLibrary } from "@/lib/cards/library";
+import { soundMeters } from "@/lib/story/meters";
+import { usePrefs } from "@/lib/app/prefs";
 
 interface CardEditorProps {
   initial: Card;
@@ -58,7 +58,7 @@ export function CardEditor({ initial, isNew, onClose, onLinked }: CardEditorProp
   /* The Designer's wands: each writes one field from the card as it stands, and can be undone. */
   const { prefs } = usePrefs();
   const members = castOf(card, cards).map((c) => ({ name: c.name, description: c.description }));
-  const profile = { pronouns: prefs.pronouns, perspective: prefs.perspective, length: prefs.length, distance: prefs.distance };
+  const profile = { pronouns: prefs.pronouns, distance: prefs.distance };
   const writeField = (field: "description" | "name" | "goal") => async (instructions: string) => {
     const before = card[field] ?? "";
     const text = await assistCard(field, draftOf(card), { members, instructions, profile });
