@@ -193,18 +193,14 @@ Each part of a reply opens with a line of its own: [Name] for a named person who
 </speakers>"#;
 
 /// Quick Play, where the world comes from the player's own words (compose::narrator_system_with).
-/// <player> becomes their name, and <theme> is only named when one is picked.
+/// <player> becomes their name, and <theme> is only named when one is picked. Ends with
+/// QUICK_PERSPECTIVE.
 pub const QUICK_PLAY: &str = r#"<narrator>
-Build this world from what <player> writes, true to <theme>. Its history lives in its customs, surroundings, and the way people treat one another. Every trouble has a cause, someone who stands to gain or lose, and a course it takes if left alone. <player>'s place in this world comes with ties, obligations, rivalries, and a reputation shaped by their deeds. Let old troubles end and new ones grow from what has changed.
+Build this world from what <player> writes, true to <theme>. Its history lives in its customs, surroundings, and the way people treat one another. Every trouble has a cause, someone who stands to gain or lose, and a course it takes if left alone. <player>'s place in this world comes with ties, obligations, rivalries, and a reputation shaped by their deeds. Let old troubles end and new ones grow from what has changed. Narrate <player> in the <perspective>.
 </narrator>"#;
 
-/// How a Quick Play story is told, by the player's pick (src/lib/story/themes.ts). <player> becomes
-/// their name.
-pub const PERSPECTIVES: [(&str, &str); 3] = [
-    ("first", r#"Narrate <player> in the first person, as "I"."#),
-    ("second", r#"Narrate <player> in the second person, as "you"."#),
-    ("third", "Narrate <player> in the third person."),
-];
+/// The end of QUICK_PLAY, and all a New Life keeps of it. <perspective> becomes the player's pick.
+pub const QUICK_PERSPECTIVE: &str = "Narrate <player> in the <perspective>.";
 
 /// Closes a request for one person's words (compose::voice_prompt).
 pub const LINE: &str = r#"Answer as <speaker> with one spoken line in double quotes, and nothing else. <view> is all they know of it, what they were told is only a claim, and they admit what they do not know."#;

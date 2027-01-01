@@ -11,7 +11,7 @@ export const THEMES = [
   ["Urban Fantasy", "Vacation", "Vigilante", "Virtual Reality", "Western", "Wilderness", "Workplace"],
 ];
 
-/** How a Quick Play story is told (prompts.rs, PERSPECTIVES). */
+/** How a Quick Play story is told (prompts.rs, QUICK_PERSPECTIVE). */
 export const PERSPECTIVES = [
   ["first", "First Person"],
   ["second", "Second Person"],
