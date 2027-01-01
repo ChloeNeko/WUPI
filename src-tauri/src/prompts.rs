@@ -193,12 +193,10 @@ Each part of a reply opens with a line of its own: [Name] for a named person who
 </speakers>"#;
 
 /// Quick Play, where the world comes from the player's own words (compose::narrator_system_with).
-/// <player> becomes their name, and the themes are only named when some are picked.
-pub const QUICK_PLAY: &str = r#"<narrative_simulator>
-Build this world from what <player> writes, true to <themes>, and fill in the rest: a past, an order, and troubles older than <player>. Each trouble has a cause, people who profit from it, and a course it takes when nobody steps in. It shows in the surroundings and in how people behave.
-<player> lives with the obligations, rivals, and reputation that come with their place in it. Powers and systems have limits and costs, except where <player> sets them otherwise.
-The story opens inside a moment already underway. When <player> writes "I", narrate them as "you", in the same tense.
-</narrative_simulator>"#;
+/// <player> becomes their name, and <theme> is only named when one is picked.
+pub const QUICK_PLAY: &str = r#"<narrator>
+Build this world from what <player> writes, true to <theme>. Its history lives in its customs, surroundings, and the way people treat one another. Every trouble has a cause, someone who stands to gain or lose, and a course it takes if left alone. <player>'s place in this world comes with ties, obligations, rivalries, and a reputation shaped by their deeds. Let old troubles end and new ones grow from what has changed.
+</narrator>"#;
 
 /// Closes a request for one person's words (compose::voice_prompt).
 pub const LINE: &str = r#"Answer as <speaker> with one spoken line in double quotes, and nothing else. <view> is all they know of it, what they were told is only a claim, and they admit what they do not know."#;

@@ -333,7 +333,7 @@ fn card_block(s: &StoryIn, card_max: usize, max_desc: usize, for_narration: bool
 /// it grew from.
 fn quick_block(s: &StoryIn, most: usize) -> String {
     let themes = s.card.themes.iter().map(|t| untag(&clean(t))).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ");
-    let themes = if themes.is_empty() { themes } else { format!("<themes>{themes}</themes>\n") };
+    let themes = if themes.is_empty() { themes } else { format!("<theme>{themes}</theme>\n") };
     let body = themes + &origin(s, most);
     if body.is_empty() { body } else { format!("<world>\n{body}</world>\n") }
 }
@@ -456,7 +456,7 @@ pub fn narrator_system_with(s: &StoryIn, threads: &str, later: bool) -> String {
         let name = clean(&s.player.name);
         let mut rules = prompts::QUICK_PLAY.replace("<player>", if name.is_empty() { "the player" } else { &name });
         if s.card.themes.is_empty() {
-            rules = rules.replace(", true to <themes>,", "");
+            rules = rules.replace(", true to <theme>", "");
         }
         system(&rules, &data)
     } else {
