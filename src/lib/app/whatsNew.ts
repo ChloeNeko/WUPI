@@ -17,6 +17,28 @@ export interface News {
 
 export const WHATS_NEW: News[] = [
   {
+    version: "0.6.2",
+    hello: "Fix the tiny bits, keep the rest, and say hi to a smarter me!",
+    items: [
+      {
+        title: "Highlight and Try Again",
+        text: "Did a line sound a little off? Highlight it in the newest reply and press the pink button, and only that part gets written again!",
+      },
+      {
+        title: "Give It a Nudge",
+        text: "Want something else to happen instead? Type a tiny nudge next to the button. Your world keeps up with whatever changed, and the version before is still there if you liked it more.",
+      },
+      {
+        title: "I Know My Way Around",
+        text: "I learned all about the newest WUPI! Ask me to start a Quick Play, flip a setting, or change how somebody feels about you, and I'll get it right a lot more often.",
+      },
+      {
+        title: "A Lighter Little Cat",
+        text: "I only look up what you're asking about now, so my head stays nice and clear for you.",
+      },
+    ],
+  },
+  {
     version: "0.6.1",
     hello: "Quick Play got a super cute makeover!",
     items: [

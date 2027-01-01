@@ -981,6 +981,9 @@ pub(crate) mod wupi {
     //! of the tools, with its fields, and every ref it names is one that exists right now. A tool or
     //! a ref that isn't there can't be written at all.
     //!
+    //! Most of what the prompt could hold waits in guides (prompts::GUIDES), which work like a Codex:
+    //! a message brings the ones its words call for, and WUPI looks up the rest when it needs them.
+    //!
     //! Tools that touch the library, settings or the screen run in the frontend, where those live.
     //! Tools that reach into a story's world run here (`ai_wupi_tool`), as author's edits made with
     //! the turn journal off (world.rs). Every change hands back how to undo it.
@@ -993,8 +996,8 @@ pub(crate) mod wupi {
     use tauri::State;
 
     use crate::narration::{AiState, engine, llama, lock, profiles, queue, sanitize};
-    use crate::npc::compose;
-    use crate::prompts;
+    use crate::npc::{compose, words};
+    use crate::prompts::{self, Guide};
     use crate::world::assist::{self, AFFECTION, FEAR, GREED, HONESTY, TRUST};
     use crate::world::{memory, threads};
 
@@ -1003,6 +1006,8 @@ pub(crate) mod wupi {
     const MAX_CHARS: usize = 44_000;
     /// Room for one answer: a whole card written into a call fits.
     const ANSWER_TOKENS: u32 = 2400;
+    /// A message no longer than this (bytes) is a greeting or a thank you when no guide knows a word of it.
+    const HELLO: usize = 12;
     /// Tools per answer.
     const MAX_CALLS: usize = 6;
     /// Thinking at the start of a request. Measured on the lab's two requests (2026-11-18): 124 to
@@ -1119,36 +1124,87 @@ pub(crate) mod wupi {
     /// One message. `current` is true for the request being worked on (after the newest user
     /// message): only its model turns keep their thoughts, as Gemma 4's template does. Earlier ones
     /// keep the empty thought block they'd have had without thinking.
-    fn render(m: &MsgIn, current: bool) -> String {
+    fn render(m: &MsgIn, current: bool, guides: &[&Guide]) -> String {
+        let guides: String = guides.iter().map(|g| format!("<guide topic=\"{}\">\n{}\n</guide>\n", g.topic, g.text)).collect();
         match m.role.as_str() {
             "model" => match m.thought.as_deref().map(str::trim).filter(|t| current && !t.is_empty()) {
                 Some(t) => format!("{THINK_OPEN}{}\n<channel|>{}<turn|>\n", compose::clean(t), compose::clean(&m.text)),
                 None => compose::model_turn(&m.text),
             },
-            "results" => compose::turn("user", &format!("<results>\n{}\n</results>", compose::clean(&m.text))),
+            "results" => compose::turn("user", &format!("{guides}<results>\n{}\n</results>", compose::clean(&m.text))),
             _ => {
                 let now = m.now.as_ref().map(now_tag).unwrap_or_default();
-                compose::turn("user", &format!("{now}\n{}", compose::clean(&m.text)))
+                compose::turn("user", &format!("{now}\n{guides}{}", compose::clean(&m.text)))
             }
         }
     }
 
-    /// Keep as much of the conversation as fits, starting with a user message.
-    pub(in crate::narration) fn wupi_prompt(input: &WupiIn) -> String {
+    /// Where the conversation starts: as much of it as fits, from a user message on.
+    fn start(input: &WupiIn) -> usize {
         let last_user = input.messages.iter().rposition(|m| m.role == "user").unwrap_or(0);
-        let parts: Vec<String> = input.messages.iter().enumerate().map(|(i, m)| render(m, i > last_user)).collect();
         let mut start = 0;
-        let mut total: usize = parts.iter().map(String::len).sum();
+        let mut total: usize = input.messages.iter().map(|m| m.text.len()).sum();
         while total > MAX_CHARS && start < last_user {
-            total -= parts[start].len();
+            total -= input.messages[start].text.len();
             start += 1;
         }
         while start < last_user && input.messages[start].role != "user" {
             start += 1;
         }
+        start
+    }
+
+    /// The guides each message brings: those one of its words calls for, or the ones WUPI just asked
+    /// for. A request none of them knows a word of (another language, "Make Mira taller") brings all
+    /// that are left, since a small model starts guessing before it looks anything up. Each comes once. Read from the messages alone, so every step writes them in the same
+    /// places and the cached prompt carries on.
+    fn guides(messages: &[MsgIn]) -> Vec<Vec<&'static Guide>> {
+        let mut given: Vec<&str> = Vec::new();
+        let mut out = Vec::new();
+        for (i, m) in messages.iter().enumerate() {
+            let asked = match (m.role.as_str(), i.checked_sub(1).map(|i| &messages[i])) {
+                ("results", Some(answer)) => looked_up(&answer.text),
+                _ => Vec::new(),
+            };
+            let calls = |g: &Guide| if m.role == "user" { words::any(&m.text, g.words) } else { asked.iter().any(|t| t == g.topic) };
+            let lost = m.role == "user" && m.text.trim().len() > HELLO && !prompts::GUIDES.iter().any(calls);
+            let new: Vec<&Guide> = prompts::GUIDES.iter().filter(|g| !given.contains(&g.topic) && (lost || calls(g))).collect();
+            given.extend(new.iter().map(|g| g.topic));
+            out.push(new);
+        }
+        out
+    }
+
+    /// The topics an answer of WUPI's looked up.
+    fn looked_up(answer: &str) -> Vec<String> {
+        let v: Value = serde_json::from_str(answer).unwrap_or_default();
+        let calls = v["calls"].as_array().into_iter().flatten().filter(|c| c["tool"] == "look_up");
+        calls.flat_map(|c| c["args"]["topics"].as_array().into_iter().flatten()).filter_map(|t| t.as_str().map(String::from)).collect()
+    }
+
+    pub(in crate::narration) fn wupi_prompt(input: &WupiIn) -> String {
+        let messages = &input.messages[start(input)..];
+        let last_user = messages.iter().rposition(|m| m.role == "user").unwrap_or(0);
+        let parts: String = messages.iter().zip(guides(messages)).enumerate().map(|(i, (m, g))| render(m, i > last_user, &g)).collect();
         // Gemma 4 thinks when its system turn opens with this marker (ai.rs takes it out for Qwen).
         let system = format!("<|think|>\n{}", prompts::ASSISTANT);
-        format!("{}{}{}", compose::BOS, compose::turn("system", &system), parts[start..].concat())
+        format!("{}{}{parts}", compose::BOS, compose::turn("system", &system))
+    }
+
+    /// Whether this text describes the tool: "name {".
+    fn describes(text: &str, tool: &str) -> bool {
+        text.match_indices(&format!("{tool} {{")).any(|(i, _)| !text[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+    }
+
+    /// The tools WUPI has been told of so far: the ones always there and those in its guides.
+    fn told(input: &WupiIn) -> Vec<Value> {
+        let here: Vec<&Guide> = guides(&input.messages[start(input)..]).into_iter().flatten().collect();
+        let mut t = tools(&input.refs);
+        t.retain(|t| {
+            let name = t["properties"]["tool"]["const"].as_str().unwrap_or("");
+            describes(prompts::ASSISTANT, name) || here.iter().any(|g| describes(g.text, name))
+        });
+        t
     }
 
     /// Whether this step thinks first: at the start of a request, and after a call failed.
@@ -1222,7 +1278,7 @@ pub(crate) mod wupi {
         })
     }
 
-    /// Every tool that can be called right now. A tool that needs a ref of a kind that doesn't exist
+    /// Every tool there is for these refs. A tool that needs a ref of a kind that doesn't exist
     /// (no cards yet, no stories yet) is left out, so it can't be called.
     pub(in crate::narration) fn tools(r: &RefsIn) -> Vec<Value> {
         let o = |v: Value| Some(v);
@@ -1231,6 +1287,7 @@ pub(crate) mod wupi {
         let story = refs(&r.stories);
         let kind = choice(&["character", "scenario", "world"]);
         let cast = choice(&["solo", "group"]);
+        let topics: Vec<&str> = prompts::GUIDES.iter().map(|g| g.topic).collect();
 
         let entry_new = json!({
             "type": "object",
@@ -1306,6 +1363,7 @@ pub(crate) mod wupi {
                     ("section", o(choice(&["profile", "general", "appearance", "local", "online", "prompts", "storage", "about"])), false),
                 ],
             ),
+            tool("look_up", vec![("topics", o(json!({ "type": "array", "minItems": 1, "items": choice(&topics) })), true)]),
             tool("list_stories", vec![]),
             tool("write_turn", vec![("text", o(text()), true)]),
         ];
@@ -1449,22 +1507,29 @@ pub(crate) mod wupi {
     }
 
     /// One answer: a plan, then calls or a reply. On the loop's last step, only a reply.
-    pub(in crate::narration) fn schema(r: &RefsIn, last_step: bool) -> Value {
+    pub(in crate::narration) fn schema(input: &WupiIn) -> Value {
         let plan = json!({ "type": "string", "minLength": 1, "maxLength": 240 });
         let reply = json!({
             "type": "object",
             "properties": { "plan": plan, "reply": { "type": "string", "minLength": 1 } },
             "required": ["plan", "reply"]
         });
-        if last_step {
+        if input.last_step {
             return reply;
         }
         let calls = json!({
             "type": "object",
-            "properties": { "plan": plan, "calls": { "type": "array", "minItems": 1, "maxItems": MAX_CALLS, "items": { "anyOf": tools(r) } } },
+            "properties": { "plan": plan, "calls": { "type": "array", "minItems": 1, "maxItems": MAX_CALLS, "items": { "anyOf": told(input) } } },
             "required": ["plan", "calls"]
         });
         json!({ "anyOf": [calls, reply] })
+    }
+
+    /// The prompt with every guide in it.
+    #[cfg(test)]
+    fn everything() -> String {
+        let all = prompts::GUIDES.iter().map(|g| g.text).collect::<Vec<_>>().join("\n");
+        format!("{}\n{all}", prompts::ASSISTANT.split_once("<tools>").unwrap().1)
     }
 
     #[test]
@@ -1477,9 +1542,9 @@ pub(crate) mod wupi {
             codex: vec!["codex1".into()],
             entries: vec!["entry1".into()],
         };
-        let guide = prompts::ASSISTANT.split_once("<tools>").unwrap().1;
+        let guide = everything();
         let signature = regex::Regex::new(r"([a-z_]+) \{([^{}]*)\}").unwrap();
-        let mut signatures: std::collections::HashMap<_, _> = signature.captures_iter(guide)
+        let mut signatures: std::collections::HashMap<_, _> = signature.captures_iter(&guide)
             .map(|m| (m.get(1).unwrap().as_str(), m.get(2).unwrap().as_str()))
             .collect();
         for tool in tools(&refs) {
@@ -1520,7 +1585,7 @@ pub(crate) mod wupi {
         let mut picks = Vec::new();
         values(&all, &mut picks);
         assert!(picks.contains(&"lavender") && picks.contains(&"deeply attached"));
-        let told = prompts::ASSISTANT.to_lowercase();
+        let told = everything().to_lowercase();
         for p in picks {
             assert!(regex::Regex::new(&format!(r"\b{}\b", regex::escape(p))).unwrap().is_match(&told), "{p} isn't in the prompt");
         }
@@ -1539,6 +1604,40 @@ pub(crate) mod wupi {
         assert!(!p.contains("aaaa") && p.contains("bbbb"));
         assert!(p.ends_with("and now?<turn|>\n"));
         assert!(!crate::narration::ai::format::to_qwen(&p).contains("think|"));
+    }
+
+    #[test]
+    fn a_guide_comes_once_with_its_tools_when_a_word_or_look_up_calls_for_it() {
+        let msg = |role: &str, text: &str| MsgIn { role: role.into(), text: text.into(), ..Default::default() };
+        let refs = || RefsIn { stories: vec!["story1".into()], ..Default::default() };
+        let can = |messages: Vec<MsgIn>| {
+            let input = WupiIn { messages, refs: refs(), last_step: false };
+            let names: Vec<String> = told(&input).iter().map(|t| t["properties"]["tool"]["const"].as_str().unwrap().into()).collect();
+            (names, wupi_prompt(&input))
+        };
+        let (tools, hello) = can(vec![msg("user", "Hi there!")]);
+        assert!(!hello.contains("<guide topic") && tools.contains(&"look_up".to_string()) && !tools.contains(&"give_item".to_string()));
+
+        let (tools, all) = can(vec![msg("user", "Make Mira taller")]);
+        assert!(all.matches("<guide topic").count() == prompts::GUIDES.len() && tools.contains(&"change_person".to_string()));
+
+        let first = || msg("user", "Give me 50 gold");
+        let (tools, one) = can(vec![first()]);
+        assert!(tools.contains(&"change_money".to_string()) && !tools.contains(&"change_person".to_string()));
+        let look = msg("model", r#"{"plan":"Look.","calls":[{"tool":"look_up","args":{"topics":["people","belongings"]}}]}"#);
+        let (tools, two) = can(vec![first(), look, msg("results", "[]"), msg("user", "and more gold")]);
+        assert!(two.starts_with(&one), "the cached prompt carries on");
+        assert!(tools.contains(&"change_person".to_string()));
+        assert_eq!(two.matches("<guide topic=\"belongings\">").count(), 1);
+        assert!(two.contains("<guide topic=\"people\">"));
+    }
+
+    /// Every topic look_up takes is in the prompt's list, and nothing else is.
+    #[test]
+    fn every_guide_is_named_in_the_prompt() {
+        let list = prompts::ASSISTANT.split_once("The topics:\n").unwrap().1.split_once("\n</tools>").unwrap().0;
+        let named: Vec<&str> = list.lines().map(|l| l.split_once(':').unwrap().0).collect();
+        assert_eq!(named, prompts::GUIDES.iter().map(|g| g.topic).collect::<Vec<_>>());
     }
 
     /* Commands */
@@ -1574,7 +1673,7 @@ pub(crate) mod wupi {
                 Some(t) => format!("{base}{THINK_OPEN}{t}\n<channel|>"),
                 None => format!("{base}{}", compose::MODEL_OPEN),
             };
-            let body = profiles::data_prose(engine::SLOT_WUPI, &prompt, ANSWER_TOKENS, 0.7, schema(&input.refs, input.last_step), &bans);
+            let body = profiles::data_prose(engine::SLOT_WUPI, &prompt, ANSWER_TOKENS, 0.7, schema(&input), &bans);
             let (v, raw) = tokio::select! {
                 r = ai.ask_text::<Value>(queue::TURN, "wupi", || body.clone()) => r?,
                 _ = &mut cancel => return Err("stopped".to_string()),

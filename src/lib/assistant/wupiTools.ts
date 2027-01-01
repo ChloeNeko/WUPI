@@ -245,6 +245,11 @@ export class ToolRunner {
 
   private async dispatch(tool: string, a: Record<string, unknown>, env: ToolEnv, undo: UndoStep[], say: (label: string, read?: boolean) => void): Promise<unknown> {
     switch (tool) {
+      // The guides themselves come with the results (tools.rs).
+      case "look_up":
+        say("Looked Something Up", true);
+        return "The guides are here.";
+
       /* Cards */
       case "list_cards": {
         say("Looked Through Cards", true);
