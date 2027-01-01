@@ -23,7 +23,6 @@ import {
   Trash2,
   TriangleAlert,
   Undo2,
-  WandSparkles,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -590,8 +589,8 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
 
   // Each story keeps its own drawer: closed in a new story, as it was left in an old one.
   const drawerOpen = !!chat.choicesOpen;
-  // A highlight being rewritten counts too: a reroll, edit or send meanwhile would land in the
-  // same version and one of the two would be lost.
+  // A highlight being regenerated counts too: a reroll, edit or send meanwhile would change the
+  // message it's written for, and one of the two would be lost.
   const busy = thinking || stream !== null || starting || !!sel?.busy;
   const messages = chat.messages;
   const last = messages[messages.length - 1];
@@ -714,7 +713,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
   );
 
   /* Retry buttons always act on the story as it is now, not as it was when something failed. */
-  const actions = useRef({ resync: () => {}, send: () => {}, reroll: () => {}, rewrite: () => {}, newLife: () => {}, opening: () => {} });
+  const actions = useRef({ resync: () => {}, send: () => {}, reroll: () => {}, regenerate: () => {}, newLife: () => {}, opening: () => {} });
 
   /* Opening the story warms its cache; closing it stops its jobs and saves the cache. */
   useEffect(() => {
@@ -849,7 +848,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     followRef.current = requestAnimationFrame(tick);
   };
 
-  /* Place the rewrite popup over the first line of the highlight. */
+  /* Place the nudge box over the first line of the highlight. */
   useLayoutEffect(() => {
     if (!sel || sel.placed || !wrapRef.current) return;
     const span = wrapRef.current.querySelector(".chat-sel");
@@ -1555,14 +1554,15 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     setTrashAsk(i);
   };
 
-  /* Highlight to rewrite, on the narrator's newest message. */
-  const onSelect = (e: ReactMouseEvent<HTMLDivElement>, m: ChatMessage) => {
+  /* Highlight to regenerate, on the newest message: the world still stands right after it, so what
+     changes in it can be tracked again. The button may be let go anywhere, past the text too. */
+  const onSelectStart = (e: ReactMouseEvent<HTMLDivElement>, m: ChatMessage) => {
     const box = e.currentTarget;
+    window.addEventListener("mouseup", () => onSelect(box, m), { once: true });
+  };
+  const onSelect = (box: HTMLDivElement, m: ChatMessage) => {
     const s = window.getSelection();
-    if (!s || s.rangeCount === 0 || s.isCollapsed) {
-      if (sel && !sel.busy) setSel(null);
-      return;
-    }
+    if (!s || s.rangeCount === 0 || s.isCollapsed) return setSel(null);
     const r = s.getRangeAt(0);
     let a: number | null = null;
     let b = 0;
@@ -1587,7 +1587,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     if (t.closest(".chat-rw") || t.closest(".chat-selectable")) return;
     setSel(null);
   };
-  const rewrite = async () => {
+  const regenerate = async () => {
     if (!sel || sel.busy) return;
     const s = sel;
     const idx = messages.findIndex((x) => x.id === s.id);
@@ -1595,7 +1595,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     setSel({ ...s, busy: true });
     const full = messageText(messages[idx]);
     const selected = full.slice(s.start, s.end);
-    act(`highlighted ${quote(selected)} in ${s.id} to rewrite${s.note.trim() ? `, asking ${quote(s.note)}` : ""}`);
+    act(`highlighted ${quote(selected)} in ${s.id} to regenerate${s.note.trim() ? `, asking ${quote(s.note)}` : ""}`);
     let rep = selected;
     try {
       rep = smartQuotes(
@@ -1606,19 +1606,21 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     } catch {
       // Keep the highlight so the retry button can run it again.
       setSel({ ...s, busy: false });
-      setFailure({ title: "Couldn't Rewrite That", retry: () => actions.current.rewrite() });
+      setFailure({ title: "Couldn't Regenerate That", retry: () => actions.current.regenerate() });
       return;
     }
-    // The message moved on while the Author worked (another version, an edit): the rewrite was
-    // of words that aren't there anymore, so it's dropped rather than pasted over them.
-    const now = latest.current.messages.find((x) => x.id === s.id);
-    if (!now || messageText(now) !== full) return setSel(null);
-    log("info", `[player] the rewrite came back: ${quote(rep, 400)}`);
+    // The story closed, or the message moved on while the Author worked: the new words were
+    // written for ones that aren't there anymore, so they're dropped rather than pasted over them.
+    if (!open.current) return;
+    const now = latest.current.messages.at(-1);
+    if (now?.id !== s.id || messageText(now) !== full || rep === selected) return setSel(null);
+    log("info", `[player] the new passage came back: ${quote(rep, 400)}`);
     const out = full.slice(0, s.start) + rep + full.slice(s.end);
-    const next = latest.current.messages.map((x) => (x.id === s.id ? withText(x, out) : x));
+    // A version of its own, like a reroll's: the backend takes back what the old one did in the
+    // world and tracks this one, and going back to the old one brings its world back too.
+    const next = [...latest.current.messages.slice(0, -1), { ...now, versions: [...now.versions, out], current: now.versions.length }];
     setChat((c) => ({ ...c, messages: next }));
-    // A rewritten passage is a new version of the message: the backend rereads and tracks it.
-    if (rep !== selected) resync(next);
+    resync(next);
     setSel(null);
     const mark = { id: s.id, start: s.start, end: s.start + rep.length };
     setFresh(mark);
@@ -1670,7 +1672,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
       if (l?.role === "player") void runNarrator(latest.current.messages, { id: crypto.randomUUID(), fresh: true }, { flags: l.afterword ? { afterword: true } : {}, onFail: () => actions.current.send() });
     },
     reroll,
-    rewrite: () => void rewrite(),
+    regenerate: () => void regenerate(),
     newLife: () => {},
     opening: startOpening,
   };
@@ -1754,7 +1756,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     const replyCast = replyCard === card ? speaking : sceneCast;
     const isEditing = editing?.id === m.id;
     const newest = i === lastNarrator;
-    const selectable = newest && !busy && !editing;
+    const selectable = i === messages.length - 1 && !busy && !editing;
     const waiting = thinking && pending?.id === m.id && !pending.fresh;
     const streaming = stream === m.id;
     const marks: Mark[] = [];
@@ -1789,7 +1791,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
             editBox()
           ) : (
             <div className="chat-textwrap" ref={newest ? wrapRef : undefined}>
-              <div className={cn("chat-text", selectable && "chat-selectable")} onMouseUp={selectable ? (e) => onSelect(e, m) : undefined}>
+              <div className={cn("chat-text", selectable && "chat-selectable")} onMouseDown={selectable ? (e) => onSelectStart(e, m) : undefined}>
                 {streaming ? (
                   replyCast ? (
                     <StreamedGroupParagraphs store={streamed} cast={replyCast} icon={replyIcon} marks={marks} onGrow={keepInView} />
@@ -1808,23 +1810,23 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
                     className="chat-rw-input"
                     type="text"
                     autoFocus
-                    placeholder="Add Instructions (Optional)"
-                    aria-label="Rewrite Instructions"
+                    placeholder="Add a Nudge (Optional)"
+                    aria-label="Nudge"
                     value={sel.note}
                     disabled={sel.busy}
                     onChange={(e) => setSel({ ...sel, note: e.target.value })}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        void rewrite();
+                        void regenerate();
                       } else if (e.key === "Escape") {
                         e.preventDefault();
                         setSel(null);
                       }
                     }}
                   />
-                  <button type="button" className="chat-rw-go" aria-label="Rewrite" disabled={sel.busy} onClick={() => void rewrite()}>
-                    <WandSparkles strokeWidth={2.1} />
+                  <button type="button" className="chat-rw-go" aria-label="Regenerate" disabled={sel.busy} onClick={() => void regenerate()}>
+                    <RefreshCw strokeWidth={2.2} />
                   </button>
                 </div>
               )}

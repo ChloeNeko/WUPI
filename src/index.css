@@ -1473,7 +1473,7 @@ html.reduce-motion *::after {
 }
 .chat-edit.is-player { flex: 0 1 78%; }
 
-/* Highlight to rewrite */
+/* Highlight to regenerate */
 .chat-sel {
   background: color-mix(in oklch, var(--primary) 22%, transparent);
   border-radius: 5px;

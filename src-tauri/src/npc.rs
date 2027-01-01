@@ -11146,7 +11146,7 @@ pub(crate) mod story {
         text
     }
 
-    fn note_text<'a>(m: &MessageIn, state: &'a StoryState) -> std::borrow::Cow<'a, str> {
+    pub fn note_text<'a>(m: &MessageIn, state: &'a StoryState) -> std::borrow::Cow<'a, str> {
         facts(note_for(m, state).map(|n| n.text.as_str()).unwrap_or(""))
     }
 

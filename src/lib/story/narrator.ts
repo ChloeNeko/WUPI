@@ -411,6 +411,8 @@ export async function withRetries<T>(job: () => Promise<T>, signal?: AbortSignal
     } catch (e) {
       last = e;
       if (attempt >= 2 && String(e).includes("No complete rewrite")) break;
+      // The online storyteller already tried its ten times.
+      if (String(e).includes("didn't answer after")) break;
       if (attempt < 3) await new Promise((r) => setTimeout(r, 400 * attempt));
     }
   }
@@ -442,7 +444,7 @@ export async function readNudge(ctx: NarratorContext, text: string): Promise<{ k
   return invoke<{ keep: boolean }>("ai_nudge_read", { story: story(ctx), text: fillNames(text, ctx.card.name.trim(), ctx.player.name) });
 }
 
-/** Rewrites only the highlighted part of a message, following the optional instructions. */
+/** Writes only the highlighted part of a message again, following the optional nudge. */
 export async function rewritePassage(ctx: NarratorContext, passage: Passage, instructions: string): Promise<string> {
   if (!isTauri()) return passage.selected;
   return invoke<string>("ai_author", { story: story(ctx), passage, instructions });

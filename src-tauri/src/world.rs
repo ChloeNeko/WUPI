@@ -990,6 +990,41 @@ pub(crate) mod undo {
             Ok(true)
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A highlighted passage written again is a new version of the newest reply.
+        #[test]
+        fn a_regenerated_reply_swaps_what_it_did_in_the_world() {
+            crate::world::memory::register_vec();
+            let mut w = World::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+            let did = |w: &mut World, turn: &str, variant: &str, item: &str| {
+                w.set_turn(turn, variant).unwrap();
+                w.db.execute("INSERT INTO items (name) VALUES (?1)", [item]).unwrap();
+                w.set_meta(&format!("tracked:{turn}"), variant).unwrap();
+                w.set_turn("", "").unwrap();
+            };
+            let world = |w: &World| -> (Vec<String>, Option<String>) {
+                let mut q = w.db.prepare("SELECT name FROM items ORDER BY name").unwrap();
+                let items = q.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+                (items, w.meta("tracked:reply").unwrap())
+            };
+            let shown = |v: &str| [("move", ""), ("reply", v)].map(|(id, variant)| Live { id: id.into(), variant: variant.into() });
+            did(&mut w, "move", "", "lantern");
+            did(&mut w, "reply", "old", "key");
+
+            w.sync_as(&shown("new"), None, None).unwrap();
+            assert_eq!(world(&w), (vec!["lantern".to_string()], None));
+            did(&mut w, "reply", "new", "coin");
+
+            w.sync_as(&shown("old"), None, None).unwrap();
+            assert_eq!(world(&w), (vec!["key".to_string(), "lantern".into()], Some("old".into())));
+            w.sync_as(&shown("new"), None, None).unwrap();
+            assert_eq!(world(&w), (vec!["coin".to_string(), "lantern".into()], Some("new".into())));
+        }
+    }
 }
 
 pub(crate) mod journal {

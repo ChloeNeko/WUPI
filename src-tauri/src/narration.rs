@@ -2183,7 +2183,7 @@ pub struct PassageIn {
     after: String,
 }
 
-/// Author: rewrites just the highlighted part of the newest narrator message.
+/// Author: writes just the highlighted part of the newest narrator message again.
 #[tauri::command]
 pub async fn ai_author(ai: State<'_, AiState>, story: StoryIn, passage: PassageIn, instructions: String) -> Result<String, String> {
     let ai = ai.get()?;
@@ -2191,16 +2191,22 @@ pub async fn ai_author(ai: State<'_, AiState>, story: StoryIn, passage: PassageI
     ai.wait_narrator_idle().await;
     let _turn = ai.gpu.hold(queue::TURN);
     let bans = ai.bans().await.clone();
-    let prompt = compose::author_prompt(&story, &passage.before, &passage.selected, &passage.after, &instructions);
+    // What the engine settled for this turn (an outcome, who is where): the new words keep to it,
+    // or the page would say one thing and the tracked world another.
+    let facts = story.history.last().filter(|m| m.role == "player" && !m.afterword).map_or_else(String::new, |m| {
+        story::note_text(m, lock(&ai.stories).get(&story.chat_id)).into_owned()
+    });
+    let prompt = compose::author_prompt(&story, &facts, &passage.before, &passage.selected, &passage.after, &instructions);
     // About a token per three characters: room for the same length and some more, not for a
     // sentence to grow into a paragraph.
     // Asked for shorter, it gets less room than the original took: "shorter" once came back
-    // longer, the whole message growing from 1212 to 1426 characters (playtest 3).
+    // longer, the whole message growing from 1212 to 1426 characters (playtest 3). A nudge can ask
+    // for something else to happen, and one short line has no room for that.
     let shorter = crate::npc::words::any(
         &instructions,
         &["shorter", "short", "brief", "briefer", "trim", "cut", "condense", "tighten", "concise", "fewer words", "less wordy", "shorten"],
     );
-    let budget = if shorter { (passage.selected.len() / 4).clamp(8, 1400) as u32 } else { (passage.selected.len() / 3 + 40).clamp(32, 1400) as u32 };
+    let budget = if shorter { (passage.selected.len() / 4).clamp(8, 1400) as u32 } else { (passage.selected.len() / 3 + if instructions.trim().is_empty() { 40 } else { 200 }).min(1400) as u32 };
     // What the player wrote is already on the page above. Only a passage of whole sentences can be
     // read for it: a highlight from the middle of one is left as it's written.
     let whole = |s: &str| s.trim_end_matches([' ', '”', '"', '’', ')', '*']).ends_with(['.', '?', '!', '…']);
@@ -2208,11 +2214,15 @@ pub async fn ai_author(ai: State<'_, AiState>, story: StoryIn, passage: PassageI
     let player = story.history.last().filter(|m| {
         m.role == "player" && !m.afterword && whole(passage.selected.trim()) && (opens.is_empty() || opens.ends_with('\n') || whole(opens))
     });
-    let mut body = profiles::prose(SLOT_MISC, &prompt, budget, 0.8, &bans);
+    // Whoever tells the story writes it, so it sounds like the words around it. The local model does
+    // it beside the narrator's slot, whose cache stays as it is.
+    let mut body = profiles::prose(SLOT_NARRATOR, &prompt, budget, 0.8, &bans);
+    body["isolated"] = json!(true);
     body["stop"] = json!(["<turn|>", "<|turn>", "</rewrite>", "<rewrite>"]);
     let (text, cut) = llama::complete_full(&ai.http, &ai.engine.narrator, body).await?;
     // Nothing left to use counts as no rewrite, and the page asks again.
     output::replacement(&passage.selected, &text, cut)
+        .and_then(|text| output::between(&passage.before, &passage.selected, &passage.after, &text))
         .and_then(|text| match player {
             Some(m) => echo::rewritten(&m.text, compose::player_tells(&story), &story.player.name, &instructions, &passage.selected, text),
             None => Some(text),
@@ -4781,6 +4791,38 @@ pub(crate) mod output {
             return None;
         }
         Some(out.to_string())
+    }
+
+    /// Only what goes in the gap: a small model may copy the words around it as well, and they'd stand
+    /// in the message twice. None when nothing else was written.
+    pub(in crate::narration) fn between(before: &str, original: &str, after: &str, text: &str) -> Option<String> {
+        /// Shorter than this, the same words can come back on their own.
+        const COPIED: usize = 12;
+        // The page holds curly quotes and the model writes straight ones.
+        let chars = |s: &str| -> Vec<char> { s.trim().chars().map(|c| if matches!(c, '“' | '”') { '"' } else { c }).collect() };
+        let (before, original, after, mut out) = (chars(before), chars(original), chars(after), chars(text));
+        // Its first few words are enough: what comes after them may be changed a little.
+        let next = &after[..after.len().min(20)];
+        let has = |all: &[char], part: &[char]| (0..all.len()).find(|i| (*i == 0 || all[i - 1].is_whitespace()) && all[*i..].starts_with(part));
+        if next.len() >= COPIED && has(&original, next).is_none() && let Some(at) = has(&out, next) {
+            out.truncate(at);
+        }
+        if let Some(n) = (COPIED..=before.len().min(out.len())).rev().find(|n| out.starts_with(&before[before.len() - n..]) && !original.starts_with(&out[..*n])) {
+            out.drain(..n);
+        }
+        let out: String = out.into_iter().collect();
+        Some(out.trim().to_string()).filter(|t| !t.is_empty())
+    }
+
+    #[test]
+    fn a_regenerated_passage_never_repeats_what_stands_around_it() {
+        let (before, after) = ("Rain falls. “You came back,” Bella says.", "“Keep it safe.” Outside, the bell rings.");
+        let fit = |text: &str| between(before, "She hands you a key.", after, text);
+        let new = Some("She shakes her head.".to_string());
+        assert_eq!(fit("She shakes her head."), new);
+        assert_eq!(fit("\"You came back,\" Bella says. She shakes her head.\n\n\"Keep it safe.\" Outside, the bell rings."), new);
+        assert_eq!(fit("She shakes her head. \"Keep it safe.\" Outside, a bell tolls."), new);
+        assert_eq!(fit("\"Keep it safe.\" Outside, the bell rings."), None);
     }
 
     /// Ignore punctuation and a changed opening word. Never reject a short

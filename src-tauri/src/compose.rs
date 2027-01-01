@@ -619,20 +619,22 @@ pub fn director_prompt(s: &StoryIn, state_json: &str) -> String {
 
 /* Author */
 
-pub fn author_prompt(s: &StoryIn, before: &str, selected: &str, after: &str, user_note: &str) -> String {
+/// `facts` is the engine's note the storyteller answered (story::note_text).
+pub fn author_prompt(s: &StoryIn, facts: &str, before: &str, selected: &str, after: &str, user_note: &str) -> String {
     let sys = system(prompts::REWRITE, &(style_block(s) + &world_block(s, 1200)));
     let story = transcript(s, &s.history, 4);
     let note = clean(user_note);
-    let note = if note.is_empty() { String::new() } else { format!("\n<instructions>{note}</instructions>") };
+    let note = if note.is_empty() { prompts::REWRITE_AFRESH } else { note.as_str() };
+    let facts = if facts.trim().is_empty() { String::new() } else { format!("\n<system>\n{}\n</system>", facts.trim()) };
     BOS.to_string()
         + &turn("system", &sys)
         + &turn(
             "user",
             &format!(
-                "<story>\n{story}\n</story>\n<passage>{}<rewrite>{}</rewrite>{}</passage>{note}",
-                strip_markers(before),
-                strip_markers(selected),
-                strip_markers(after)
+                "<story>\n{story}\n</story>{facts}\n<before>\n{}\n</before>\n<rewrite>\n{}\n</rewrite>\n<after>\n{}\n</after>\n<instructions>{note}</instructions>",
+                clean(before),
+                clean(selected),
+                clean(after)
             ),
         )
         + MODEL_OPEN

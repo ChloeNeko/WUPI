@@ -225,10 +225,13 @@ pub const TIME_SKIP: &str = r#"<time_skip>
 Estimate the total time from the death to the latest moment depicted in <epilogue>. Exclude flashbacks and predictions. Write compact JSON with integer "amount" from 0 to 1000 and "unit" from hours, days, weeks, months, years, decades, centuries. Use 0 hours if no time passes.
 </time_skip>"#;
 
-/// Rewrites a highlighted passage (compose::author_prompt).
+/// Writes a highlighted passage again (compose::author_prompt).
 pub const REWRITE: &str = r#"<rewriting>
-Write only the text that takes the place of <rewrite> in <passage>. It picks up where the text before it leaves off and leads into the text after it, in the same person, tense, and voice. <instructions> come first when given. Otherwise tell the same moment afresh, at about the same length, with every event and fact kept. The player's words, deeds, and feelings stay as they are. Keep any speaker labels in the selection. Use straight double quotes for dialogue. Omit tags and commentary.
+Write only the text that takes the place of <rewrite>, between <before> and <after>. It picks up where <before> leaves off and leads into <after>, in the same person, tense, and voice. Follow <instructions>, which may change what happens, and keep every event and fact they leave alone. What <system> settled still holds. The player's words, deeds, and feelings stay as they are. Keep any speaker labels in <rewrite>. Use straight double quotes for dialogue. Omit tags and commentary.
 </rewriting>"#;
+
+/// Its <instructions> when the player gave no nudge.
+pub const REWRITE_AFRESH: &str = "Tell this moment another way. Keep what happens, and change every sentence.";
 
 /// The "Previously" card (compose::recap_prompt).
 pub const RECAP: &str = r#"<recap>
