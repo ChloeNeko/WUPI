@@ -20,6 +20,9 @@ pub struct CardIn {
     pub quick: bool,
     #[serde(default)]
     pub themes: Vec<String>,
+    /// Quick Play: "first", "second" or "third" (prompts::PERSPECTIVES).
+    #[serde(default)]
+    pub perspective: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -379,7 +382,8 @@ pub(crate) fn player_tells(s: &StoryIn) -> bool {
             return true;
         }
     }
-    false
+    // Nothing to go by yet: a Quick Play story has the perspective picked for it.
+    s.card.quick && s.card.perspective == "first"
 }
 
 /// The card's own character, when a story told in the first person is told by them: a solo
@@ -450,11 +454,14 @@ pub fn as_told(s: &StoryIn, text: &str) -> String {
 /// no longer reaches back to the first message, which a Quick Play story then keeps here.
 pub fn narrator_system_with(s: &StoryIn, threads: &str, later: bool) -> String {
     let first = if later || s.legacy.is_some() { origin(s, 2000) } else { String::new() };
-    let data = style_block(s) + &card_block(s, 6000, 6000, true) + &first + threads + &legacy_block(s);
+    let name = clean(&s.player.name);
+    let name = if name.is_empty() { "the player" } else { &name };
+    let told = prompts::PERSPECTIVES.iter().find(|(id, _)| s.card.quick && *id == s.card.perspective);
+    let told = told.map_or_else(String::new, |(_, line)| format!("<perspective>{}</perspective>\n", line.replace("<player>", name)));
+    let data = told + &style_block(s) + &card_block(s, 6000, 6000, true) + &first + threads + &legacy_block(s);
     // A New Life opens on its own request (new_life_request), not on the player's first message.
     let data = if s.card.quick && s.legacy.is_none() {
-        let name = clean(&s.player.name);
-        let mut rules = prompts::QUICK_PLAY.replace("<player>", if name.is_empty() { "the player" } else { &name });
+        let mut rules = prompts::QUICK_PLAY.replace("<player>", name);
         if s.card.themes.is_empty() {
             rules = rules.replace(", true to <theme>", "");
         }

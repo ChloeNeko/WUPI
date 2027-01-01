@@ -220,7 +220,7 @@ function story(ctx: NarratorContext) {
   const instructions = (t = "") => fillNames(fillPrompt(t, names), char, names.player);
   return {
     chatId: ctx.chatId,
-    card: { kind: ctx.card.kind, name, description: fill(withGoal(ctx.card)), cast: ctx.card.cast ?? null, quick, themes: ctx.card.themes ?? [] },
+    card: { kind: ctx.card.kind, name, description: fill(withGoal(ctx.card)), cast: ctx.card.cast ?? null, quick, themes: ctx.card.themes ?? [], perspective: ctx.card.perspective ?? "" },
     setting: ctx.setting ? { kind: ctx.setting.kind, name: ctx.setting.name, description: fill(withGoal(ctx.setting), ctx.setting.name.trim()) } : null,
     members: ctx.members.map((m) => ({ name: m.name, description: fill(m.description, m.name.trim()) })),
     player: { name: ctx.player.name, description: fill(ctx.player.description, ctx.player.name) },

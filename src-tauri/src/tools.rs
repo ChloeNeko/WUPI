@@ -300,7 +300,7 @@ pub(crate) mod designer {
             if kind == "scenario" && !goal.is_empty() { format!("{}\n\n# Goal\n{goal}", d.description.trim_end()) } else { d.description.clone() };
         StoryIn {
             chat_id: String::new(),
-            card: CardIn { kind: kind.into(), name: d.name.clone(), description, cast: d.cast.clone(), quick: false, themes: Vec::new() },
+            card: CardIn { kind: kind.into(), name: d.name.clone(), description, cast: d.cast.clone(), quick: false, themes: Vec::new(), perspective: String::new() },
             setting: None,
             members: members.to_vec(),
             player,

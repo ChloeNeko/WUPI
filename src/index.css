@@ -1149,6 +1149,8 @@ html.reduce-motion *::after {
 .chat-theme-line:nth-child(4n + 2) { --t: var(--pastel-lavender); animation-delay: 40ms; }
 .chat-theme-line:nth-child(4n + 3) { --t: var(--pastel-sky); animation-delay: 80ms; }
 .chat-theme-line:nth-child(4n) { --t: var(--pastel-mint); animation-delay: 120ms; }
+.chat-theme-line.is-perspective { --t: var(--pastel-peach); }
+.is-perspective .chat-theme { flex-basis: 0; }
 .chat-theme {
   flex: 1 1 auto;
   height: 38px;
@@ -1629,6 +1631,7 @@ html.reduce-motion *::after {
   transform: translate(-50%, -56%) scale(1.1);
   box-shadow: 0 8px 18px -8px oklch(0 0 0 / 70%), 0 0 16px -3px color-mix(in oklch, var(--primary) 55%, transparent);
 }
+.chat-tab:disabled { opacity: 0.35; pointer-events: none; }
 .chat-tab:active { transform: translate(-50%, -56%) scale(0.96); }
 .chat-tab svg { width: 16px; height: 16px; transition: transform 460ms var(--ease-spring); }
 .chat-unit.is-open .chat-tab { color: var(--primary); }

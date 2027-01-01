@@ -1,5 +1,6 @@
 import { BookMarked, Drama, Earth, ScrollText, UserRound, type LucideIcon } from "lucide-react";
 import type { Meter } from "@/lib/story/meters";
+import type { Perspective } from "@/lib/story/themes";
 
 export type CardKind = "character" | "scenario" | "world";
 export type CharacterCast = "solo" | "group";
@@ -58,6 +59,8 @@ export interface Card {
   quick?: boolean;
   /** Quick Play only: the themes picked before the story opened (lib/story/themes.ts). */
   themes?: string[];
+  /** Quick Play only: how the story is told, picked with them. */
+  perspective?: Perspective;
   /** Someone met in a story and kept from its Chronicle: that story's id and who they were there. */
   met?: string;
 

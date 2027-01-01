@@ -58,7 +58,7 @@ import { branchCut, branchedAt, MAX_KEPT_NUDGES, messageText, useChats, versionK
 import { smartQuotes, snapToWords, toParagraphs, withoutUnwritten, type Mark } from "@/lib/story/chatText";
 import { namesIn, type NameHit } from "@/lib/story/names";
 import { chime } from "@/lib/story/chime";
-import { THEMES, toggleTheme } from "@/lib/story/themes";
+import { PERSPECTIVES, THEMES, toggleTheme, type Perspective } from "@/lib/story/themes";
 import { draftOf, fitCharacter, fromDraft } from "@/lib/cards/designer";
 import { useLibrary } from "@/lib/cards/library";
 import { log } from "@/lib/app/log";
@@ -245,6 +245,8 @@ interface DraftBoxProps {
   texts: [string, number][];
   /** Quick Play before its first message. */
   unopened: boolean;
+  /** Quick Play still waits for a perspective and a theme. */
+  locked: boolean;
   queued: boolean;
   /** Something can be sent now. */
   ready: boolean;
@@ -260,7 +262,7 @@ interface DraftBoxProps {
 
 /** The message box, with its word suggestions, spelling and Send. Its text is kept in a store like
     a streaming reply's, so a key pressed in a long story doesn't draw every message above it again. */
-function DraftBox({ store, target, texts, unopened, queued, ready, bare, onType, onSend, onGrow, onUp }: DraftBoxProps) {
+function DraftBox({ store, target, texts, unopened, locked, queued, ready, bare, onType, onSend, onGrow, onUp }: DraftBoxProps) {
   const draft = useSyncExternalStore(store.subscribe, store.get);
   useLayoutEffect(onGrow, [draft, onGrow]);
   return (
@@ -273,7 +275,7 @@ function DraftBox({ store, target, texts, unopened, queued, ready, bare, onType,
           rows={1}
           aria-label="Message"
           title={unopened ? undefined : "Keep thoughts in your chat and out of story prompts with [private]…[/private]."}
-          placeholder={unopened ? "What Do You Want to Play?" : "Type a Message..."}
+          placeholder={locked ? "Pick a Perspective and a Theme" : unopened ? "What Do You Want to Play?" : "Type a Message..."}
           disabled={queued}
           value={draft}
           onChange={(e) => {
@@ -1077,8 +1079,14 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     return final ? { text: final, list: next } : null;
   };
 
-  /* Quick Play before its first message: the themes can still be picked. */
+  /* Quick Play before its first message: the perspective and themes can still be picked, and
+     nothing can be sent or used until there's one of each. */
   const unopened = unwritten && !legacy && messages.length === 0;
+  const locked = unopened && (!card.perspective || themes.length === 0);
+  const pickPerspective = (perspective: Perspective) => {
+    act(`Quick Play: told in the ${perspective} person`);
+    saveCard({ ...card, perspective });
+  };
   const pickTheme = (theme: string) => {
     const next = toggleTheme(themes, theme);
     act(`Quick Play: themes are now ${next.join(", ") || "none"}`);
@@ -1087,7 +1095,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
   /* The first turn often sets the scene itself, and building its place was most of the wait for the
      first reply. So it's built while the player types and reads their words over (ai_draft_ahead);
      the turn uses it only if they send those very words. */
-  const unplayed = !busy && !ended && !legacy && systems.world && messages.every((m) => m.role !== "player" || m.premise);
+  const unplayed = !busy && !locked && !ended && !legacy && systems.world && messages.every((m) => m.role !== "player" || m.premise);
   useEffect(() => {
     if (!unplayed) return;
     let timer = 0;
@@ -1176,7 +1184,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     try {
       const d = await storyToCard(ctxFor(latest.current.messages));
       const now = Date.now();
-      const { quick: _quick, themes: _themes, ...base } = card;
+      const { quick: _quick, themes: _themes, perspective: _perspective, ...base } = card;
       const kept: Card = { ...base, ...fromDraft(d), id: crypto.randomUUID(), members: [], createdAt: now, updatedAt: now };
       saveCard(kept);
       // The story is the new card's now; the Quick Play card goes with nothing left using it (App).
@@ -1192,7 +1200,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
   };
 
   const send = () => {
-    if (busy || dead) return;
+    if (busy || dead || locked) return;
     // Sent while a picked choice is still typing itself in: the whole choice goes, not the part
     // typed so far (a half-typed "I'll take the deal. I" once went out on its own).
     // Themes alone are enough to open a Quick Play story on.
@@ -1932,6 +1940,17 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
       >
         <div className={cn("chat-thread", unopened && "is-unopened")}>
           {unopened && (
+            <div role="group" aria-label="Perspective" className="chat-themes">
+              <div className="chat-theme-line is-perspective">
+                {PERSPECTIVES.map(([id, label]) => (
+                  <button key={id} type="button" className="chat-theme" aria-pressed={card.perspective === id} onClick={() => pickPerspective(id)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {unopened && (
             <div role="group" aria-label="Themes" className="chat-themes">
               {THEMES.map((line) => (
                 <div key={line[0]} className="chat-theme-line">
@@ -2113,7 +2132,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
         <ToolsMenu
           pending={chat.nudges ?? []}
           kept={chat.kept ?? []}
-          nudgeOff={dead || ended || !!ending || unopened}
+          nudgeOff={dead || ended || !!ending || locked}
           onAdd={addNudge}
           onDropPending={dropNudge}
           onDropKept={dropKept}
@@ -2121,7 +2140,7 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
           journalOff={busy}
         />
         <div className={cn("chat-unit", drawerOpen && "is-open")}>
-          <button type="button" className="chat-tab" aria-label="Choices" aria-expanded={drawerOpen} onClick={toggleDrawer}>
+          <button type="button" className="chat-tab" aria-label="Choices" aria-expanded={drawerOpen} disabled={locked} onClick={toggleDrawer}>
             <ChevronUp strokeWidth={2.8} />
           </button>
 
@@ -2154,16 +2173,17 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
             target={inputRef}
             texts={learnFrom}
             unopened={unopened}
+            locked={locked}
             queued={queued}
-            ready={!busy && !dead}
-            bare={unopened ? themes.length > 0 : (cue.length > 0 && !ended) || last?.role === "player"}
+            ready={!busy && !dead && !locked}
+            bare={unopened || (cue.length > 0 && !ended) || last?.role === "player"}
             onType={stopMimic}
             onSend={send}
             onGrow={boxGrew}
             onUp={() => opts().at(-1)?.focus()}
           />
         </div>
-        <CastRow people={castPeople} picked={cue} disabled={dead || ended || !!ending} onToggle={toggleCue} />
+        <CastRow people={castPeople} picked={cue} disabled={dead || ended || !!ending || unopened} onToggle={toggleCue} />
       </div>
 
       {trashAsk !== null && (

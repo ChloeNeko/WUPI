@@ -11,6 +11,15 @@ export const THEMES = [
   ["Urban Fantasy", "Vacation", "Vigilante", "Virtual Reality", "Western", "Wilderness", "Workplace"],
 ];
 
+/** How a Quick Play story is told (prompts.rs, PERSPECTIVES). */
+export const PERSPECTIVES = [
+  ["first", "First Person"],
+  ["second", "Second Person"],
+  ["third", "Third Person"],
+] as const;
+
+export type Perspective = (typeof PERSPECTIVES)[number][0];
+
 const GROWN = ["Adult", "Ecchi"];
 
 /** The picked themes with this one turned on or off. School never goes with a sexual one: picking
