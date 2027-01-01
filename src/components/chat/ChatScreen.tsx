@@ -1,5 +1,6 @@
 import { flushSync } from "react-dom";
 import { beforeFlush } from "@/lib/app/disk";
+import { onStory } from "@/lib/assistant/assistant";
 import {
   ChevronLeft,
   ChevronRight,
@@ -963,13 +964,10 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
   const typeForWupi = useRef(mimic);
   typeForWupi.current = mimic;
   useEffect(() => {
-    const onTurn = (e: Event) => {
-      const text = (e as CustomEvent<unknown>).detail;
-      if (typeof text === "string" && text.trim()) typeForWupi.current(text.trim());
-    };
-    window.addEventListener("wupi:turn", onTurn);
-    return () => window.removeEventListener("wupi:turn", onTurn);
-  }, []);
+    return onStory(chatId, "turn", (text) => {
+      if (text.trim()) typeForWupi.current(text.trim());
+    });
+  }, [chatId]);
 
   /* The narrator writes into a new message, or into a new version of an existing one.
      job "epilogue" writes the epilogue after the player gives up. Returns the finished text
@@ -1643,13 +1641,8 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
   const drawerForWupi = useRef(setDrawer);
   drawerForWupi.current = setDrawer;
   useEffect(() => {
-    const onChoices = (e: Event) => {
-      const open = (e as CustomEvent<unknown>).detail;
-      if (typeof open === "boolean") drawerForWupi.current(open);
-    };
-    window.addEventListener("wupi:choices", onChoices);
-    return () => window.removeEventListener("wupi:choices", onChoices);
-  }, []);
+    return onStory(chatId, "choices", (open) => drawerForWupi.current(open));
+  }, [chatId]);
   const pick = (i: number) => {
     if (busy || choices.status !== "ready") return;
     act(`picked choice ${i + 1} of ${choices.list.length}: ${quote(choices.list[i] ?? "")}`);

@@ -98,6 +98,34 @@ export async function wupiStep(messages: Turn[], refs: Refs, lastStep: boolean, 
   }
 }
 
+/** What WUPI can hand the story on screen: words for its message box, or its choices drawer. */
+interface ToStory {
+  turn: string;
+  choices: boolean;
+}
+
+/** Hands it over, and says whether that story took it. One just opened takes a moment to be on
+ *  screen, and until then the one before it may still be there. */
+export async function toStory<K extends keyof ToStory>(chatId: string, what: K, value: ToStory[K]): Promise<boolean> {
+  for (let i = 0; i < 40; i++) {
+    if (!window.dispatchEvent(new CustomEvent(`wupi:${what}`, { detail: { chatId, value }, cancelable: true }))) return true;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return false;
+}
+
+/** The story's side of `toStory`. Returns how to stop listening. */
+export function onStory<K extends keyof ToStory>(chatId: string, what: K, take: (value: ToStory[K]) => void): () => void {
+  const on = (e: Event) => {
+    const d = (e as CustomEvent<{ chatId: string; value: ToStory[K] }>).detail;
+    if (d.chatId !== chatId) return;
+    e.preventDefault();
+    take(d.value);
+  };
+  window.addEventListener(`wupi:${what}`, on);
+  return () => window.removeEventListener(`wupi:${what}`, on);
+}
+
 /** One tool inside a story's world. `undo` holds the calls that take it back. */
 export async function worldTool(chatId: string, tool: string, args: Record<string, unknown>): Promise<{ result: unknown; undo?: Call[] }> {
   return invoke("ai_wupi_tool", { chatId, tool, args });

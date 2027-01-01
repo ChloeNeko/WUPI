@@ -1,9 +1,11 @@
-import { worldTool, type Call, type Refs, type UndoStep } from "@/lib/assistant/assistant";
-import { blankCard, blankCodex, blankEntry, blankPlayer, hasCast, KIND_BY_ID, settingOf, settingsOf, withCard, type Card, type CardKind, type Codex, type CodexEntry, type PlayerCard } from "@/lib/cards/cards";
+import { toStory, worldTool, type Call, type Refs, type UndoStep } from "@/lib/assistant/assistant";
+import { blankCard, blankCodex, blankEntry, blankPlayer, hasCast, KIND_BY_ID, quickCard, settingOf, settingsOf, withCard, type Card, type CardKind, type Codex, type CodexEntry, type PlayerCard } from "@/lib/cards/cards";
 import { BIN_DAYS, messageText, newChat, type Chat } from "@/lib/story/chats";
+import { THEMES, toggleTheme, type Perspective } from "@/lib/story/themes";
 import type { CardsIntent } from "@/pages/CardsPage";
 import type { PageId } from "@/lib/app/nav";
-import type { Prefs } from "@/lib/app/prefs";
+import { groupOn, SYSTEM_GROUPS, withGroup, type Prefs, type SystemGroup } from "@/lib/app/prefs";
+import { openSettingsAt, type SettingsSection } from "@/lib/app/settingsSection";
 
 /**
  * The tools WUPI runs in the app: the library, settings and the screen. Story world tools are
@@ -12,11 +14,13 @@ import type { Prefs } from "@/lib/app/prefs";
  *
  * The model never sees an id: things are named by short refs (card3, entry12), handed out the
  * first time they're seen and kept for the whole conversation. Rust's schema only lets it write
- * refs that exist, so the lookups below can't miss unless something was deleted meanwhile.
+ * refs that exist, so one it was never shown is a guess that always names something: the lookups
+ * below turn those away (a card1 nobody had listed once offered to delete the wrong card).
  */
 
 /** Everything the tools work on. Read fresh at every call, so a step sees the one before it. */
 export interface ToolEnv {
+  /** Every card, Quick Play's own included so its stories have theirs. Those are never listed. */
   cards: Card[];
   players: PlayerCard[];
   codex: Codex[];
@@ -77,7 +81,7 @@ export class RefBook {
 /** Every ref that exists now, for Rust's schema. */
 export function currentRefs(env: ToolEnv, book: RefBook): Refs {
   const byAge = <T extends { createdAt: number }>(l: T[]) => l.slice().sort((a, b) => a.createdAt - b.createdAt);
-  const cards = byAge(env.cards);
+  const cards = byAge(env.cards.filter((c) => !c.quick));
   return {
     cards: cards.map((c) => book.ref("card", c.id)),
     characters: cards.filter((c) => c.kind === "character").map((c) => book.ref("card", c.id)),
@@ -101,6 +105,9 @@ const named = (n: string) => n.trim() || "Untitled";
 
 const PAGES: Record<string, PageId> = { home: "home", explore: "explore", cards: "cards", codex: "codex", saves: "saves", player: "player", settings: "settings" };
 
+/** The Systems switches by their names in change_settings. */
+const SYSTEMS: Record<string, SystemGroup> = { story_recap: "recap", skill_check: "skill", player_tracking: "player", npc_tracking: "npc", world_tracking: "world" };
+const labelOf = (g: SystemGroup) => SYSTEM_GROUPS.find((x) => x.id === g)!.label;
 
 function ago(ms: number): string {
   const m = Math.round((Date.now() - ms) / 60000);
@@ -126,21 +133,38 @@ export class ToolRunner {
     return currentRefs(this.work, this.book);
   }
 
+  /** Refs WUPI has been shown, in a result or in where the user is. */
+  private shown = new Set<string>();
+
+  /** The open story's ref, for telling WUPI where the user is. */
+  tellStory(id: string): string {
+    const ref = this.book.ref("story", id);
+    this.shown.add(ref);
+    return ref;
+  }
+
+  /** The id behind a ref WUPI was shown. */
+  private known(ref: unknown, find: string): string | undefined {
+    const id = this.book.id(ref);
+    if (id && !this.shown.has(ref as string)) no(`${String(ref)} hasn't come up yet: find the right one with ${find} first`);
+    return id;
+  }
+
   /* Lookups by ref. */
   private card(env: ToolEnv, ref: unknown): Card {
-    const id = this.book.id(ref);
+    const id = this.known(ref, "list_cards");
     return env.cards.find((c) => c.id === id) ?? no(`there's no card ${String(ref)}`);
   }
   private codexOf(env: ToolEnv, ref: unknown): Codex {
-    const id = this.book.id(ref);
+    const id = this.known(ref, "list_codex");
     return env.codex.find((x) => x.id === id) ?? no(`there's no Codex ${String(ref)}`);
   }
   private player(env: ToolEnv, ref: unknown): PlayerCard {
-    const id = this.book.id(ref);
+    const id = this.known(ref, "list_player_cards");
     return env.players.find((p) => p.id === id) ?? no(`there's no Player Card ${String(ref)}`);
   }
   private chat(env: ToolEnv, ref: unknown): Chat {
-    const id = this.book.id(ref);
+    const id = this.known(ref, "list_stories");
     return env.chats.find((c) => c.id === id) ?? no(`there's no story ${String(ref)}`);
   }
   private cardRefs(env: ToolEnv, refs: string[] | undefined): string[] {
@@ -183,6 +207,7 @@ export class ToolRunner {
       ...(c.kind === "scenario" ? { goal: c.goal ?? "" } : {}),
       introductions: c.introductions,
       codex: c.codex.map((k) => env.codex.find((x) => x.id === k)).filter(Boolean).map((x) => ({ codex: this.book.ref("codex", x!.id), name: x!.name })),
+      ...(c.meters?.length ? { meters: c.meters.map((m) => m.label) } : {}),
       has_image: !!c.image,
     };
   }
@@ -198,7 +223,9 @@ export class ToolRunner {
 
   /** Runs one call. Never throws: a failure comes back as a result WUPI can read. */
   async run(call: Call): Promise<Outcome> {
-    const a = (call.args ?? {}) as Record<string, unknown>;
+    // A list of changes, {field, value} each, reads as fields from here on.
+    const { changes, ...rest } = (call.args ?? {}) as Record<string, unknown>;
+    const a: Record<string, unknown> = { ...rest, ...Object.fromEntries((Array.isArray(changes) ? changes : []).map((c: { field: string; value: unknown }) => [c.field, c.value])) };
     const undo: UndoStep[] = [];
     let label = titled(call.tool.replace(/_/g, " "));
     let read = false;
@@ -208,6 +235,7 @@ export class ToolRunner {
         label = l;
         read = r;
       });
+      this.show(result);
       return { ok: true, result, label, read, undo };
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
@@ -222,7 +250,7 @@ export class ToolRunner {
         say("Looked Through Cards", true);
         const kind = str(a, "kind") as CardKind | undefined;
         return env.cards
-          .filter((c) => !kind || c.kind === kind)
+          .filter((c) => !c.quick && (!kind || c.kind === kind))
           .map((c) => ({ card: this.book.ref("card", c.id), kind: c.kind, ...(c.kind === "character" ? { cast: c.cast ?? "solo" } : {}), name: c.name, description: clip(c.description, 160) }));
       }
       case "read_card": {
@@ -320,7 +348,7 @@ export class ToolRunner {
         if (!changed.length) no("nothing to change: give at least one field");
         this.keepCard(env, c, before, undo);
         say(`Edited ${named(c.name)}`);
-        return { card: this.book.ref("card", c.id), changed: [...new Set(changed)] };
+        return { card: this.book.ref("card", c.id), name: c.name, changed: [...new Set(changed)] };
       }
       case "delete_card": {
         const c = this.card(env, a.card);
@@ -335,23 +363,41 @@ export class ToolRunner {
         undo.push({ kind: "card", id: c.id, before: c });
         env.deleteCard(c.id);
         env.cards = env.cards.filter((x) => x.id !== c.id);
-        return { deleted: true };
+        return { deleted: c.name };
       }
       case "open_card": {
         const c = this.card(env, a.card);
         env.openCards({ filter: "all", editId: c.id });
+        env.page = "cards";
+        env.playing = null;
         say(`Opened ${named(c.name)}`, true);
-        return { opened: true };
+        return { opened: c.name };
       }
       case "play_card": {
         const c = this.card(env, a.card);
         const pc = a.player ? this.player(env, a.player) : null;
-        const chat = newChat(c, pc, env.prefs.callName, settingOf(c, env.cards));
-        env.saveChat(chat);
-        env.chats = [chat, ...env.chats];
-        env.play(chat.id);
+        const chat = this.start(env, c, pc);
         say(`Started ${named(c.name)}`);
-        return { story: this.book.ref("story", chat.id), playing_as: pc?.name ?? (env.prefs.callName.trim() || "Traveler") };
+        return { story: this.book.ref("story", chat.id), started: c.name, playing_as: this.playedAs(env, chat) };
+      }
+      case "quick_play": {
+        const every = THEMES.flat();
+        const wanted = (strs(a, "themes") ?? []).map((w) => every.find((t) => t.toLowerCase() === w.trim().toLowerCase()) ?? no(`there's no theme ${w}. The themes are ${every.join(", ")}`));
+        const pc = a.player ? this.player(env, a.player) : null;
+        // Picked one at a time, as on screen: the ones that never go together stay apart.
+        const themes = [...new Set(wanted)].reduce(toggleTheme, []);
+        const c: Card = { ...quickCard(), ...(themes.length ? { themes, name: themes.join(", ") } : {}), ...(a.perspective ? { perspective: a.perspective as Perspective } : {}) };
+        env.saveCard(c);
+        env.cards = [c, ...env.cards];
+        const chat = this.start(env, c, pc);
+        say("Opened Quick Play");
+        const left = [!c.perspective && "a perspective", !themes.length && "a theme"].filter(Boolean);
+        return {
+          story: this.book.ref("story", chat.id),
+          playing_as: this.playedAs(env, chat),
+          themes,
+          note: left.length ? `the user still picks ${left.join(" and ")} on screen, then begins` : "it waits for the user to write how it begins, or to send it empty and let the themes decide",
+        };
       }
 
       /* Codex */
@@ -361,7 +407,7 @@ export class ToolRunner {
           codex: this.book.ref("codex", x.id),
           name: x.name,
           entries: x.entries.length,
-          attached_to: env.cards.filter((c) => c.codex.includes(x.id)).map((c) => c.name),
+          attached_to: [...env.cards, ...env.players].filter((c) => c.codex.includes(x.id)).map((c) => c.name),
         }));
       }
       case "read_codex": {
@@ -372,7 +418,10 @@ export class ToolRunner {
           codex: this.book.ref("codex", x.id),
           name: x.name,
           entries: x.entries.map((e) => ({ entry: this.book.ref("entry", e.id), keywords: e.keywords, description: e.description })),
-          attached_to: env.cards.filter((c) => c.codex.includes(x.id)).map((c) => ({ card: this.book.ref("card", c.id), name: c.name })),
+          attached_to: [
+            ...env.cards.filter((c) => c.codex.includes(x.id)).map((c) => ({ card: this.book.ref("card", c.id), name: c.name })),
+            ...env.players.filter((p) => p.codex.includes(x.id)).map((p) => ({ player: this.book.ref("player", p.id), name: p.name })),
+          ],
         };
       }
       case "create_codex": {
@@ -393,7 +442,7 @@ export class ToolRunner {
           env.cards = env.cards.map((k) => (k.id === id ? next : k));
         }
         say(`Made ${named(x.name)}`);
-        return { codex: this.book.ref("codex", x.id), entries: x.entries.map((e) => this.book.ref("entry", e.id)) };
+        return { codex: this.book.ref("codex", x.id), name: x.name, entries: x.entries.map((e) => this.book.ref("entry", e.id)) };
       }
       case "update_codex": {
         const before = this.codexOf(env, a.codex);
@@ -438,15 +487,21 @@ export class ToolRunner {
       }
       case "delete_codex": {
         const x = this.codexOf(env, a.codex);
-        const users = env.cards.filter((c) => c.codex.includes(x.id));
+        const holders = env.cards.filter((c) => c.codex.includes(x.id));
+        const players = env.players.filter((p) => p.codex.includes(x.id));
+        const users = [...holders, ...players];
         const ok = await env.confirm(`Delete the Codex “${named(x.name)}”?${users.length ? ` It comes off ${users.length === 1 ? named(users[0].name) : `${users.length} cards`} too.` : ""}`);
         say(`${ok ? "Deleted" : "Kept"} ${named(x.name)}`);
         if (!ok) return { deleted: false, why: "the user said no" };
-        for (const c of users) undo.push({ kind: "card", id: c.id, before: c });
+        for (const c of holders) undo.push({ kind: "card", id: c.id, before: c });
+        for (const p of players) undo.push({ kind: "player", id: p.id, before: p });
         undo.push({ kind: "codex", id: x.id, before: x });
         env.deleteCodex(x.id);
         env.codex = env.codex.filter((k) => k.id !== x.id);
-        return { deleted: true };
+        const off = <T extends { codex: string[] }>(l: T[]) => l.map((k) => (k.codex.includes(x.id) ? { ...k, codex: k.codex.filter((id) => id !== x.id) } : k));
+        env.cards = off(env.cards);
+        env.players = off(env.players);
+        return { deleted: x.name };
       }
 
       /* Player Cards */
@@ -454,17 +509,31 @@ export class ToolRunner {
         say("Looked Through Player Cards", true);
         return env.players.map((p) => ({ player: this.book.ref("player", p.id), name: p.name, description: clip(p.description, 200) }));
       }
+      case "read_player_card": {
+        const p = this.player(env, a.player);
+        this.read.add(p.id);
+        say(`Read ${named(p.name)}`, true);
+        return {
+          player: this.book.ref("player", p.id),
+          name: p.name,
+          description: p.description,
+          codex: env.codex.filter((x) => p.codex.includes(x.id)).map((x) => ({ codex: this.book.ref("codex", x.id), name: x.name })),
+        };
+      }
       case "create_player_card": {
-        const p: PlayerCard = { ...blankPlayer(), name: (str(a, "name") ?? "").trim(), description: (str(a, "description") ?? "").trim() };
+        const p: PlayerCard = { ...blankPlayer(), name: (str(a, "name") ?? "").trim(), description: (str(a, "description") ?? "").trim(), codex: this.codexRefs(env, strs(a, "codex")) };
         if (!p.name) no("a Player Card needs a name");
         env.savePlayer(p);
         env.players = [p, ...env.players];
+        this.read.add(p.id);
         undo.push({ kind: "player", id: p.id, before: null });
         say(`Made ${named(p.name)}`);
         return { player: this.book.ref("player", p.id) };
       }
       case "update_player_card": {
         const before = this.player(env, a.player);
+        // The list shows only the start of a description: a rewrite from that would lose the rest.
+        if (a.description !== undefined && !this.read.has(before.id)) no("read_player_card first, so the rewrite keeps what should stay");
         const p = { ...before };
         const name = str(a, "name");
         if (name !== undefined) {
@@ -473,7 +542,10 @@ export class ToolRunner {
         }
         const d = str(a, "description");
         if (d !== undefined) p.description = d.trim();
-        if (name === undefined && d === undefined) no("nothing to change: give a name or a description");
+        const attach = this.codexRefs(env, strs(a, "attach_codex"));
+        const detach = this.codexRefs(env, strs(a, "detach_codex"));
+        if (attach.length || detach.length) p.codex = [...new Set([...before.codex, ...attach])].filter((k) => !detach.includes(k));
+        if (name === undefined && d === undefined && !attach.length && !detach.length) no("nothing to change: give at least one field");
         env.savePlayer(p);
         env.players = env.players.map((k) => (k.id === p.id ? p : k));
         undo.push({ kind: "player", id: p.id, before });
@@ -488,7 +560,7 @@ export class ToolRunner {
         undo.push({ kind: "player", id: p.id, before: p });
         env.deletePlayer(p.id);
         env.players = env.players.filter((k) => k.id !== p.id);
-        return { deleted: true };
+        return { deleted: p.name };
       }
 
       /* Settings */
@@ -503,14 +575,19 @@ export class ToolRunner {
           measurement: p.distance === "kilometers" ? "metric" : "imperial",
           // Each story keeps its own choices drawer; there's only an answer while one is open.
           ...(open ? { suggest_choices: !!open.choicesOpen } : {}),
-          show_story_updates: p.changeNotices,
-          background: p.background,
-          reduce_motion: p.reduceMotion,
+          story_notifications: p.changeNotices,
+          reply_sound: p.replySound,
+          autocorrect: p.autocorrect,
+          phrase_prediction: p.prediction,
+          ...Object.fromEntries(Object.entries(SYSTEMS).map(([k, g]) => [k, groupOn(p.systems, g)])),
           show_wupi: !p.assistantHidden,
+          reduce_motion: p.reduceMotion,
+          background: p.background,
           story_text: p.storyText,
           dialogue: p.dialogue,
           asterisks: p.asterisk,
           text_size: p.textSize,
+          automatic_backups: p.autoBackup,
           updates: p.updateMode,
           update_alerts: p.updateAlerts,
         };
@@ -521,13 +598,17 @@ export class ToolRunner {
           pronouns: "pronouns",
           description: "description",
           measurement: "distance",
-          show_story_updates: "changeNotices",
-          background: "background",
+          story_notifications: "changeNotices",
+          reply_sound: "replySound",
+          autocorrect: "autocorrect",
+          phrase_prediction: "prediction",
           reduce_motion: "reduceMotion",
+          background: "background",
           story_text: "storyText",
           dialogue: "dialogue",
           asterisks: "asterisk",
           text_size: "textSize",
+          automatic_backups: "autoBackup",
           updates: "updateMode",
           update_alerts: "updateAlerts",
         };
@@ -544,29 +625,47 @@ export class ToolRunner {
           (patch as Record<string, unknown>)[key] = v;
           (before as Record<string, unknown>)[key] = env.prefs[key];
         }
+        if (typeof a.show_wupi === "boolean") {
+          patch.assistantHidden = !a.show_wupi;
+          before.assistantHidden = env.prefs.assistantHidden;
+        }
+        let systems = env.prefs.systems;
+        for (const [k, g] of Object.entries(SYSTEMS)) if (typeof a[k] === "boolean") systems = withGroup(systems, g, a[k] as boolean);
+        if (systems !== env.prefs.systems) {
+          patch.systems = systems;
+          before.systems = env.prefs.systems;
+        }
+        // One switched on over another that's off does nothing until that one is on too.
+        const waiting = Object.entries(SYSTEMS).flatMap(([k, g]) => {
+          const needs = a[k] === true ? (SYSTEM_GROUPS.find((x) => x.id === g)!.needs ?? []).filter((n) => !groupOn(systems, n)) : [];
+          return needs.map((n) => `${labelOf(g)} rests until ${labelOf(n)} is on`);
+        });
         if (!Object.keys(patch).length && typeof choices !== "boolean") no("nothing to change: give at least one setting");
+        // First, as the only one that can fail: nothing else has changed by then.
+        if (typeof choices === "boolean" && env.playing) {
+          const open = env.chats.find((c) => c.id === env.playing);
+          if (!(await toStory(env.playing, "choices", choices))) no("the story isn't on screen yet, so Suggest Choices stayed as it was");
+          undo.push({ kind: "choices", chatId: env.playing, before: !!open?.choicesOpen });
+        }
         if (Object.keys(patch).length) {
           env.setPrefs(patch);
           env.prefs = { ...env.prefs, ...patch };
           undo.push({ kind: "prefs", before });
         }
-        if (typeof choices === "boolean" && env.playing) {
-          const open = env.chats.find((c) => c.id === env.playing);
-          undo.push({ kind: "choices", chatId: env.playing, before: !!open?.choicesOpen });
-          window.dispatchEvent(new CustomEvent("wupi:choices", { detail: choices }));
-        }
         say("Changed Settings");
-        return { changed: Object.keys(a) };
+        return { changed: Object.keys(a), ...(waiting.length ? { note: waiting.join("; ") } : {}) };
       }
 
       /* Moving around */
       case "go_to": {
         const page = PAGES[str(a, "page") ?? ""] ?? no("pages are home, explore, cards, codex, saves, player and settings");
+        const section = page === "settings" ? (str(a, "section") as SettingsSection | undefined) : undefined;
+        if (section) openSettingsAt(section);
         env.go(page);
         env.page = page;
         env.playing = null;
-        say(`Went to ${titled(page)}`, true);
-        return { now_on: page };
+        say(`Went to ${titled(section ?? page)}`, true);
+        return { now_on: page, ...(section ? { section } : {}) };
       }
 
       /* Stories */
@@ -578,6 +677,7 @@ export class ToolRunner {
           .map((c) => ({
             story: this.book.ref("story", c.id),
             card: this.storyName(env, c),
+            ...(env.cards.some((k) => k.id === c.cardId && k.quick) ? { quick_play: true } : {}),
             playing_as: this.playedAs(env, c),
             messages: c.messages.length,
             last_played: ago(c.updatedAt),
@@ -608,7 +708,7 @@ export class ToolRunner {
         env.play(c.id);
         env.playing = c.id;
         say(`Opened ${this.storyName(env, c)}`, true);
-        return { opened: true };
+        return { opened: this.storyName(env, c) };
       }
       case "delete_story": {
         const c = this.chat(env, a.story);
@@ -622,13 +722,13 @@ export class ToolRunner {
         }
         env.deleteChat(c.id);
         env.chats = env.chats.filter((k) => k.id !== c.id);
-        return { deleted: true, note: `it's in the bin in Saves for ${BIN_DAYS} days, where the user can restore it` };
+        return { deleted: name, note: `it's in the bin in Saves for ${BIN_DAYS} days, where the user can restore it` };
       }
       case "write_turn": {
         const text = (str(a, "text") ?? "").trim();
-        if (!env.playing) no("no story is open: open one first");
+        const open = env.playing ?? no("no story is open: open one first");
         if (!text) no("the move is empty");
-        window.dispatchEvent(new CustomEvent("wupi:turn", { detail: text }));
+        if (!(await toStory(open, "turn", text))) no("the story isn't on screen yet, so nothing was typed");
         say("Wrote a Move", true);
         return { typed: true, note: "it's in the message box for the player to send" };
       }
@@ -644,7 +744,7 @@ export class ToolRunner {
       const n = args[key];
       if (typeof n === "number" && !seen[key].has(n)) no(`${key} ${n} hasn't come up yet: ${HINT[key]}`);
     }
-    const rewrites = ["name", "description", "personality", "goals", "doing", "feels", "intends"].some((k) => args[k] !== undefined);
+    const rewrites = ["description", "personality", "goals", "doing", "feels", "intends"].some((k) => args[k] !== undefined);
     if (tool === "change_person" && rewrites && !this.read.has(`${chat.id}/${String(args.person)}`)) no("read_person first, so the change keeps what should stay");
     const out = await worldTool(chat.id, tool, args);
     this.harvest(chat.id, out.result);
@@ -654,11 +754,28 @@ export class ToolRunner {
     return out.result;
   }
 
-  /** Cards, Codex and people (chat/person) WUPI has read whole, so it may rewrite them. */
+  /** Starts a story with a card and puts it on screen. */
+  private start(env: ToolEnv, c: Card, pc: PlayerCard | null): Chat {
+    const chat = newChat(c, pc, env.prefs.callName, settingOf(c, env.cards));
+    env.saveChat(chat);
+    env.chats = [chat, ...env.chats];
+    env.play(chat.id);
+    env.playing = chat.id;
+    return chat;
+  }
+
+  /** Cards, Codex, Player Cards and people (chat/person) WUPI has read whole, so it may rewrite them. */
   private read = new Set<string>();
 
   /** Ids each story's results have shown, by kind. */
   private seen: Record<string, Record<"person" | "memory" | "thread" | "item", Set<number>>> = {};
+
+  /** Notes every ref a result holds. */
+  private show(v: unknown): void {
+    if (typeof v === "string") {
+      if (this.book.id(v)) this.shown.add(v);
+    } else if (v && typeof v === "object") Object.values(v).forEach((x) => this.show(x));
+  }
 
   /** Notes every person, memory, thread and item id a result mentions. */
   private harvest(chatId: string, v: unknown) {
@@ -755,7 +872,7 @@ export async function undoSteps(steps: UndoStep[], env: ToolEnv): Promise<string
           break;
         case "choices": {
           // The open story takes it on screen; a closed one gets it in its save.
-          if (env.playing === s.chatId) window.dispatchEvent(new CustomEvent("wupi:choices", { detail: s.before }));
+          if (env.playing === s.chatId) await toStory(s.chatId, "choices", s.before);
           else {
             const chat = env.chats.find((c) => c.id === s.chatId);
             if (chat) env.saveChat({ ...chat, choicesOpen: s.before });

@@ -1146,7 +1146,9 @@ pub(crate) mod wupi {
         while start < last_user && input.messages[start].role != "user" {
             start += 1;
         }
-        format!("{}{}{}", compose::BOS, compose::turn("system", prompts::ASSISTANT), parts[start..].concat())
+        // Gemma 4 thinks when its system turn opens with this marker (ai.rs takes it out for Qwen).
+        let system = format!("<|think|>\n{}", prompts::ASSISTANT);
+        format!("{}{}{}", compose::BOS, compose::turn("system", &system), parts[start..].concat())
     }
 
     /// Whether this step thinks first: at the start of a request, and after a call failed.
@@ -1177,6 +1179,21 @@ pub(crate) mod wupi {
 
     fn choice(values: &[&str]) -> Value {
         json!({ "enum": values })
+    }
+
+    fn switch() -> Value {
+        json!({ "type": "boolean" })
+    }
+
+    /// A list of changes, each a field and a value it takes, in any order. As an object's own fields
+    /// the grammar takes them only in the schema's order, and one wanted after a later one came out as
+    /// another field nobody asked to change.
+    fn changes(fields: Vec<(&str, Value)>) -> (&'static str, Option<Value>, bool) {
+        let each: Vec<Value> = fields
+            .into_iter()
+            .map(|(name, value)| json!({ "type": "object", "properties": { "field": { "const": name }, "value": value }, "required": ["field", "value"] }))
+            .collect();
+        ("changes", Some(json!({ "type": "array", "minItems": 1, "items": { "anyOf": each } })), true)
     }
 
     fn refs(values: &[String]) -> Option<Value> {
@@ -1245,42 +1262,50 @@ pub(crate) mod wupi {
                 ],
             ),
             tool("list_player_cards", vec![]),
-            tool("create_player_card", vec![("name", o(text()), true), ("description", o(text()), true)]),
+            tool("create_player_card", vec![("name", o(text()), true), ("description", o(text()), true), ("codex", ref_list(&r.codex), false)]),
+            // Themes are checked in wupiTools.ts, whose answer lists them when one isn't there.
+            tool("quick_play", vec![("perspective", o(choice(&["first", "second", "third"])), false), ("themes", o(texts()), false), ("player", refs(&r.players), false)]),
             tool("get_settings", vec![]),
             tool(
                 "change_settings",
-                vec![
-                    ("name", o(text()), false),
-                    ("pronouns", o(json!({ "type": "string" })), false),
-                    ("description", o(json!({ "type": "string" })), false),
-                    ("measurement", o(choice(&["imperial", "metric"])), false),
-                    ("suggest_choices", o(json!({ "type": "boolean" })), false),
-                    ("show_story_updates", o(json!({ "type": "boolean" })), false),
+                vec![changes(vec![
+                    // As long as Settings > Profile takes them.
+                    ("name", json!({ "type": "string", "minLength": 1, "maxLength": 40 })),
+                    ("pronouns", json!({ "type": "string", "maxLength": 30 })),
+                    ("description", json!({ "type": "string" })),
+                    ("measurement", choice(&["imperial", "metric"])),
+                    ("suggest_choices", switch()),
+                    ("story_notifications", switch()),
+                    ("reply_sound", switch()),
+                    ("autocorrect", switch()),
+                    ("phrase_prediction", switch()),
+                    // SYSTEM_GROUPS in src/lib/app/prefs.tsx.
+                    ("story_recap", switch()),
+                    ("skill_check", switch()),
+                    ("player_tracking", switch()),
+                    ("npc_tracking", switch()),
+                    ("world_tracking", switch()),
+                    ("show_wupi", switch()),
+                    ("reduce_motion", switch()),
                     // Mirrors DISTANCES, BACKGROUNDS, STORY_TEXTS, DIALOGUES, ASTERISKS, TEXT_SIZES
                     // and UPDATE_MODES in src/lib/app/prefs.tsx.
-                    ("background", o(choice(&["none", "dim", "normal", "vivid"])), false),
-                    ("reduce_motion", o(json!({ "type": "boolean" })), false),
-                    (
-                        "story_text",
-                        o(choice(&["soft", "white", "silver", "cream", "peach", "rose", "blush", "lilac", "periwinkle", "sky", "mint", "sage"])),
-                        false,
-                    ),
-                    (
-                        "dialogue",
-                        o(choice(&["pink", "red", "coral", "amber", "gold", "lime", "mint", "teal", "sky", "blue", "lavender", "white"])),
-                        false,
-                    ),
-                    (
-                        "asterisks",
-                        o(choice(&["gray", "pink", "red", "coral", "amber", "gold", "lime", "mint", "teal", "sky", "blue", "lavender"])),
-                        false,
-                    ),
-                    ("text_size", o(choice(&["tiny", "small", "medium", "large", "huge"])), false),
-                    ("updates", o(choice(&["auto", "ask", "manual"])), false),
-                    ("update_alerts", o(json!({ "type": "boolean" })), false),
+                    ("background", choice(&["none", "dim", "normal", "vivid"])),
+                    ("story_text", choice(&["soft", "white", "silver", "cream", "peach", "rose", "blush", "lilac", "periwinkle", "sky", "mint", "sage"])),
+                    ("dialogue", choice(&["pink", "red", "coral", "amber", "gold", "lime", "mint", "teal", "sky", "blue", "lavender", "white"])),
+                    ("asterisks", choice(&["gray", "pink", "red", "coral", "amber", "gold", "lime", "mint", "teal", "sky", "blue", "lavender"])),
+                    ("text_size", choice(&["tiny", "small", "medium", "large", "huge"])),
+                    ("automatic_backups", switch()),
+                    ("updates", choice(&["auto", "ask", "manual"])),
+                    ("update_alerts", switch()),
+                ])],
+            ),
+            tool(
+                "go_to",
+                vec![
+                    ("page", o(choice(&["home", "explore", "cards", "codex", "saves", "player", "settings"])), true),
+                    ("section", o(choice(&["profile", "general", "appearance", "local", "online", "prompts", "storage", "about"])), false),
                 ],
             ),
-            tool("go_to", vec![("page", o(choice(&["home", "explore", "cards", "codex", "saves", "player", "settings"])), true)]),
             tool("list_stories", vec![]),
             tool("write_turn", vec![("text", o(text()), true)]),
         ];
@@ -1330,7 +1355,17 @@ pub(crate) mod wupi {
         }
         if let Some(p) = refs(&r.players) {
             t.extend([
-                tool("update_player_card", vec![("player", o(p.clone()), true), ("name", o(text()), false), ("description", o(text()), false)]),
+                tool("read_player_card", vec![("player", o(p.clone()), true)]),
+                tool(
+                    "update_player_card",
+                    vec![
+                        ("player", o(p.clone()), true),
+                        ("name", o(text()), false),
+                        ("description", o(text()), false),
+                        ("attach_codex", ref_list(&r.codex), false),
+                        ("detach_codex", ref_list(&r.codex), false),
+                    ],
+                ),
                 tool("delete_player_card", vec![("player", o(p), true)]),
             ]);
         }
@@ -1348,20 +1383,22 @@ pub(crate) mod wupi {
                     vec![
                         ("story", s(), true),
                         ("person", o(number()), true),
-                        ("name", o(text()), false),
-                        ("description", o(text()), false),
-                        ("personality", o(text()), false),
-                        ("goals", o(texts()), false),
-                        ("doing", o(text()), false),
-                        ("feels", o(text()), false),
-                        ("intends", o(json!({ "type": "string" })), false),
-                        ("remember", o(text()), false),
-                        ("trust", o(choice(&assist::words(&TRUST))), false),
-                        ("affection", o(choice(&assist::words(&AFFECTION))), false),
-                        ("fear", o(choice(&assist::words(&FEAR))), false),
-                        ("honesty", o(choice(&assist::words(&HONESTY))), false),
-                        ("greed", o(choice(&assist::words(&GREED))), false),
-                        ("hostile", o(json!({ "type": "boolean" })), false),
+                        changes(vec![
+                            ("name", text()),
+                            ("description", text()),
+                            ("personality", text()),
+                            ("goals", texts()),
+                            ("doing", text()),
+                            ("feels", text()),
+                            ("intends", json!({ "type": "string" })),
+                            ("remember", text()),
+                            ("trust", choice(&assist::words(&TRUST))),
+                            ("affection", choice(&assist::words(&AFFECTION))),
+                            ("fear", choice(&assist::words(&FEAR))),
+                            ("honesty", choice(&assist::words(&HONESTY))),
+                            ("greed", choice(&assist::words(&GREED))),
+                            ("hostile", switch()),
+                        ]),
                     ],
                 ),
                 tool("search_memory", vec![("story", s(), true), ("query", o(text()), true)]),
@@ -1456,6 +1493,52 @@ pub(crate) mod wupi {
             assert_eq!(signatures.remove(name).expect(name), fields.join(", "), "{name}");
         }
         assert!(signatures.is_empty(), "unknown tools: {signatures:?}");
+    }
+
+    /// The schema only lets it write one of a field's values. One it hasn't been told of would be
+    /// swapped for whatever is spelled closest to what it meant.
+    #[test]
+    fn assistant_is_told_every_value_it_can_pick() {
+        fn values<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+            match v {
+                Value::Object(o) => {
+                    for (k, v) in o {
+                        if k == "enum" {
+                            out.extend(v.as_array().unwrap().iter().filter_map(Value::as_str));
+                        } else if k == "const" {
+                            out.extend(v.as_str());
+                        } else {
+                            values(v, out);
+                        }
+                    }
+                }
+                Value::Array(a) => a.iter().for_each(|v| values(v, out)),
+                _ => {}
+            }
+        }
+        let all = Value::Array(tools(&RefsIn { stories: vec!["story1".into()], ..Default::default() }));
+        let mut picks = Vec::new();
+        values(&all, &mut picks);
+        assert!(picks.contains(&"lavender") && picks.contains(&"deeply attached"));
+        let told = prompts::ASSISTANT.to_lowercase();
+        for p in picks {
+            assert!(regex::Regex::new(&format!(r"\b{}\b", regex::escape(p))).unwrap().is_match(&told), "{p} isn't in the prompt");
+        }
+    }
+
+    #[test]
+    fn thinking_is_switched_on_and_a_long_chat_is_cut_from_the_front() {
+        let msg = |role: &str, text: String| MsgIn { role: role.into(), text, ..Default::default() };
+        let input = WupiIn {
+            messages: vec![msg("user", "a".repeat(30_000)), msg("model", "{}".into()), msg("user", "b".repeat(30_000)), msg("model", "{}".into()), msg("user", "and now?".into())],
+            refs: RefsIn::default(),
+            last_step: false,
+        };
+        let p = wupi_prompt(&input);
+        assert!(p.starts_with(&format!("{}<|turn>system\n<|think|>\n<assistant>", compose::BOS)));
+        assert!(!p.contains("aaaa") && p.contains("bbbb"));
+        assert!(p.ends_with("and now?<turn|>\n"));
+        assert!(!crate::narration::ai::format::to_qwen(&p).contains("think|"));
     }
 
     /* Commands */

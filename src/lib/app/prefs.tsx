@@ -70,6 +70,33 @@ export const SYSTEMS_OFF: Systems = {
  *  as the user left them. */
 export const SYSTEMS_ON: Systems = Object.fromEntries(Object.keys(SYSTEMS_OFF).map((k) => [k, true])) as unknown as Systems;
 
+/**
+ * The engine's systems, a few at a time: Settings > General has a switch for each group, and so
+ * does WUPI's chat. What each group holds, and why it needs the others, mirrors Systems::settle in
+ * src-tauri/src/npc.rs:
+ * - Story Recap: the Previously card after time away. Needs nothing.
+ * - Skill Check: how actions turn out (the referee's dice) and fight plans.
+ * - Player Tracking: reading what changed after each reply, and the player's threads.
+ * - NPC Tracking: people's feelings and plans, rumors spreading, and life out of sight.
+ * - World Tracking: the game master's facts, places, people and items, time of day, scenario
+ *   goals, events, the wider world moving on, and the economy (prices, buying and selling, owned
+ *   places; the economy also rolls the referee's dice, so it rests while Skill Check is off).
+ */
+export type SystemGroup = "recap" | "skill" | "player" | "npc" | "world";
+export const SYSTEM_GROUPS: { id: SystemGroup; label: string; keys: (keyof Systems)[]; needs?: SystemGroup[] }[] = [
+  { id: "recap", label: "Story Recap", keys: ["recap"] },
+  { id: "skill", label: "Skill Check", keys: ["referee", "tactics"], needs: ["world"] },
+  { id: "player", label: "Player Tracking", keys: ["tracker", "archivist"], needs: ["world"] },
+  { id: "npc", label: "NPC Tracking", keys: ["performer", "rumors", "offscreen"], needs: ["world"] },
+  { id: "world", label: "World Tracking", keys: ["world", "time", "scenario", "events", "developer", "economy"] },
+];
+const groupKeys = (g: SystemGroup) => SYSTEM_GROUPS.find((x) => x.id === g)!.keys;
+
+/** A group is on when all of it is; switching it sets all of it, so a mix left from older versions
+ *  settles the first time it's touched. */
+export const groupOn = (s: Systems, g: SystemGroup): boolean => groupKeys(g).every((k) => s[k]);
+export const withGroup = (s: Systems, g: SystemGroup, on: boolean): Systems => ({ ...s, ...Object.fromEntries(groupKeys(g).map((k) => [k, on])) });
+
 export const TEXT_SIZES: { id: TextSize; label: string }[] = [
   { id: "tiny", label: "Tiny" },
   { id: "small", label: "Small" },

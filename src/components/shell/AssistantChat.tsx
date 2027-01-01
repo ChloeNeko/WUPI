@@ -1,5 +1,5 @@
 import { ArrowUp, Check, ChevronDown, Eye, Square, SquarePen, Undo2, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { CatBubble } from "@/components/brand/CatBubble";
 import { inApp, wupiStep, type AssistantMessage, type Now, type Turn } from "@/lib/assistant/assistant";
 import { useChats } from "@/lib/story/chats";
@@ -92,6 +92,15 @@ export function AssistantChat({ page, playing, go, play, openCards }: AssistantC
     openCards,
     confirm,
   };
+  /* A step's changes reach envRef once React has drawn them. Without the wait, the next step starts
+     from before them: a card just made isn't there to open. */
+  const drawn = useRef<(() => void)[]>([]);
+  useLayoutEffect(() => drawn.current.splice(0).forEach((done) => done()));
+  const redraw = () =>
+    new Promise<void>((done) => {
+      drawn.current.push(done);
+      setMessages((m) => m.slice());
+    });
   const newRunner = () => new ToolRunner(() => envRef.current!);
   /* The conversation as the model sees it, and its refs. Kept until New Chat. */
   const turns = useRef<Turn[]>([]);
@@ -160,7 +169,7 @@ export function AssistantChat({ page, playing, go, play, openCards }: AssistantC
     const n: Now = { page: env.playing ? "story" : env.page, user: name };
     const chat = env.playing ? env.chats.find((c) => c.id === env.playing) : undefined;
     if (chat) {
-      n.story = runner.current.book.ref("story", chat.id);
+      n.story = runner.current.tellStory(chat.id);
       n.storyCard = env.cards.find((c) => c.id === chat.cardId)?.name;
       const pc = chat.playerId ? env.players.find((p) => p.id === chat.playerId) : undefined;
       n.playingAs = pc?.name.trim() || name;
@@ -223,6 +232,7 @@ export function AssistantChat({ page, playing, go, play, openCards }: AssistantC
         if (ctl.signal.aborted) break;
         turns.current.push({ role: "results", text: owed.join("\n") });
         owed = null;
+        await redraw();
       }
       if (!replied) update((m) => ({ pending: false, text: m.text || "Okay, I stopped." }));
     } catch (e) {
