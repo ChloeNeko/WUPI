@@ -1052,7 +1052,7 @@ pub(crate) mod wupi {
     }
 
     /// Every ref that exists right now, so the schema can allow exactly those.
-    #[derive(Deserialize, Default)]
+    #[derive(Deserialize, Default, Clone)]
     pub struct RefsIn {
         #[serde(default)]
         pub cards: Vec<String>,
@@ -1196,14 +1196,29 @@ pub(crate) mod wupi {
         text.match_indices(&format!("{tool} {{")).any(|(i, _)| !text[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
     }
 
-    /// The tools WUPI has been told of so far: the ones always there and those in its guides.
+    /// The tools WUPI has been told of so far: the ones always there and those in its guides. The
+    /// ones for a story wait until one has come up, open on the screen or in a result: with none, a
+    /// small model asked for the status of a story1 it was never shown, over and over.
     fn told(input: &WupiIn) -> Vec<Value> {
-        let here: Vec<&Guide> = guides(&input.messages[start(input)..]).into_iter().flatten().collect();
-        let mut t = tools(&input.refs);
+        let messages = &input.messages[start(input)..];
+        let here: Vec<&Guide> = guides(messages).into_iter().flatten().collect();
+        let seen = |r: &String| messages.iter().any(|m| m.text.contains(&format!("\"{r}\"")) || m.now.as_ref().is_some_and(|n| n.story.as_ref() == Some(r)));
+        let mut refs = input.refs.clone();
+        refs.stories.retain(seen);
+        let mut t = tools(&refs);
         t.retain(|t| {
             let name = t["properties"]["tool"]["const"].as_str().unwrap_or("");
             describes(prompts::ASSISTANT, name) || here.iter().any(|g| describes(g.text, name))
         });
+        // A guide that's here already isn't looked up again, and one look per request is enough: a
+        // small model that didn't see its answer went through topic after topic.
+        let asked = messages.iter().rev().take_while(|m| m.role != "user").any(|m| m.role == "model" && !looked_up(&m.text).is_empty());
+        let left: Vec<&str> = prompts::GUIDES.iter().map(|g| g.topic).filter(|t| !here.iter().any(|g| g.topic == *t)).collect();
+        if left.is_empty() || asked {
+            t.retain(|t| t["properties"]["tool"]["const"] != "look_up");
+        } else if let Some(t) = t.iter_mut().find(|t| t["properties"]["tool"]["const"] == "look_up") {
+            t["properties"]["args"]["properties"]["topics"]["items"] = choice(&left);
+        }
         t
     }
 
@@ -1608,7 +1623,8 @@ pub(crate) mod wupi {
 
     #[test]
     fn a_guide_comes_once_with_its_tools_when_a_word_or_look_up_calls_for_it() {
-        let msg = |role: &str, text: &str| MsgIn { role: role.into(), text: text.into(), ..Default::default() };
+        let now = || Some(NowIn { story: Some("story1".into()), ..Default::default() });
+        let msg = |role: &str, text: &str| MsgIn { role: role.into(), text: text.into(), now: now(), ..Default::default() };
         let refs = || RefsIn { stories: vec!["story1".into()], ..Default::default() };
         let can = |messages: Vec<MsgIn>| {
             let input = WupiIn { messages, refs: refs(), last_step: false };
@@ -1620,14 +1636,19 @@ pub(crate) mod wupi {
 
         let (tools, all) = can(vec![msg("user", "Make Mira taller")]);
         assert!(all.matches("<guide topic").count() == prompts::GUIDES.len() && tools.contains(&"change_person".to_string()));
+        assert!(!tools.contains(&"look_up".to_string()), "nothing is left to look up");
 
         let first = || msg("user", "Give me 50 gold");
         let (tools, one) = can(vec![first()]);
         assert!(tools.contains(&"change_money".to_string()) && !tools.contains(&"change_person".to_string()));
-        let look = msg("model", r#"{"plan":"Look.","calls":[{"tool":"look_up","args":{"topics":["people","belongings"]}}]}"#);
-        let (tools, two) = can(vec![first(), look, msg("results", "[]"), msg("user", "and more gold")]);
+        let look = || msg("model", r#"{"plan":"Look.","calls":[{"tool":"look_up","args":{"topics":["people","belongings"]}}]}"#);
+        let (tools, _) = can(vec![first(), look(), msg("results", "[]")]);
+        assert!(!tools.contains(&"look_up".to_string()), "it looked already");
+        let (tools, two) = can(vec![first(), look(), msg("results", "[]"), msg("user", "and more gold")]);
         assert!(two.starts_with(&one), "the cached prompt carries on");
         assert!(tools.contains(&"change_person".to_string()));
+        let (tools, _) = can(vec![MsgIn { now: None, ..first() }]);
+        assert!(!tools.contains(&"change_money".to_string()), "no story has come up");
         assert_eq!(two.matches("<guide topic=\"belongings\">").count(), 1);
         assert!(two.contains("<guide topic=\"people\">"));
     }

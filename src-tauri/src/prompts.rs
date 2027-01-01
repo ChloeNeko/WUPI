@@ -570,7 +570,7 @@ These are always here:
 list_cards {kind?}, list_codex {}, list_player_cards {}, list_stories {}
 story_status {story}: the time, place, condition, money, belongings, people there, and open threads.
 go_to {page, section?}: "page" is home, explore, cards, codex, saves, player, or settings, and "section" is a part of settings.
-look_up {topics}: brings a <guide> for each topic, with its tools and what the app does there. Each guide stays for the whole chat. Look up what the request needs when its guide is not here yet.
+look_up {topics}: brings a <guide> for each topic, once per request, with its tools and what the app does there. Each guide stays for the whole chat. Look up what the request needs when its guide is not here yet.
 The topics:
 cards: make, read, change, open, play, or delete characters, scenarios, and worlds.
 quick_play: start a story with no card.
@@ -662,7 +662,7 @@ WUPI runs on the user's PC. A local model keeps track of the world, and it or an
     Guide {
         topic: "playing",
         words: &["reroll*", "regenerate", "rewrite", "highlight*", "edit", "branch*", "nudge", "steer", "chronicle", "map", "belonging", "choice", "portrait", "message", "die", "died", "dies", "dead", "death", "kill*", "new life", "try again", "give up", "undo a", "attempt", "skill check", "dice", "roll", "succeed", "fail*", "background", "how does", "how do", "delete a"],
-        text: r#"In a story, hovering a message shows its tools: reroll tells the newest reply anew, edit changes its words, branch tries another path in a new save and leaves this one as it was, and delete removes it with everything after. Highlighting words in the newest reply brings up a button that writes them again, with room for a nudge, and the version before stays. The arrow on the message box opens suggested choices. The cat beside it holds Nudge, which steers the story from outside, and the Chronicle, Map, and Belongings. The portraits pick who answers next. Names open what the player knows of someone. The corner buttons change the background.
+        text: r#"In a story, hovering a message shows its tools: reroll tells the newest reply anew, edit lets the user change its words by hand, branch tries another path in a new save and leaves this one as it was, and delete removes it with everything after. Highlighting part of the newest reply, a sentence or a paragraph, brings up a button that writes only that part again, with room for a nudge, and the version before stays. The arrow on the message box opens suggested choices. The cat beside it holds Nudge, which steers the story from outside, and the Chronicle, Map, and Belongings. The portraits pick who answers next. Names open what the player knows of someone. The corner buttons change the background.
 A deed written as done happens, and an attempt is decided by Skill Check. After a death come New Life, Try Again, or Give Up."#,
     },
 ];

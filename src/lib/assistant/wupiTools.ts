@@ -254,9 +254,10 @@ export class ToolRunner {
       case "list_cards": {
         say("Looked Through Cards", true);
         const kind = str(a, "kind") as CardKind | undefined;
-        return env.cards
-          .filter((c) => !c.quick && (!kind || c.kind === kind))
-          .map((c) => ({ card: this.book.ref("card", c.id), kind: c.kind, ...(c.kind === "character" ? { cast: c.cast ?? "solo" } : {}), name: c.name, description: clip(c.description, 160) }));
+        // None of that kind: all of them, since the one it's after may be of another.
+        const all = env.cards.filter((c) => !c.quick);
+        const some = all.filter((c) => !kind || c.kind === kind);
+        return (some.length ? some : all).map((c) => ({ card: this.book.ref("card", c.id), kind: c.kind, ...(c.kind === "character" ? { cast: c.cast ?? "solo" } : {}), name: c.name, description: clip(c.description, 160) }));
       }
       case "read_card": {
         const c = this.card(env, a.card);
