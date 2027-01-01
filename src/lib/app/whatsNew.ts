@@ -17,6 +17,32 @@ export interface News {
 
 export const WHATS_NEW: News[] = [
   {
+    version: "0.6.1",
+    hello: "Quick Play got a super cute makeover!",
+    items: [
+      {
+        title: "Pick Your Themes",
+        text: "Quick Play opens with lots of pretty little theme bubbles now! Mix your favorites together, and your whole world grows from them.",
+      },
+      {
+        title: "I, You or They",
+        text: "Choose first, second or third person for your Quick Play story. Pick one and at least one theme, and you're ready to go!",
+      },
+      {
+        title: "Straight Into the Story",
+        text: "No more waiting for a card to be written first. Say what you want to play, or just send your themes, and your story begins right away.",
+      },
+      {
+        title: "People With Their Own Hearts",
+        text: "Your storyteller has fresh new prompts! Nobody owes you anything, so they might say no, get it wrong or stand in your way. Winning them over feels so much sweeter!",
+      },
+      {
+        title: "Your Prompts Stay Yours",
+        text: "Did you write your own words on the Prompts page? I didn't touch them, promise!",
+      },
+    ],
+  },
+  {
     version: "0.6.0",
     hello: "It's your story, so go be as amazing as you want!",
     items: [
