@@ -1,13 +1,15 @@
-/** The themes a Quick Play story can be given before it opens, from Chloe's Narrative Simulator. */
+/** The themes a Quick Play story can be given before it opens, from Chloe's Narrative Simulator: in
+ *  the lines they're shown in, each about as long as the next. */
 export const THEMES = [
-  "Action", "Adult", "Adventure", "Antiquity", "Arena", "Celebrity", "Comedy", "Cosmic Horror", "Crime", "Cult", "Cyberpunk",
-  "Dark Fantasy", "Dark Romance", "Deep Space", "Detective", "Drama", "Dystopian", "Ecchi", "Espionage", "Expedition", "Fairy Tale",
-  "Futuristic", "Grimdark", "Heist", "High Fantasy", "High Society", "Historical", "Horror", "Isekai", "Island", "Lost Civilization",
-  "Mecha", "Medical", "Medieval", "Military", "Modern", "Mystery", "Mythology", "Paranormal", "Pirate", "Political", "Post Apocalyptic",
-  "Road Trip", "Romance", "School", "Science Fiction", "Sengoku", "Shifter Fiction", "Steampunk", "Superhero", "Supernatural", "Survival",
-  "Suspense", "Thriller", "Time Travel", "Trapped", "Urban Fantasy", "Vacation", "Vigilante", "Virtual Reality", "Western", "Wilderness",
-  "Workplace",
-] as const;
+  ["Action", "Adult", "Adventure", "Antiquity", "Arena", "Celebrity", "Comedy", "Cosmic Horror"],
+  ["Crime", "Cult", "Cyberpunk", "Dark Fantasy", "Dark Romance", "Deep Space", "Detective", "Drama"],
+  ["Dystopian", "Ecchi", "Espionage", "Expedition", "Fairy Tale", "Futuristic", "Grimdark", "Heist"],
+  ["High Fantasy", "High Society", "Historical", "Horror", "Isekai", "Island", "Lost Civilization", "Mecha"],
+  ["Medical", "Medieval", "Military", "Modern", "Mystery", "Mythology", "Paranormal", "Pirate", "Political"],
+  ["Post Apocalyptic", "Road Trip", "Romance", "School", "Science Fiction", "Sengoku", "Shifter Fiction"],
+  ["Steampunk", "Superhero", "Supernatural", "Survival", "Suspense", "Thriller", "Time Travel", "Trapped"],
+  ["Urban Fantasy", "Vacation", "Vigilante", "Virtual Reality", "Western", "Wilderness", "Workplace"],
+];
 
 const GROWN = ["Adult", "Ecchi"];
 

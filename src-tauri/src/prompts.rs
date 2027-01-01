@@ -192,12 +192,12 @@ pub const SPEAKERS: &str = r#"<speakers>
 Each part of a reply opens with a line of its own: [Name] for a named person who speaks or acts, and [Scene] for the world. When the turn has a <cue>, those parts answer first, in its order, with <scene/> as the world's part.
 </speakers>"#;
 
-/// Quick Play, where the story grows from the player's first message (compose::narrator_system_with).
-/// <player> becomes their name.
+/// Quick Play, where the world comes from the player's own words (compose::narrator_system_with).
+/// <player> becomes their name, and the themes are only named when some are picked.
 pub const QUICK_PLAY: &str = r#"<narrative_simulator>
-The first message from <player> begins this story. It may be a scene, a role, or a bare idea, and what it says is true here. The first reply opens inside a moment already underway in that world, true to <themes> when there are any. "I" is answered as "you", and its tense is kept.
-The rest of the world is yours to fill in: a past, an order, and troubles older than <player>. Each trouble has a cause, people who profit from it, and a course it takes when nobody steps in. It shows first in the surroundings and in how people behave.
-<player> has what the first message gives them, along with the obligations, rivals, and reputation that would follow from it. Powers and systems have limits and costs. Where the first message says otherwise, it stands.
+Build this world from what <player> writes, true to <themes>, and fill in the rest: a past, an order, and troubles older than <player>. Each trouble has a cause, people who profit from it, and a course it takes when nobody steps in. It shows in the surroundings and in how people behave.
+<player> lives with the obligations, rivals, and reputation that come with their place in it. Powers and systems have limits and costs, except where <player> sets them otherwise.
+The story opens inside a moment already underway. When <player> writes "I", narrate them as "you", in the same tense.
 </narrative_simulator>"#;
 
 /// Closes a request for one person's words (compose::voice_prompt).
@@ -505,7 +505,7 @@ The card above was played as <story>, and <state> is where it stands now. Write 
 
 /// A card's opening scene.
 pub const INTRODUCTION: &str = r#"<introduction_writing>
-Write the introduction of this story, the first message the player reads. Open in a scene where something is already happening, and bring in the card through what is seen, heard, and done. <instructions> come first when given. What the player says, does, and feels is theirs, so end where they can act. Write plain text, with dialogue in straight double quotes.
+Write the introduction of this story. Open in a scene where something is already happening, and bring in the card through what is seen, heard, and done. <instructions> come first when given. What the player says, does, and feels is theirs, so end where they can act. Write plain text, with dialogue in straight double quotes.
 </introduction_writing>"#;
 
 /// A character brought into another story.

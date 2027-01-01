@@ -49,7 +49,6 @@ import { NamesContext, PersonCard, useNames, type Picked } from "@/components/ch
 import { SceneMenu } from "@/components/chat/SceneMenu";
 import { SendIcon } from "@/components/chat/SendIcon";
 import { ToolsMenu } from "@/components/chat/ToolsMenu";
-import { Chips } from "@/components/common/Chips";
 import { MenuItem, PopMenu } from "@/components/common/Menu";
 import { PredictBar, SpellLayer } from "@/components/common/Spell";
 import { RETRY_TURN } from "@/components/shell/ApiNotice";
@@ -1931,10 +1930,18 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
         }}
       >
-        <div className="chat-thread">
+        <div className={cn("chat-thread", unopened && "is-unopened")}>
           {unopened && (
-            <div role="group" aria-label="Themes">
-              <Chips options={THEMES} value={themes} onToggle={pickTheme} color={kind.color} />
+            <div role="group" aria-label="Themes" className="chat-themes">
+              {THEMES.map((line) => (
+                <div key={line[0]} className="chat-theme-line">
+                  {line.map((t) => (
+                    <button key={t} type="button" className="chat-theme" aria-pressed={themes.includes(t)} onClick={() => pickTheme(t)}>
+                      {t}
+                    </button>
+                  ))}
+                </div>
+              ))}
             </div>
           )}
           <NamesContext value={names}>

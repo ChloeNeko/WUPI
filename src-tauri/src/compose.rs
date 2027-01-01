@@ -334,13 +334,13 @@ fn card_block(s: &StoryIn, card_max: usize, max_desc: usize, for_narration: bool
 fn quick_block(s: &StoryIn, most: usize) -> String {
     let themes = s.card.themes.iter().map(|t| untag(&clean(t))).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ");
     let themes = if themes.is_empty() { themes } else { format!("<themes>{themes}</themes>\n") };
-    let body = themes + &first_message(s, most);
+    let body = themes + &origin(s, most);
     if body.is_empty() { body } else { format!("<world>\n{body}</world>\n") }
 }
 
 /// The message a Quick Play story grew from, the only place its setting is written down. A New Life
 /// has it from the life before.
-fn first_message(s: &StoryIn, most: usize) -> String {
+fn origin(s: &StoryIn, most: usize) -> String {
     let (from, text) = match &s.legacy {
         Some(l) => (&l.previous_name, clean(&l.began)),
         None if s.history.first().is_some_and(|m| m.role == "player" && !is_commentary(&s.history, 0)) => {
@@ -352,7 +352,7 @@ fn first_message(s: &StoryIn, most: usize) -> String {
     if !s.card.quick || text.trim().is_empty() {
         return String::new();
     }
-    format!("<first_message from=\"{}\">\n{text}\n</first_message>\n", attr(&clean(from)))
+    format!("<origin from=\"{}\">\n{text}\n</origin>\n", attr(&clean(from)))
 }
 
 /// Who tells the story, for jobs that read a finished scene.
@@ -449,12 +449,16 @@ pub fn as_told(s: &StoryIn, text: &str) -> String {
 /// (world.rs). Between cuts it never changes, so the prompt stays append-only. `later`: the window
 /// no longer reaches back to the first message, which a Quick Play story then keeps here.
 pub fn narrator_system_with(s: &StoryIn, threads: &str, later: bool) -> String {
-    let first = if later || s.legacy.is_some() { first_message(s, 2000) } else { String::new() };
+    let first = if later || s.legacy.is_some() { origin(s, 2000) } else { String::new() };
     let data = style_block(s) + &card_block(s, 6000, 6000, true) + &first + threads + &legacy_block(s);
     // A New Life opens on its own request (new_life_request), not on the player's first message.
     let data = if s.card.quick && s.legacy.is_none() {
         let name = clean(&s.player.name);
-        system(&prompts::QUICK_PLAY.replace("<player>", if name.is_empty() { "the player" } else { &name }), &data)
+        let mut rules = prompts::QUICK_PLAY.replace("<player>", if name.is_empty() { "the player" } else { &name });
+        if s.card.themes.is_empty() {
+            rules = rules.replace(", true to <themes>,", "");
+        }
+        system(&rules, &data)
     } else {
         data
     };
