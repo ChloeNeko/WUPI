@@ -14088,6 +14088,8 @@ pub(crate) mod delta {
         }
     }
 
+    const MAX_CHANGES: usize = 12;
+
     fn schema_inner(view: &TrackerView, directed: bool, known: &std::collections::HashSet<i64>) -> Value {
         let ids = |v: Vec<i64>| -> Option<Value> { if v.is_empty() { None } else { Some(json!({ "enum": v })) } };
         let people = ids(view.people.iter().map(|p| p.0).collect());
@@ -14205,15 +14207,21 @@ pub(crate) mod delta {
         }
         json!({
             "type": "object",
-            "properties": { "changes": { "type": "array", "maxItems": 12, "items": { "anyOf": ops } } },
+            "properties": { "changes": { "type": "array", "maxItems": MAX_CHANGES, "items": { "anyOf": ops } } },
             "required": ["changes"]
         })
     }
 
     /// Parses the tracker's JSON. Anything malformed counts as a refusal.
     pub fn parse(text: &str) -> std::result::Result<Vec<Delta>, Vec<Rejection>> {
-        let v: Value = serde_json::from_str(text.trim()).map_err(|e| vec![Rejection { index: 0, reason: format!("not valid JSON: {e}") }])?;
-        let list = v.get("changes").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut v: Value = serde_json::from_str(text.trim()).map_err(|e| vec![Rejection { index: 0, reason: format!("not valid JSON: {e}") }])?;
+        // A malformed envelope must retry before the turn can be marked tracked.
+        let Some(Value::Array(list)) = v.as_object_mut().and_then(|obj| obj.remove("changes")) else {
+            return Err(vec![Rejection { index: 0, reason: "return a changes array, empty if nothing changed".into() }]);
+        };
+        if list.len() > MAX_CHANGES {
+            return Err(vec![Rejection { index: MAX_CHANGES, reason: format!("return at most {MAX_CHANGES} changes") }]);
+        }
         let mut out = Vec::new();
         let mut bad = Vec::new();
         for (i, d) in list.into_iter().enumerate() {
@@ -14223,6 +14231,53 @@ pub(crate) mod delta {
             }
         }
         if bad.is_empty() { Ok(out) } else { Err(bad) }
+    }
+
+    #[cfg(test)]
+    mod prompt_tests {
+        use super::*;
+
+        #[test]
+        fn only_an_explicit_empty_array_means_no_changes() {
+            assert!(parse(r#"{"changes":[]}"#).unwrap().is_empty());
+            for text in ["{}", "[]", r#"{"changes":null}"#, r#"{"changes":{}}"#, r#"{"changes":[{}]}"#] {
+                assert!(parse(text).is_err(), "{text}");
+            }
+            let change = json!({"op":"time", "quote":"Five minutes pass", "minutes":5});
+            let batch = |n| json!({"changes":vec![change.clone(); n]}).to_string();
+            assert_eq!(parse(&batch(MAX_CHANGES)).unwrap().len(), MAX_CHANGES);
+            assert_eq!(parse(&batch(MAX_CHANGES + 1)).unwrap_err()[0].index, MAX_CHANGES);
+        }
+
+        #[test]
+        fn tracking_instructions_cover_the_available_operations() {
+            let source = include_str!("../../src/lib/story/storyPrompts.ts");
+            let instructions = source.split_once("<tracking>").unwrap().1.split_once("</tracking>").unwrap().0;
+            let view = TrackerView {
+                time: "noon".into(),
+                here: Some((1, "Square".into())),
+                exits: vec![(2, "Dock".into())],
+                nearby: vec![],
+                in_town: true,
+                people: vec![(3, "Lee".into(), "neutral".into())],
+                carrying: vec![(4, "Lantern".into(), 1)],
+                items_here: vec![(5, "Rope".into())],
+                coins: vec!["gold".into()],
+                meters: vec![("Hope".into(), "low".into(), "success".into(), "loss".into())],
+            };
+            for directed in [false, true] {
+                let schema = schema_inner(&view, directed, &Default::default());
+                let changes = &schema["properties"]["changes"];
+                assert!(instructions.contains(&format!("at most {}", changes["maxItems"])));
+                for op in changes["items"]["anyOf"].as_array().unwrap() {
+                    let name = op["properties"]["op"]["const"].as_str().unwrap();
+                    let line = instructions.lines().find(|l| l.contains(&format!("{name} {{"))).expect(name);
+                    for field in op["required"].as_array().unwrap().iter().skip(2) {
+                        assert!(line.contains(field.as_str().unwrap()), "missing {field} for {name}");
+                    }
+                }
+            }
+        }
     }
 
     /// The only state the tracker sees: enough to name things by id, nothing more.
@@ -18338,7 +18393,7 @@ mod turns {
             }
             // What the tracker's quotes are checked against: the narration as it reads it, without
             // its dialogue and with the teller's "I" as their name (compose::as_told).
-            let plain = compose::as_told(s, &crate::npc::speech::without(&reply.text));
+            let plain = compose::tracker_evidence(s, &reply.text);
             let world = self.world(&s.chat_id)?;
             let (seen, view, schema, ids, voice) = {
                 let w = lock(&world);
@@ -18407,7 +18462,7 @@ mod turns {
             let mut last: Option<(Vec<crate::world::delta::Delta>, Vec<usize>)> = None;
             let mut told = String::new();
             for attempt in 1..=3 {
-                let prompt = compose::tracker_prompt(s, &view, &reply.text, retry.as_ref().map(|(a, b)| (a.as_str(), b.as_str())), directed, skipped);
+                let prompt = compose::tracker_prompt(s, &view, &plain, retry.as_ref().map(|(a, b)| (a.as_str(), b.as_str())), directed, skipped);
                 let body = profiles::data(engine::SLOT_TRACKER, &prompt, 700, 0.1, schema.clone());
                 let text = match llama::complete(&self.http, &self.engine.narrator, body).await {
                     Ok(t) => t,

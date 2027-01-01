@@ -1510,6 +1510,34 @@ pub(crate) mod wupi {
         json!({ "anyOf": [calls, reply] })
     }
 
+    #[test]
+    fn assistant_lists_all_available_tools_and_arguments() {
+        let refs = RefsIn {
+            cards: vec!["card1".into()],
+            characters: vec!["card1".into()],
+            players: vec!["player1".into()],
+            stories: vec!["story1".into()],
+            codex: vec!["codex1".into()],
+            entries: vec!["entry1".into()],
+        };
+        let guide = prompts::ASSISTANT.split_once("<tools>").unwrap().1;
+        let signature = regex::Regex::new(r"([a-z_]+) \{([^{}]*)\}").unwrap();
+        let mut signatures: std::collections::HashMap<_, _> = signature.captures_iter(guide)
+            .map(|m| (m.get(1).unwrap().as_str(), m.get(2).unwrap().as_str()))
+            .collect();
+        for tool in tools(&refs) {
+            let props = &tool["properties"];
+            let name = props["tool"]["const"].as_str().unwrap();
+            let args = &props["args"];
+            let required = args["required"].as_array().unwrap();
+            let fields = args["properties"].as_object().unwrap().keys()
+                .map(|field| if required.iter().any(|v| v == field) { field.clone() } else { format!("{field}?") })
+                .collect::<Vec<_>>();
+            assert_eq!(signatures.remove(name).expect(name), fields.join(", "), "{name}");
+        }
+        assert!(signatures.is_empty(), "unknown tools: {signatures:?}");
+    }
+
     /* Commands */
 
     /// One step of the assistant's loop. `job` lets the chat's stop button cancel it.

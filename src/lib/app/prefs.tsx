@@ -3,6 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { log } from "@/lib/app/log";
 import { NARRATION, TRACKING } from "@/lib/story/storyPrompts";
+import * as previous from "@/lib/story/previousPrompts";
 
 export const PRONOUNS = ["He/Him", "She/Her", "They/Them"] as const;
 
@@ -284,12 +285,14 @@ function clean(raw: unknown): Prefs {
       const storyText = OLD_STORY_TEXT[saved.storyText as string] ?? saved.storyText;
       const dialogue = OLD_DIALOGUE[saved.dialogue as string] ?? saved.dialogue;
       // Blank while Settings still had Perspective only meant nothing was built in yet. Blank since is a choice.
-      const written = (text: unknown, start: string) => (typeof text === "string" && (text.trim() || perspective === undefined) ? text : start);
+      // Both stores persist defaults as full strings. Only upgrade exact copies, independently.
+      const written = (text: unknown, start: string, prior: string) =>
+        typeof text === "string" && text !== prior && (text.trim() || perspective === undefined) ? text : start;
       return {
         ...DEFAULTS,
         ...saved,
-        narration: written(saved.narration, DEFAULTS.narration),
-        tracking: written(saved.tracking, DEFAULTS.tracking),
+        narration: written(saved.narration, DEFAULTS.narration, previous.NARRATION),
+        tracking: written(saved.tracking, DEFAULTS.tracking, previous.TRACKING),
         description: typeof saved.description === "string" ? saved.description : "",
         distance: oneOf(saved.distance, DISTANCES, DEFAULTS.distance),
         textSize: oneOf(saved.textSize, TEXT_SIZES, DEFAULTS.textSize),

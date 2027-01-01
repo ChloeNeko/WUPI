@@ -583,11 +583,11 @@ pub fn author_prompt(s: &StoryIn, before: &str, selected: &str, after: &str, use
 /// attempting.
 pub fn interpreter_prompt(s: &StoryIn, state_json: &str, player_text: &str, said: &[String]) -> String {
     let before = &s.history[..s.history.len().saturating_sub(1)];
-    let story = interpreter_story(s, before);
+    let story = untag(&interpreter_story(s, before));
     let mut user =
-        format!("<state>\n{state_json}\n</state>\n<story>\n{story}\n</story>\n<player>\n{}\n</player>", clean(&speech::without(player_text)));
+        format!("<state>\n{state_json}\n</state>\n<story>\n{story}\n</story>\n<player>\n{}\n</player>", untag(&clean(&speech::without(player_text))));
     if !said.is_empty() {
-        user += &format!("\n<said>{}</said>", clean(&said.join(" ")));
+        user += &format!("\n<said>{}</said>", untag(&clean(&said.join(" "))));
     }
     interpreter_prefix() + &turn("user", &user) + MODEL_OPEN
 }
@@ -647,13 +647,18 @@ pub fn last_scene(history: &[MessageIn]) -> Option<&MessageIn> {
 
 /* Tracker */
 
+/// Use exactly the same evidence for schema selection, every retry, and quote validation.
+pub fn tracker_evidence(s: &StoryIn, narration: &str) -> String {
+    untag(&clean(&as_told(s, &speech::without(narration))))
+}
+
 /// The tracker reads one finished narrator message and lists only what changed. It sees only the
 /// slice of state it needs (<state>), and on a retry, its last attempt and why Rust refused it.
 /// Dialogue never reaches it: what people say is taken out of the narration here, and Rust checks
 /// every change's quote against the same text, so no change can come from inside the quotes.
 /// `directed`: the turn was the player's word (npc.rs), and the tracker records all of it.
-pub fn tracker_prompt(s: &StoryIn, state_json: &str, narration: &str, retry: Option<(&str, &str)>, directed: bool, skipped: bool) -> String {
-    let mut user = format!("<state>\n{state_json}\n</state>\n<narration>\n{}\n</narration>", clean(&as_told(s, &speech::without(narration))));
+pub fn tracker_prompt(s: &StoryIn, state_json: &str, evidence: &str, retry: Option<(&str, &str)>, directed: bool, skipped: bool) -> String {
+    let mut user = format!("<state>\n{}\n</state>\n<narration>\n{evidence}\n</narration>", untag(&clean(state_json)));
     if directed {
         user += "\n<directed/>";
     }
@@ -661,7 +666,11 @@ pub fn tracker_prompt(s: &StoryIn, state_json: &str, narration: &str, retry: Opt
         user += "\n<skipped/>";
     }
     if let Some((attempt, refused)) = retry {
-        user += &format!("\n<previous_attempt>\n{attempt}\n</previous_attempt>\n<refused>\n{refused}\n</refused>");
+        user += &format!(
+            "\n<previous_attempt>\n{}\n</previous_attempt>\n<refused>\n{}\n</refused>",
+            untag(&clean(attempt)),
+            untag(&clean(refused))
+        );
     }
     tracker_prefix(s) + &turn("user", &user) + MODEL_OPEN
 }
