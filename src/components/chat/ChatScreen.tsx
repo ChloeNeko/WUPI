@@ -1620,8 +1620,9 @@ export function ChatScreen({ initial, at, card, player, onPlay }: ChatScreenProp
     // world and tracks this one, and going back to the old one brings its world back too.
     const next = [...latest.current.messages.slice(0, -1), { ...now, versions: [...now.versions, out], current: now.versions.length }];
     setChat((c) => ({ ...c, messages: next }));
+    // The changes still on show are the old version's.
+    clearTransient();
     resync(next);
-    setSel(null);
     const mark = { id: s.id, start: s.start, end: s.start + rep.length };
     setFresh(mark);
     window.setTimeout(() => setFresh((f) => (f === mark ? null : f)), 2500);

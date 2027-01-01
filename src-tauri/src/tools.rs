@@ -1156,8 +1156,9 @@ pub(crate) mod wupi {
 
     /// The guides each message brings: those one of its words calls for, or the ones WUPI just asked
     /// for. A request none of them knows a word of (another language, "Make Mira taller") brings all
-    /// that are left, since a small model starts guessing before it looks anything up. Each comes once. Read from the messages alone, so every step writes them in the same
-    /// places and the cached prompt carries on.
+    /// that are left, since a small model starts guessing before it looks anything up. Each comes
+    /// once. Read from the messages alone, so every step writes them in the same places and the
+    /// cached prompt carries on.
     fn guides(messages: &[MsgIn]) -> Vec<Vec<&'static Guide>> {
         let mut given: Vec<&str> = Vec::new();
         let mut out = Vec::new();
