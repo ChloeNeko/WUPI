@@ -17,6 +17,28 @@ export interface News {
 
 export const WHATS_NEW: News[] = [
   {
+    version: "0.6.3",
+    hello: "I've been practicing, and I'm a much better helper now!",
+    items: [
+      {
+        title: "I Find the Right Page",
+        text: "Got a great big Codex? I can search it now, so ask me about one little thing and I'll go find it. I always read an entry before I change it, too!",
+      },
+      {
+        title: "Almost the Same Color",
+        text: "If you ask for a color I don't have, I'll pick the closest pretty one and tell you which it is. Purple turns into lavender!",
+      },
+      {
+        title: "Ask Me Why",
+        text: "Wondering why Skill Check or a meter isn't doing anything? I know how all the tracking fits together now, so just ask me!",
+      },
+      {
+        title: "Fewer Silly Circles",
+        text: "I used to keep fiddling with things after I was already done. Silly me! Now I finish up and come back to you much sooner.",
+      },
+    ],
+  },
+  {
     version: "0.6.2",
     hello: "Fix the tiny bits, keep the rest, and say hi to a smarter me!",
     items: [

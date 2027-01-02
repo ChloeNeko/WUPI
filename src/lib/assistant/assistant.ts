@@ -61,12 +61,11 @@ export interface Turn {
   thought?: string;
 }
 
-/** Every ref that exists right now. */
+/** Every ref that exists right now. Codex entries have theirs once WUPI reads them. */
 export interface Refs {
   cards: string[];
   characters: string[];
   codex: string[];
-  entries: string[];
   players: string[];
   stories: string[];
 }

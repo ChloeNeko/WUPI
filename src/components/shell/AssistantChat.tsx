@@ -25,7 +25,7 @@ interface AssistantChatProps {
 }
 
 /** A model turn that closes an answer cut short, so the conversation stays well formed. */
-const STOPPED_TURN = JSON.stringify({ plan: "The user stopped me.", reply: "Okay, I stopped." });
+const STOPPED_TURN = JSON.stringify({ reply: "Okay, I stopped." });
 
 /**
  * Floating cat bubble in the bottom right that opens WUPI, the assistant. WUPI can act in the
@@ -208,10 +208,15 @@ export function AssistantChat({ page, playing, go, play, openCards }: AssistantC
     // Results owed for the calls of the newest model turn, while they run.
     let owed: string[] | null = null;
     let replied = false;
+    /** The calls of the step before, when all of them worked. */
+    let done = "";
     try {
       for (let step = 0; step < MAX_STEPS && !ctl.signal.aborted; step++) {
         const refs = runner.current.refs();
-        const s = await wupiStep(turns.current, refs, step === MAX_STEPS - 1, ctl.signal);
+        let s = await wupiStep(turns.current, refs, step === MAX_STEPS - 1, ctl.signal);
+        // The very calls that just worked, again: a small model that meant to answer can go round like
+        // this until the last step. They aren't run a second time, and it answers instead.
+        if (s.calls.length && JSON.stringify(s.calls) === done && !ctl.signal.aborted) s = await wupiStep(turns.current, refs, true, ctl.signal);
         if (ctl.signal.aborted) break;
         turns.current.push({ role: "model", text: s.raw, ...(s.thought ? { thought: s.thought } : {}) });
         if (!s.calls.length) {
@@ -220,9 +225,11 @@ export function AssistantChat({ page, playing, go, play, openCards }: AssistantC
           break;
         }
         owed = [];
+        done = JSON.stringify(s.calls);
         for (const call of s.calls) {
           if (ctl.signal.aborted) break;
           const out = await runner.current.run(call);
+          if (!out.ok) done = "";
           owed.push(JSON.stringify(out.ok ? { tool: call.tool, ok: true, result: out.result ?? null } : { tool: call.tool, ok: false, error: out.error }));
           update((m) => ({
             actions: [...(m.actions ?? []), { label: out.label, ok: out.ok, read: out.read }],

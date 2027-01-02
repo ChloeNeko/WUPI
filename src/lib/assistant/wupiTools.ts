@@ -4,7 +4,7 @@ import { BIN_DAYS, messageText, newChat, type Chat } from "@/lib/story/chats";
 import { THEMES, toggleTheme, type Perspective } from "@/lib/story/themes";
 import type { CardsIntent } from "@/pages/CardsPage";
 import type { PageId } from "@/lib/app/nav";
-import { groupOn, SYSTEM_GROUPS, withGroup, type Prefs, type SystemGroup } from "@/lib/app/prefs";
+import { ASTERISKS, DIALOGUES, groupOn, STORY_TEXTS, SYSTEM_GROUPS, withGroup, type Prefs, type SystemGroup } from "@/lib/app/prefs";
 import { openSettingsAt, type SettingsSection } from "@/lib/app/settingsSection";
 
 /**
@@ -78,7 +78,7 @@ export class RefBook {
   }
 }
 
-/** Every ref that exists now, for Rust's schema. */
+/** Every ref that exists now, for Rust's schema. Codex entries get theirs when they're read. */
 export function currentRefs(env: ToolEnv, book: RefBook): Refs {
   const byAge = <T extends { createdAt: number }>(l: T[]) => l.slice().sort((a, b) => a.createdAt - b.createdAt);
   const cards = byAge(env.cards.filter((c) => !c.quick));
@@ -86,7 +86,6 @@ export function currentRefs(env: ToolEnv, book: RefBook): Refs {
     cards: cards.map((c) => book.ref("card", c.id)),
     characters: cards.filter((c) => c.kind === "character").map((c) => book.ref("card", c.id)),
     codex: byAge(env.codex).map((x) => book.ref("codex", x.id)),
-    entries: byAge(env.codex).flatMap((x) => x.entries.map((e) => book.ref("entry", e.id))),
     players: byAge(env.players).map((p) => book.ref("player", p.id)),
     stories: byAge(env.chats).map((c) => book.ref("story", c.id)),
   };
@@ -107,6 +106,27 @@ const PAGES: Record<string, PageId> = { home: "home", explore: "explore", cards:
 
 /** The Systems switches by their names in change_settings. */
 const SYSTEMS: Record<string, SystemGroup> = { story_recap: "recap", skill_check: "skill", player_tracking: "player", npc_tracking: "npc", world_tracking: "world" };
+/** The colors each of these takes. Checked here instead of in Rust's schema, which would turn a
+ *  "purple" that isn't there into the "pink" that's spelled closest. */
+const COLORS: Record<string, { id: string }[]> = { story_text: STORY_TEXTS, dialogue: DIALOGUES, asterisks: ASTERISKS };
+/** The closest there is to ordinary colors some of them don't have, best first. */
+const NEAREST: Record<string, string[]> = {
+  purple: ["lavender", "lilac"],
+  violet: ["lavender", "lilac"],
+  blue: ["sky"],
+  cyan: ["sky"],
+  turquoise: ["teal", "mint"],
+  green: ["mint"],
+  yellow: ["gold", "cream"],
+  orange: ["amber", "peach"],
+  red: ["rose"],
+  pink: ["rose"],
+  grey: ["gray", "silver"],
+  gray: ["silver"],
+};
+/** A Codex up to this many characters of description always comes whole, search or not: about 3K
+ *  tokens, a second's reading. WUPI follows up on what it has read far better than on what it hasn't. */
+const WHOLE_CODEX = 12_000;
 const labelOf = (g: SystemGroup) => SYSTEM_GROUPS.find((x) => x.id === g)!.label;
 
 function ago(ms: number): string {
@@ -418,12 +438,19 @@ export class ToolRunner {
       }
       case "read_codex": {
         const x = this.codexOf(env, a.codex);
-        this.read.add(x.id);
-        say(`Read ${named(x.name)}`, true);
+        const long = x.entries.reduce((n, e) => n + e.description.length, 0) > WHOLE_CODEX;
+        const search = long ? str(a, "search")?.trim().toLowerCase() : undefined;
+        const entries = search
+          ? x.entries.filter((e) => e.keywords.some((k) => k.toLowerCase().includes(search)) || e.description.toLowerCase().includes(search))
+          : x.entries;
+        say(`${search ? "Searched" : "Read"} ${named(x.name)}`, true);
         return {
           codex: this.book.ref("codex", x.id),
           name: x.name,
-          entries: x.entries.map((e) => ({ entry: this.book.ref("entry", e.id), keywords: e.keywords, description: e.description })),
+          ...(search ? { search, total_entries: x.entries.length } : {}),
+          entries: entries.map((e) => this.entryView(e)),
+          // What else is in there, so a later request about one of these isn't taken for an entry above.
+          ...(search ? { other_entries: x.entries.filter((e) => !entries.includes(e)).map((e) => ({ entry: this.book.ref("entry", e.id), keywords: e.keywords })) } : {}),
           attached_to: [
             ...env.cards.filter((c) => c.codex.includes(x.id)).map((c) => ({ card: this.book.ref("card", c.id), name: c.name })),
             ...env.players.filter((p) => p.codex.includes(x.id)).map((p) => ({ player: this.book.ref("player", p.id), name: p.name })),
@@ -437,7 +464,6 @@ export class ToolRunner {
         const attach = this.cardRefs(env, strs(a, "attach_to"));
         env.saveCodex(x);
         env.codex = [x, ...env.codex];
-        this.read.add(x.id);
         undo.push({ kind: "codex", id: x.id, before: null });
         for (const id of attach) {
           const c = env.cards.find((k) => k.id === id)!;
@@ -448,11 +474,20 @@ export class ToolRunner {
           env.cards = env.cards.map((k) => (k.id === id ? next : k));
         }
         say(`Made ${named(x.name)}`);
-        return { codex: this.book.ref("codex", x.id), name: x.name, entries: x.entries.map((e) => this.book.ref("entry", e.id)) };
+        return { codex: this.book.ref("codex", x.id), name: x.name, entries: x.entries.map((e) => this.entryRef(e)) };
       }
       case "update_codex": {
         const before = this.codexOf(env, a.codex);
-        if ((a.edit_entries !== undefined || a.remove_entries !== undefined) && !this.read.has(before.id)) no("read_codex first, so the edit keeps what should stay");
+        const edits = Array.isArray(a.edit_entries) ? (a.edit_entries as Record<string, unknown>[]) : [];
+        const remove = strs(a, "remove_entries") ?? [];
+        // Entries are only changed once they've been read. Those WUPI just knows the keywords of are
+        // read to it now, and its next try can go ahead.
+        const entryOf = (ref: unknown) => {
+          const id = this.book.id(ref);
+          return before.entries.find((e) => e.id === id) ?? no(id ? `${String(ref)} isn't in ${named(before.name)}` : "read_codex first to find the entry to change");
+        };
+        const unread = [...edits.map((e) => e.entry), ...remove].map(entryOf).filter((e) => !this.readEntries.has(e.id));
+        if (unread.length) no(`nothing was changed, since these weren't read yet: ${JSON.stringify(unread.map((e) => this.entryView(e)))}. If they are the right ones, make the change again`);
         const x: Codex = { ...before, entries: before.entries.map((e) => ({ ...e, keywords: e.keywords.slice() })) };
         const changed: string[] = [];
         const name = str(a, "name");
@@ -461,10 +496,10 @@ export class ToolRunner {
           x.name = name.trim();
           changed.push("name");
         }
-        if (Array.isArray(a.edit_entries)) {
-          for (const raw of a.edit_entries as Record<string, unknown>[]) {
+        if (edits.length) {
+          for (const raw of edits) {
             const id = this.book.id(raw.entry);
-            const e = x.entries.find((k) => k.id === id) ?? no(`${String(raw.entry)} isn't in ${named(x.name)}`);
+            const e = x.entries.find((k) => k.id === id)!;
             const kw = strs(raw, "keywords");
             if (kw) e.keywords = this.keywords(kw);
             const d = str(raw, "description");
@@ -472,10 +507,8 @@ export class ToolRunner {
           }
           changed.push("edit_entries");
         }
-        const remove = strs(a, "remove_entries");
-        if (remove?.length) {
+        if (remove.length) {
           const ids = remove.map((r) => this.book.id(r));
-          for (const r of remove) if (!x.entries.some((e) => e.id === this.book.id(r))) no(`${r} isn't in ${named(x.name)}`);
           x.entries = x.entries.filter((e) => !ids.includes(e.id));
           changed.push("remove_entries");
         }
@@ -489,7 +522,7 @@ export class ToolRunner {
         env.codex = env.codex.map((k) => (k.id === x.id ? x : k));
         undo.push({ kind: "codex", id: x.id, before });
         say(`Edited ${named(x.name)}`);
-        return { codex: this.book.ref("codex", x.id), changed, added: added.map((e) => this.book.ref("entry", e.id)) };
+        return { codex: this.book.ref("codex", x.id), changed, added: added.map((e) => this.entryRef(e)) };
       }
       case "delete_codex": {
         const x = this.codexOf(env, a.codex);
@@ -623,9 +656,17 @@ export class ToolRunner {
         if (typeof choices === "boolean" && !env.playing) no("Suggest Choices is kept per story: open the story first, then change it");
         const patch: Partial<Prefs> = {};
         const before: Partial<Prefs> = {};
+        const notes: string[] = [];
         for (const [k, key] of Object.entries(map)) {
           if (a[k] === undefined) continue;
           let v = typeof a[k] === "string" ? (a[k] as string).trim() : a[k];
+          if (COLORS[k]) {
+            const asked = String(v).toLowerCase();
+            const has = (c: string) => COLORS[k].some((x) => x.id === c);
+            const color = has(asked) ? asked : (NEAREST[asked]?.find(has) ?? no(`there is no ${asked} for ${k}, so nothing was changed yet. Make the change again with the closest of these: ${COLORS[k].map((c) => c.id).join(", ")}`));
+            if (color !== asked) notes.push(`there is no ${asked} for ${k}, so it is ${color} now, the closest`);
+            v = color;
+          }
           // Saved as the unit it's told in (prefs DISTANCES).
           if (k === "measurement") v = v === "metric" ? "kilometers" : "miles";
           (patch as Record<string, unknown>)[key] = v;
@@ -642,9 +683,9 @@ export class ToolRunner {
           before.systems = env.prefs.systems;
         }
         // One switched on over another that's off does nothing until that one is on too.
-        const waiting = Object.entries(SYSTEMS).flatMap(([k, g]) => {
+        Object.entries(SYSTEMS).forEach(([k, g]) => {
           const needs = a[k] === true ? (SYSTEM_GROUPS.find((x) => x.id === g)!.needs ?? []).filter((n) => !groupOn(systems, n)) : [];
-          return needs.map((n) => `${labelOf(g)} rests until ${labelOf(n)} is on`);
+          notes.push(...needs.map((n) => `${labelOf(g)} rests until ${labelOf(n)} is on`));
         });
         if (!Object.keys(patch).length && typeof choices !== "boolean") no("nothing to change: give at least one setting");
         // First, as the only one that can fail: nothing else has changed by then.
@@ -659,7 +700,7 @@ export class ToolRunner {
           undo.push({ kind: "prefs", before });
         }
         say("Changed Settings");
-        return { changed: Object.keys(a), ...(waiting.length ? { note: waiting.join("; ") } : {}) };
+        return { changed: Object.keys(a), ...(notes.length ? { note: notes.join("; ") } : {}) };
       }
 
       /* Moving around */
@@ -770,7 +811,17 @@ export class ToolRunner {
     return chat;
   }
 
-  /** Cards, Codex, Player Cards and people (chat/person) WUPI has read whole, so it may rewrite them. */
+  /** The Codex entries WUPI has read: a search in a long Codex shows just the matching ones whole. */
+  private readEntries = new Set<string>();
+  private entryRef(entry: CodexEntry): string {
+    this.readEntries.add(entry.id);
+    return this.book.ref("entry", entry.id);
+  }
+  private entryView(e: CodexEntry) {
+    return { entry: this.entryRef(e), keywords: e.keywords, description: e.description };
+  }
+
+  /** Cards, Player Cards and people (chat/person) WUPI has read whole, so it may rewrite them. */
   private read = new Set<string>();
 
   /** Ids each story's results have shown, by kind. */

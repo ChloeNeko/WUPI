@@ -978,8 +978,8 @@ pub(crate) mod wupi {
     //! answers with one JSON object (a short plan, then either tool calls or a reply), the frontend
     //! runs the calls and sends their results back, and so on until WUPI replies. Rust builds every
     //! token of the prompt and holds every answer to a schema made for this moment: each call is one
-    //! of the tools, with its fields, and every ref it names is one that exists right now. A tool or
-    //! a ref that isn't there can't be written at all.
+    //! of the tools, with its fields, and every ref it names is one that exists right now (a Codex
+    //! entry's is checked in wupiTools.ts). A tool or a ref that isn't there can't be written at all.
     //!
     //! Most of what the prompt could hold waits in guides (prompts::GUIDES), which work like a Codex:
     //! a message brings the ones its words call for, and WUPI looks up the rest when it needs them.
@@ -1008,6 +1008,11 @@ pub(crate) mod wupi {
     const ANSWER_TOKENS: u32 = 2400;
     /// A message no longer than this (bytes) is a greeting or a thank you when no guide knows a word of it.
     const HELLO: usize = 12;
+    /// The words of longer greetings and thanks.
+    const SMALL_TALK: &[&str] = &[
+        "hello", "hi", "hey", "hiya", "there", "wupi", "good", "morning", "afternoon", "evening", "night", "how", "how's", "it", "going", "are", "you",
+        "doing", "today", "thank", "thanks", "so", "very", "much", "a", "lot", "that", "that's", "worked", "perfect",
+    ];
     /// Tools per answer.
     const MAX_CALLS: usize = 6;
     /// Thinking at the start of a request. Measured on the lab's two requests (2026-11-18): 124 to
@@ -1062,8 +1067,6 @@ pub(crate) mod wupi {
         pub characters: Vec<String>,
         #[serde(default)]
         pub codex: Vec<String>,
-        #[serde(default)]
-        pub entries: Vec<String>,
         #[serde(default)]
         pub players: Vec<String>,
         #[serde(default)]
@@ -1131,7 +1134,8 @@ pub(crate) mod wupi {
                 Some(t) => format!("{THINK_OPEN}{}\n<channel|>{}<turn|>\n", compose::clean(t), compose::clean(&m.text)),
                 None => compose::model_turn(&m.text),
             },
-            "results" => compose::turn("user", &format!("{guides}<results>\n{}\n</results>", compose::clean(&m.text))),
+            // The line after them keeps a small model from going on to tools nobody asked for.
+            "results" => compose::turn("user", &format!("{guides}<results>\n{}\n</results>\nWith the request done, answer with only \"reply\".", compose::clean(&m.text))),
             _ => {
                 let now = m.now.as_ref().map(now_tag).unwrap_or_default();
                 compose::turn("user", &format!("{now}\n{guides}{}", compose::clean(&m.text)))
@@ -1163,17 +1167,39 @@ pub(crate) mod wupi {
         let mut given: Vec<&str> = Vec::new();
         let mut out = Vec::new();
         for (i, m) in messages.iter().enumerate() {
-            let asked = match (m.role.as_str(), i.checked_sub(1).map(|i| &messages[i])) {
-                ("results", Some(answer)) => looked_up(&answer.text),
-                _ => Vec::new(),
+            let mut new = match m.role.as_str() {
+                "user" => user_guides(&m.text),
+                "results" if i > 0 => {
+                    let asked = looked_up(&messages[i - 1].text);
+                    prompts::GUIDES.iter().filter(|g| asked.iter().any(|t| t == g.topic)).collect()
+                }
+                _ => vec![],
             };
-            let calls = |g: &Guide| if m.role == "user" { words::any(&m.text, g.words) } else { asked.iter().any(|t| t == g.topic) };
-            let lost = m.role == "user" && m.text.trim().len() > HELLO && !prompts::GUIDES.iter().any(calls);
-            let new: Vec<&Guide> = prompts::GUIDES.iter().filter(|g| !given.contains(&g.topic) && (lost || calls(g))).collect();
+            new.retain(|g| !given.contains(&g.topic));
             given.extend(new.iter().map(|g| g.topic));
             out.push(new);
         }
         out
+    }
+
+    fn user_guides(text: &str) -> Vec<&'static Guide> {
+        let normalized = words::normalize(text);
+        // Only a message of nothing else is safe to skip. "Thanks, now give me gold" still needs tools.
+        if normalized.split_whitespace().all(|w| SMALL_TALK.contains(&w)) {
+            return vec![];
+        }
+        // "Turn off World Tracking" names a switch. Its individual words would also load
+        // the guides to playing a turn and writing a world card.
+        let topics = normalized.replace(" world tracking ", " tracking ").replace(" player tracking ", " tracking ")
+            .replace(" npc tracking ", " tracking ")
+            .replace(" turn off ", " disable ").replace(" turn on ", " enable ");
+        let mut matches: Vec<_> = prompts::GUIDES.iter()
+            .filter(|g| g.words.iter().any(|w| !words::positions(&topics, w).is_empty()))
+            .collect();
+        if matches.is_empty() && text.trim().len() > HELLO {
+            matches.extend(prompts::GUIDES);
+        }
+        matches
     }
 
     /// The topics an answer of WUPI's looked up.
@@ -1360,12 +1386,12 @@ pub(crate) mod wupi {
                     ("world_tracking", switch()),
                     ("show_wupi", switch()),
                     ("reduce_motion", switch()),
-                    // Mirrors DISTANCES, BACKGROUNDS, STORY_TEXTS, DIALOGUES, ASTERISKS, TEXT_SIZES
-                    // and UPDATE_MODES in src/lib/app/prefs.tsx.
+                    // Mirrors DISTANCES, BACKGROUNDS, TEXT_SIZES and UPDATE_MODES in src/lib/app/prefs.tsx.
                     ("background", choice(&["none", "dim", "normal", "vivid"])),
-                    ("story_text", choice(&["soft", "white", "silver", "cream", "peach", "rose", "blush", "lilac", "periwinkle", "sky", "mint", "sage"])),
-                    ("dialogue", choice(&["pink", "red", "coral", "amber", "gold", "lime", "mint", "teal", "sky", "blue", "lavender", "white"])),
-                    ("asterisks", choice(&["gray", "pink", "red", "coral", "amber", "gold", "lime", "mint", "teal", "sky", "blue", "lavender"])),
+                    // Checked in wupiTools.ts: held to the colors there are, "purple" came out as "pink".
+                    ("story_text", text()),
+                    ("dialogue", text()),
+                    ("asterisks", text()),
                     ("text_size", choice(&["tiny", "small", "medium", "large", "huge"])),
                     ("automatic_backups", switch()),
                     ("updates", choice(&["auto", "ask", "manual"])),
@@ -1407,21 +1433,25 @@ pub(crate) mod wupi {
             ]);
         }
         if let Some(x) = &codex {
+            // Any entry's ref fits here, and wupiTools.ts turns away one that hasn't been read. Held to
+            // the read ones, an edit meant for another would land on one of those.
+            let entry = json!({ "type": "string", "pattern": "^entry[0-9]{1,6}$" });
             let edit = json!({
                 "type": "object",
-                "properties": { "entry": refs(&r.entries).unwrap_or(json!({ "type": "string" })), "keywords": { "type": "array", "minItems": 1, "items": text() }, "description": text() },
+                "properties": { "entry": entry, "keywords": { "type": "array", "minItems": 1, "items": text() }, "description": text() },
                 "required": ["entry"]
             });
             t.extend([
-                tool("read_codex", vec![("codex", o(x.clone()), true)]),
+                tool("read_codex", vec![("codex", o(x.clone()), true), ("search", o(text()), false)]),
                 tool(
                     "update_codex",
                     vec![
                         ("codex", o(x.clone()), true),
-                        ("name", o(text()), false),
+                        // In this order, since a small model fills in the first ones it comes to.
+                        ("edit_entries", o(json!({ "type": "array", "items": edit })), false),
                         ("add_entries", o(json!({ "type": "array", "items": entry_new })), false),
-                        ("edit_entries", refs(&r.entries).map(|_| json!({ "type": "array", "items": edit })), false),
-                        ("remove_entries", ref_list(&r.entries), false),
+                        ("remove_entries", o(json!({ "type": "array", "items": entry })), false),
+                        ("name", o(text()), false),
                     ],
                 ),
                 tool("delete_codex", vec![("codex", o(x.clone()), true)]),
@@ -1522,17 +1552,21 @@ pub(crate) mod wupi {
         t
     }
 
-    /// One answer: a plan, then calls or a reply. On the loop's last step, only a reply.
+    /// One answer: a plan, then calls or a reply. On the loop's last step, only a reply. After results
+    /// a reply comes without a plan: having planned to answer, a small model often wrote calls all the
+    /// same. To a new message it always plans first, or it may just say that it will do it.
     pub(in crate::narration) fn schema(input: &WupiIn) -> Value {
         let plan = json!({ "type": "string", "minLength": 1, "maxLength": 240 });
-        let reply = json!({
-            "type": "object",
-            "properties": { "plan": plan, "reply": { "type": "string", "minLength": 1 } },
-            "required": ["plan", "reply"]
-        });
+        let text = json!({ "type": "string", "minLength": 1 });
+        let only = json!({ "type": "object", "properties": { "reply": text }, "required": ["reply"] });
         if input.last_step {
-            return reply;
+            return only;
         }
+        let reply = if input.messages.last().is_some_and(|m| m.role == "results") {
+            only
+        } else {
+            json!({ "type": "object", "properties": { "plan": plan, "reply": text }, "required": ["plan", "reply"] })
+        };
         let calls = json!({
             "type": "object",
             "properties": { "plan": plan, "calls": { "type": "array", "minItems": 1, "maxItems": MAX_CALLS, "items": { "anyOf": told(input) } } },
@@ -1556,7 +1590,6 @@ pub(crate) mod wupi {
             players: vec!["player1".into()],
             stories: vec!["story1".into()],
             codex: vec!["codex1".into()],
-            entries: vec!["entry1".into()],
         };
         let guide = everything();
         let signature = regex::Regex::new(r"([a-z_]+) \{([^{}]*)\}").unwrap();
@@ -1600,7 +1633,7 @@ pub(crate) mod wupi {
         let all = Value::Array(tools(&RefsIn { stories: vec!["story1".into()], ..Default::default() }));
         let mut picks = Vec::new();
         values(&all, &mut picks);
-        assert!(picks.contains(&"lavender") && picks.contains(&"deeply attached"));
+        assert!(picks.contains(&"vivid") && picks.contains(&"deeply attached"));
         let told = everything().to_lowercase();
         for p in picks {
             assert!(regex::Regex::new(&format!(r"\b{}\b", regex::escape(p))).unwrap().is_match(&told), "{p} isn't in the prompt");
@@ -1652,6 +1685,34 @@ pub(crate) mod wupi {
         assert!(!tools.contains(&"change_money".to_string()), "no story has come up");
         assert_eq!(two.matches("<guide topic=\"belongings\">").count(), 1);
         assert!(two.contains("<guide topic=\"people\">"));
+    }
+
+    #[test]
+    fn tracking_switches_and_small_talk_do_not_load_unrelated_guides() {
+        let topics = |text: &str| user_guides(text).iter().map(|g| g.topic).collect::<Vec<_>>();
+        for switch in ["World Tracking", "Player Tracking", "NPC Tracking"] {
+            assert_eq!(topics(&format!("Turn off {switch}.")), ["settings", "tracking"]);
+        }
+        assert!(topics("Give me a story recap").contains(&"stories"));
+        assert_eq!(topics("Set up a hunger meter"), ["cards", "tracking"]);
+        for talk in ["Thank you so much!", "Hello! How are you today?", "Good morning, WUPI!"] {
+            assert!(topics(talk).is_empty());
+        }
+        assert_eq!(topics("How much is that?").len(), prompts::GUIDES.len());
+        assert_eq!(topics("Thank you so much, give me 5 gold."), ["belongings"]);
+        assert_eq!(topics("Turn on NPC Tracking and read the Codex"), ["codex", "settings", "tracking", "stories"]);
+    }
+
+    #[test]
+    fn a_new_message_is_planned_first_and_results_can_be_answered_right_away() {
+        let msg = |role: &str| MsgIn { role: role.into(), text: "Make it large.".into(), ..Default::default() };
+        let needs = |roles: &[&str], last_step: bool| {
+            let s = schema(&WupiIn { messages: roles.iter().map(|r| msg(r)).collect(), refs: RefsIn::default(), last_step });
+            s["anyOf"].as_array().cloned().unwrap_or(vec![s]).iter().map(|s| s["required"].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(needs(&["user"], false), [json!(["plan", "calls"]), json!(["plan", "reply"])]);
+        assert_eq!(needs(&["user", "model", "results"], false), [json!(["plan", "calls"]), json!(["reply"])]);
+        assert_eq!(needs(&["user"], true), [json!(["reply"])]);
     }
 
     /// Every topic look_up takes is in the prompt's list, and nothing else is.
